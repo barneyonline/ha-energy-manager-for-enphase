@@ -399,3 +399,175 @@ async def test_receipt_only_power_timer_reuses_unchanged_acquisition(
     assert last_timer is not None
     await sensor.async_will_remove_from_hass()
     last_timer.assert_called_once()
+
+
+@pytest.mark.parametrize("single", [False, True])
+async def test_overnight_power_requires_confirmed_zero(
+    hass, array_coord, monkeypatch, single
+):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    from dataclasses import replace
+    from custom_components.enphase_ev.energy import SiteEnergyFlow
+
+    coord = array_coord
+    runtime = coord.inventory_runtime
+    runtime._set_shared_state_attr("_inverter_parameter_ids", ["power"])
+    monkeypatch.setattr(
+        coord,
+        "_endpoint_family_should_run",
+        lambda family, **kw: family
+        in ("inverter_parameter_telemetry", "inverter_inventory", "inverter_status"),
+    )
+    fetch = coord.client.system_dashboard_parameter_view = AsyncMock(
+        return_value={"intervals": []}
+    )
+    members = ["A", "B"]
+
+    inventory = [
+        {"serial_number": sn, "array_name": "North", "status": "normal"}
+        for sn in members
+    ]
+    status = {sn: {"serialNum": sn, "statusCode": "normal"} for sn in members}
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={"total": 2, "inverters": inventory}
+    )
+    coord.client.inverter_status = AsyncMock(return_value=status)
+
+    async def poll():
+        runtime._inverter_parameter_last_request_mono = None
+        coord._inverters_inventory_cache_until = None
+        coord._inverter_status_cache_until = None
+        await runtime._async_refresh_inverters()
+
+    sensor = (
+        EnphaseInverterTelemetrySensor(coord, "B")
+        if single
+        else EnphaseInverterArraySensor(coord, "North", power=True)
+    )
+    await poll()
+    assert coord.inverter_power(()) is None
+    assert not sensor.available
+    hass.states.async_set("sun.sun", "below_horizon")
+    assert not sensor.available
+    production = (
+        er.async_get(hass)
+        .async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{DOMAIN}_site_{coord.site_id}_current_production_power",
+            suggested_object_id="renamed_solar",
+        )
+        .entity_id
+    )
+    sensor.hass = hass
+    sensor.entity_id = "sensor.test_night_power"
+    sensor.async_write_ha_state = Mock()
+    await sensor.async_added_to_hass()
+    now = dt_util.utcnow()
+
+    coord.energy.site_energy["solar_production"] = SiteEnergyFlow(
+        100.0, 1, ["production"], None, now, False
+    )
+    coord.energy._record_site_energy_fetch("success")
+    attrs = {"method": "no_change", "sampled_at_utc": now.isoformat()}
+    hass.states.async_set(production, "0.0", attrs)
+    await hass.async_block_till_done()
+    sensor.async_write_ha_state.assert_called()
+    assert sensor.available and sensor.native_value == 0
+    assert sensor._scheduled_freshness_deadline <= now + timedelta(minutes=30)
+    coord.energy._record_site_energy_fetch("request_error")
+    assert sensor.native_value is None
+    coord.energy._record_site_energy_fetch("success")
+    for value, extra in [
+        ("unknown", {}),
+        ("unavailable", {}),
+        ("0.1", {}),
+        ("0", {"using_cached": True}),
+        ("0", {"using_stale": True}),
+        ("0", {"method": "seeded"}),
+        ("0", {"source": "mqtt_sample"}),
+        (
+            "0",
+            {
+                "source": "live_status",
+                "live_status_received_at_utc": (now + timedelta(minutes=1)).isoformat(),
+            },
+        ),
+        (
+            "0",
+            {
+                "source": "mqtt_sample",
+                "live_status_received_at_utc": (
+                    now - timedelta(minutes=31)
+                ).isoformat(),
+            },
+        ),
+        ("0", {"sampled_at_utc": None}),
+        ("0", {"sampled_at_utc": (now + timedelta(minutes=1)).isoformat()}),
+        ("0", {"sampled_at_utc": (now - timedelta(minutes=31)).isoformat()}),
+    ]:
+        hass.states.async_set(production, value, attrs | extra)
+        assert sensor.native_value is None
+    hass.states.async_set(
+        production,
+        0,
+        {"source": "mqtt_sample", "live_status_received_at_utc": now.isoformat()},
+    )
+    assert sensor.native_value == 0
+    coord.last_update_success = False
+    assert sensor.native_value is None
+    coord.last_update_success = True
+    status["B"] = {"serialNum": "B", "status": "not_reporting"}
+    await poll()
+    assert sensor.native_value is None
+    status["B"] = {"serialNum": "B", "statusCode": "normal"}
+    inventory[1]["status"] = "offline"
+    await poll()
+    assert sensor.native_value is None
+    inventory[1]["status"] = "normal"
+    coord.client.inverter_status.side_effect = TimeoutError()
+    await poll()
+    assert sensor.native_value is None
+    coord.client.inverter_status.side_effect = None
+    await poll()
+    assert sensor.native_value == 0
+    await hass.async_block_till_done()
+    sensor.async_write_ha_state.reset_mock()
+    hass.states.async_set("sun.sun", "above_horizon")
+    await hass.async_block_till_done()
+    sensor.async_write_ha_state.assert_called()
+    assert not sensor.available
+    hass.states.async_set("sun.sun", "below_horizon")
+    assert sensor.available
+    fetch.side_effect = TimeoutError()
+    await poll()
+    sensor._handle_coordinator_update()
+    assert not sensor.available
+    fetch.side_effect = None
+    for invalid in (
+        {"intervals": [], "pagination": {"total": 1, "total_pages": 1}},
+        {"intervals": "invalid", "data": []},
+        {"intervals": [], "error": "missing"},
+        {"data": [], "success": False},
+        {"data": [], "status": "error"},
+        {"intervals": [{"value": "bad"}], "pagination": {"page": 1, "total_pages": 1}},
+    ):
+        fetch.return_value = invalid
+        await poll()
+        assert not sensor.available
+    fetch.return_value = {
+        "intervals": [{"serial_number": "A", "value": 40}],
+        "pagination": {"page": 1, "total_pages": 1},
+    }
+    await poll()
+    assert not sensor.available
+    assert coord.inverter_power(("A",)).watts == 40
+    fetch.return_value = {"intervals": []}
+    await poll()
+    sensor._handle_coordinator_update()
+    assert sensor.available
+    report = runtime.empty_power_report
+    runtime.empty_power_report = replace(report, received=report.received - 1801)
+    assert sensor.native_value is None
+    await sensor.async_will_remove_from_hass()
