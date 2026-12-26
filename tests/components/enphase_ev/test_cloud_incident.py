@@ -153,7 +153,7 @@ async def test_failed_event_read_grace_and_early_retry(
     assert sensor.extra_state_attributes["using_cached_data"]
     success = runtime.last_success_utc
     assert sensor.extra_state_attributes["last_success_utc"] == success.isoformat()
-    now = success + timedelta(minutes=15) - timedelta(seconds=1)
+    now = success + timedelta(minutes=20) - timedelta(seconds=1)
     monkeypatch.setattr(dt_util, "utcnow", lambda: now)
     assert sensor.is_on is False
     cached = coord._build_integration_snapshot({})
@@ -165,6 +165,52 @@ async def test_failed_event_read_grace_and_early_retry(
     assert sensor.is_on is None
     monkeypatch.setattr(type(runtime), "problem_active", True)
     assert sensor.is_on is True
+
+
+async def test_system_events_retry_after_longest_routine_poll(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    sensor = SiteActiveSystemEventsBinarySensor(coord)
+    runtime = coord.system_events_runtime
+    start = dt_util.utcnow()
+    base = time.monotonic()
+    elapsed = 0
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.time",
+        SimpleNamespace(monotonic=lambda: base + elapsed),
+    )
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.random",
+        SimpleNamespace(uniform=lambda low, high: high),
+    )
+    monkeypatch.setattr(dt_util, "utcnow", lambda: start + timedelta(seconds=elapsed))
+    coord.client.system_dashboard_events.side_effect = [
+        {"events": []},
+        TimeoutError(),
+        {"events": []},
+    ]
+    await runtime.async_refresh()
+    assert sensor.is_on is False
+    elapsed = 989
+    assert not runtime.refresh_due()
+    elapsed = 990
+    await coord.refresh_runner.async_run_refresh_call(
+        "system_events_s",
+        "system events",
+        runtime.async_refresh,
+        endpoint_family="system_events",
+    )
+    assert sensor.is_on is False
+    assert sensor.extra_state_attributes["using_cached_data"]
+    assert runtime.last_success_utc == start
+    elapsed += 29
+    assert not runtime.refresh_due()
+    elapsed += 1
+    await runtime.async_refresh()
+    assert sensor.is_on is False
+    assert not sensor.extra_state_attributes["using_cached_data"]
+    assert runtime.last_success_utc == start + timedelta(minutes=17)
 
 
 async def test_system_events_grace_requires_recent_success_and_transient_error(
@@ -230,7 +276,7 @@ async def test_system_events_http_timeout_expires_without_affecting_history(
     assert (
         coord.endpoint_family_next_retry_mono("system_events") > time.monotonic() + 1190
     )
-    monkeypatch.setattr(dt_util, "utcnow", lambda: success + timedelta(minutes=15))
+    monkeypatch.setattr(dt_util, "utcnow", lambda: success + timedelta(minutes=20))
     assert sensor.is_on is None
 
 

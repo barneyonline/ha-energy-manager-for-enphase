@@ -329,7 +329,7 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
 - A reserve edit keeps the last valid reading visible if Enphase's battery profile omits the reserve or returns an unusable value. If the change remains unconfirmed after ten minutes, use **Check again** in Repairs.
 - If a battery profile appears stuck after opting out of Storm Guard, open the warning in **Settings → System → Repairs** and choose **Check again** to refresh the profile and battery status from Enphase.
 - System events, alarms, and calendars, plus optional VPP/ELRP monitoring
-  - During temporary cloud failures, **System Events** keeps the last **OK** for up to 15 minutes from the successful check, then shows **Unknown**. Routine polls are at least 15 minutes apart, so a failed routine poll can show **Unknown** immediately. After a connection loss or network timeout, the first retry can run after 30 seconds, subject to Enphase limits. Confirmed problems remain visible during failures. Check `using_cached_data` and `last_success_utc` for freshness.
+  - During temporary cloud failures, **System Events** keeps the last **OK** for up to 20 minutes after the last successful check, then shows **Unknown**. This leaves time to retry a failed routine poll. After a connection loss or network timeout, the first retry can run after 30 seconds, subject to Enphase limits. Confirmed problems remain visible during failures. Check `using_cached_data` and `last_success_utc` for freshness.
 - Optional site weather from Enphase. After setup, Home Assistant logs weather service connection outages and recovery at the info level.
 - Cloud recovery, health diagnostics, and automation actions
 - User-facing strings localized in more than 20 languages

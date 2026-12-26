@@ -962,9 +962,9 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   bounded, on-demand homeowner event-history cache used by the Cloud calendar.
   Only the active System Events sensor retains a confirmed OK during transport
   failures, HTTP 408, HTTP 429 or server errors. It reports Unknown on the first update
-  at least 15 minutes after the last successful read. Routine polling waits
-  900–990 seconds, so a failed routine poll can show Unknown immediately.
-  Earlier refreshes can reuse the remaining grace period. Failures never extend
+  at least 20 minutes after the last successful read. Routine polling waits
+  900–990 seconds, leaving 210–300 seconds for retries before accounting for
+  scheduling and request delays. Failures never extend
   this window or clear confirmed problems. The first disconnect or transport timeout
   allows a retry after 30 seconds, subject to polling and provider limits.
   HTTP 408 affects this sensor and its retries only. It does not count toward

@@ -38,7 +38,7 @@ if TYPE_CHECKING:  # pragma: no cover
 _LOGGER = logging.getLogger(__name__)
 
 SYSTEM_EVENTS_ENDPOINT_FAMILY = "system_events"
-SYSTEM_EVENTS_OK_GRACE = timedelta(minutes=15)
+SYSTEM_EVENTS_OK_GRACE = timedelta(minutes=20)
 SYSTEM_EVENT_HISTORY_ENDPOINT_FAMILY = "system_event_history"
 SYSTEM_EVENT_REPAIR_PREFIX = "active_system_event_"
 SYSTEM_EVENT_REPAIR_MISSING_GRACE = timedelta(hours=6)
