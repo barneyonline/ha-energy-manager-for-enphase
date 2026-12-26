@@ -93,6 +93,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
         "system_events": EndpointFamilyPolicy(
             shared_rate_limit=True,
             service_group="system",
+            retry_first_disconnect_early=True,
             success_ttl_s=900.0,
             success_jitter_s=90.0,
             stale_after_s=21600.0,

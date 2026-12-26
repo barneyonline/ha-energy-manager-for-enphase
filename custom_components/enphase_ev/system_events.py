@@ -23,6 +23,7 @@ from .api import (
     OptionalEndpointUnavailable,
     runtime_read_scope,
 )
+from .cloud_incident import transient_failure
 from .const import (
     DEFAULT_SYSTEM_EVENT_REPAIR_ISSUES,
     DOMAIN,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:  # pragma: no cover
 _LOGGER = logging.getLogger(__name__)
 
 SYSTEM_EVENTS_ENDPOINT_FAMILY = "system_events"
+SYSTEM_EVENTS_OK_GRACE = timedelta(minutes=15)
 SYSTEM_EVENT_HISTORY_ENDPOINT_FAMILY = "system_event_history"
 SYSTEM_EVENT_REPAIR_PREFIX = "active_system_event_"
 SYSTEM_EVENT_REPAIR_MISSING_GRACE = timedelta(hours=6)
@@ -650,6 +652,22 @@ class SystemEventsRuntime:
         """Return whether alarms or explicitly high-impact events indicate a problem."""
 
         return self.standing_alarm_count > 0 or self.high_impact_count > 0
+
+    @property
+    def problem_state(self) -> bool | None:
+        """Keep confirmed problems and briefly reuse OK during transient failures."""
+        if self.problem_active:
+            return True
+        if not self.coordinator.endpoint_family_has_failures(
+            SYSTEM_EVENTS_ENDPOINT_FAMILY
+        ):
+            return False
+        health = self.coordinator._endpoint_family_state(SYSTEM_EVENTS_ENDPOINT_FAMILY)
+        if self._last_success_utc is not None and transient_failure(health):
+            age = dt_util.utcnow() - self._last_success_utc
+            if timedelta(0) <= age < SYSTEM_EVENTS_OK_GRACE:
+                return False
+        return None
 
     @property
     def activity_events(self) -> tuple[dict[str, object], ...]:

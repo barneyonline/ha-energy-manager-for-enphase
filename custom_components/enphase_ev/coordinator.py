@@ -1459,6 +1459,7 @@ class EnphaseCoordinator(
                     "events": self.system_events_runtime.active_events,
                     "standing_alarms": self.system_events_runtime._standing_alarms,
                     "available": self.system_events_runtime.available,
+                    "problem_state": self.system_events_runtime.problem_state,
                     "history_available": self.system_events_runtime.history_available,
                     "truncated": self.system_events_runtime._snapshot_truncated,
                     "repairs_enabled": self.system_events_runtime.repairs_enabled,
