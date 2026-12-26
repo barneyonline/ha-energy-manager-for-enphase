@@ -4781,3 +4781,39 @@ async def test_rfid_write_requires_rfid_support(coordinator_factory):
     coord.client.set_rfid_authentication.assert_not_awaited()
     assert coord.evse_runtime.app_auth_control_ready("EV1")
     coord.control_updates.cleanup()
+
+
+async def test_cached_reload_tracks_rfid_expiry_while_app_pending(coordinator_factory):
+    import time
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from custom_components.enphase_ev.evse_runtime import AUTH_SETTINGS_CACHE_TTL
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.cached_reload = True
+    confirm_cached_reload_chargers(coord, serial)
+    runtime = coord.evse_runtime
+    pending_app = {"key": AUTH_APP_SETTING, "reqValue": "enabled", "status": 2}
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[
+            [pending_app, {"key": AUTH_RFID_SETTING, "value": "disabled", "status": 1}],
+            [
+                pending_app,
+                {"key": AUTH_RFID_SETTING, "reqValue": "enabled", "status": 2},
+            ],
+        ]
+    )
+    coord.async_request_refresh = AsyncMock()
+    coord.client.set_rfid_authentication = AsyncMock()
+
+    before = time.monotonic()
+    await runtime.async_get_auth_settings(serial)
+    assert runtime.auth_control_expiry_delay(serial) is None
+    assert runtime.next_settings_expiry(before) >= before + AUTH_SETTINGS_CACHE_TTL
+    await runtime.async_set_rfid_authentication(serial, enabled=True)
+    coord.client.set_rfid_authentication.assert_awaited_once_with(serial, enabled=True)
+
+    await runtime.async_get_auth_settings(serial)
+    assert not runtime.rfid_auth_control_ready(serial)
+    assert runtime.next_settings_expiry(before) is None
+    coord.control_updates.cleanup()

@@ -2939,3 +2939,44 @@ def test_rfid_switch_requires_supported_row_and_fresh_data(coordinator_factory):
     assert switch.available
     switch._has_data = False
     assert not switch.available
+
+
+@pytest.mark.parametrize("age", [None, 301, 240])
+async def test_pending_app_does_not_shorten_rfid_freshness(
+    hass, coordinator_factory, charger_auth_entity, age
+):
+    from custom_components.enphase_ev.const import AUTH_APP_SETTING, AUTH_RFID_SETTING
+    from custom_components.enphase_ev.evse_runtime import apply_evse_settings_payload
+
+    mount, now = charger_auth_entity
+    coord = coordinator_factory({})
+    runtime = coord.evse_runtime
+    if age is not None:
+        seed_charger_auth(
+            coord, RANDOM_SERIAL, app=False, rfid=False, observed_at=now - age
+        )
+    if age == 240:
+        coord.control_updates.begin(
+            "app_authentication", RANDOM_SERIAL, {"enabled": True}, {"enabled": False}
+        )
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {"key": AUTH_APP_SETTING, "reqValue": "enabled", "status": 2},
+            {"key": AUTH_RFID_SETTING, "value": "enabled", "status": 1},
+        ]
+    )
+    settings = await runtime.async_get_auth_settings(RANDOM_SERIAL)
+    apply_evse_settings_payload(coord.data[RANDOM_SERIAL], auth=settings)
+    switch = RfidAuthenticationSwitch(coord, RANDOM_SERIAL)
+    async with mount("switch", switch) as advance:
+        assert hass.states.get(switch.entity_id).state == "on"
+        if age == 240:
+            assert runtime.app_auth_control_ready(RANDOM_SERIAL)
+            now = advance(60)
+            assert switch.available
+        assert not runtime.app_auth_control_ready(RANDOM_SERIAL)
+        remaining = 240 if age == 240 else 300
+        assert runtime.next_settings_expiry(now) == now + remaining
+        advance(remaining)
+        assert hass.states.get(switch.entity_id).state == "unavailable"
+    coord.control_updates.cleanup()

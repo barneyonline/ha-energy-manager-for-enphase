@@ -2757,9 +2757,6 @@
       "app_authentication": {
         "name": "Auth přes App"
       },
-      "rfid_authentication": {
-        "name": "Ověření pomocí RFID"
-      },
       "automatic_phase_switching": {
         "name": "Automatické přepínání fází"
       },
@@ -2768,6 +2765,9 @@
       },
       "storm_guard_evse_charge": {
         "name": "Nabíjení EV ve Storm Guard"
+      },
+      "rfid_authentication": {
+        "name": "Ověření pomocí RFID"
       },
       "savings_use_battery_after_peak": {
         "name": "Používejte baterii po špičce"

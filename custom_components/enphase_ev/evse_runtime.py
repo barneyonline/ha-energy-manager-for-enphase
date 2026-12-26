@@ -2849,6 +2849,12 @@ class EvseRuntime:
                 cache[sn] = (*settings_row, cache[sn][-1])
         else:
             cache[sn] = (*settings_row, now)
+        # A settled RFID reading can outlive the shared app cache, or arrive
+        # before any app reading. A subsequent combined read supersedes it.
+        if app_pending and rfid_enabled is not None:
+            self.state._rfid_auth_deadlines[sn] = now + AUTH_SETTINGS_CACHE_TTL
+        else:
+            self.state._rfid_auth_deadlines.pop(sn, None)
         if rfid_enabled is not None:
             coord.control_updates.observe(
                 "rfid_authentication", sn, {"enabled": rfid_enabled}, tokens
@@ -3288,7 +3294,10 @@ class EvseRuntime:
         """Require confirmed RFID support and a fresh, settled readback."""
         if not self.auth_read_available(serial):
             return False
-        auth = self._fresh_auth_settings(serial, time.monotonic())
+        now = time.monotonic()
+        if (deadline := self.state._rfid_auth_deadlines.get(serial)) is not None:
+            return now < deadline
+        auth = self._fresh_auth_settings(serial, now)
         return bool(auth and auth.rfid_supported and auth.rfid_enabled is not None)
 
     def _require_rfid_auth_control(self, serial: str) -> None:
@@ -3406,6 +3415,7 @@ class EvseRuntime:
             cached[4] + AUTH_SETTINGS_CACHE_TTL
             for cached in self.state._auth_settings_cache.values()
         ]
+        deadlines.extend(self.state._rfid_auth_deadlines.values())
         deadlines.extend(
             cached[1] + CHARGER_CONFIG_CACHE_TTL
             for cached in self.state._charger_config_cache.values()
@@ -3680,10 +3690,16 @@ class EvseRuntime:
 
     def auth_control_expiry_delay(self, serial: str) -> float | None:
         """Cached reloads already schedule expiry for all charger controls."""
-        if self.coordinator.cached_reload or not (
-            self.app_auth_control_ready(serial) or self.rfid_auth_control_ready(serial)
-        ):
+        if self.coordinator.cached_reload:
             return None
+        # Expire the older app reading first. The resulting publication
+        # reschedules the switch for any remaining RFID lifetime.
+        if not self.app_auth_control_ready(serial):
+            if not self.rfid_auth_control_ready(serial):
+                return None
+            deadline = self.state._rfid_auth_deadlines.get(serial)
+            if deadline is not None:
+                return max(0.0, deadline - time.monotonic())
         *_, observed_at = self.state._auth_settings_cache[serial]
         return max(0.0, observed_at + AUTH_SETTINGS_CACHE_TTL - time.monotonic())
 

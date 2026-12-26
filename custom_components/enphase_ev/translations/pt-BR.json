@@ -2757,9 +2757,6 @@
       "app_authentication": {
         "name": "Autenticação via aplicativo"
       },
-      "rfid_authentication": {
-        "name": "Autenticação via RFID"
-      },
       "automatic_phase_switching": {
         "name": "Comutação automática de fases"
       },
@@ -2768,6 +2765,9 @@
       },
       "storm_guard_evse_charge": {
         "name": "Carga EV da Guarda Tempestuosa"
+      },
+      "rfid_authentication": {
+        "name": "Autenticação via RFID"
       },
       "savings_use_battery_after_peak": {
         "name": "Use a bateria após o horário de pico"

@@ -2757,9 +2757,6 @@
       "app_authentication": {
         "name": "Έλεγχος μέσω εφαρμογής"
       },
-      "rfid_authentication": {
-        "name": "Έλεγχος ταυτότητας μέσω RFID"
-      },
       "automatic_phase_switching": {
         "name": "Αυτόματη εναλλαγή φάσεων"
       },
@@ -2768,6 +2765,9 @@
       },
       "storm_guard_evse_charge": {
         "name": "Φόρτιση EV Storm Guard"
+      },
+      "rfid_authentication": {
+        "name": "Έλεγχος ταυτότητας μέσω RFID"
       },
       "savings_use_battery_after_peak": {
         "name": "Χρησιμοποιήστε την μπαταρία μετά τις ώρες αιχμής"

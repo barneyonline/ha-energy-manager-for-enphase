@@ -2757,9 +2757,6 @@
       "app_authentication": {
         "name": "Autoriseren via app"
       },
-      "rfid_authentication": {
-        "name": "Authenticatie via RFID"
-      },
       "automatic_phase_switching": {
         "name": "Automatisch schakelen tussen fasen"
       },
@@ -2768,6 +2765,9 @@
       },
       "storm_guard_evse_charge": {
         "name": "Storm Guard EV-lading"
+      },
+      "rfid_authentication": {
+        "name": "Authenticatie via RFID"
       },
       "savings_use_battery_after_peak": {
         "name": "Gebruik de batterij na piekuren"

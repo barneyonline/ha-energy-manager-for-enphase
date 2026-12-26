@@ -2757,9 +2757,6 @@
       "app_authentication": {
         "name": "Todennus sovelluksen kautta"
       },
-      "rfid_authentication": {
-        "name": "Todennus RFID:n kautta"
-      },
       "automatic_phase_switching": {
         "name": "Automaattinen vaiheenvaihto"
       },
@@ -2768,6 +2765,9 @@
       },
       "storm_guard_evse_charge": {
         "name": "Storm Guard EV-lataus"
+      },
+      "rfid_authentication": {
+        "name": "Todennus RFID:n kautta"
       },
       "savings_use_battery_after_peak": {
         "name": "Käytä akkua ruuhka-aikojen jälkeen"

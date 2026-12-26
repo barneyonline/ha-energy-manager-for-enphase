@@ -2757,9 +2757,6 @@
       "app_authentication": {
         "name": "Autoryzacja poprzez aplikację"
       },
-      "rfid_authentication": {
-        "name": "Uwierzytelnianie przez RFID"
-      },
       "automatic_phase_switching": {
         "name": "Automatyczne przełączanie faz"
       },
@@ -2768,6 +2765,9 @@
       },
       "storm_guard_evse_charge": {
         "name": "Ładunek EV Straży Burzowej"
+      },
+      "rfid_authentication": {
+        "name": "Uwierzytelnianie przez RFID"
       },
       "savings_use_battery_after_peak": {
         "name": "Używaj baterii po godzinach szczytu"
