@@ -1460,6 +1460,7 @@ class EnphaseCoordinator(
                     "standing_alarms": self.system_events_runtime._standing_alarms,
                     "available": self.system_events_runtime.available,
                     "problem_state": self.system_events_runtime.problem_state,
+                    "using_cached_data": self.system_events_runtime.using_cached_data,
                     "history_available": self.system_events_runtime.history_available,
                     "truncated": self.system_events_runtime._snapshot_truncated,
                     "repairs_enabled": self.system_events_runtime.repairs_enabled,
@@ -2168,6 +2169,21 @@ class EnphaseCoordinator(
         state = self._endpoint_family_health.get(family)
         return state is not None and state.consecutive_failures > 0
 
+    def endpoint_family_has_transient_failure(self, family: str) -> bool:
+        """Check the current failure without creating or exposing health records."""
+        state = self._endpoint_family_health.get(family)
+        policy = self._endpoint_family_policy(family)
+        return bool(
+            state is not None
+            and state.consecutive_failures
+            and (
+                transient_failure(state)
+                or (
+                    policy and state.last_status in policy.additional_transient_statuses
+                )
+            )
+        )
+
     def _endpoint_family_state(self, family: str) -> EndpointFamilyHealth:
         state = self._endpoint_family_health.get(family)
         if state is None:
@@ -2296,7 +2312,13 @@ class EnphaseCoordinator(
             if status in (406, 429) or status >= 500:
                 return True
             policy = self._endpoint_family_policy(family)
-            return bool(policy and policy.optional and status in (401, 403, 404))
+            return bool(
+                policy
+                and (
+                    policy.track_all_http_errors
+                    or (policy.optional and status in (401, 403, 404))
+                )
+            )
         if isinstance(err, (aiohttp.ClientError, asyncio.TimeoutError)):
             return True
         return True
@@ -2418,7 +2440,7 @@ class EnphaseCoordinator(
         if policy.retry_first_disconnect_early:
             delay = site_read_delay(cause, health.consecutive_failures, delay)
         # Provider outages do not establish that a site lacks a feature.
-        transient = transient_failure(health)
+        transient = self.endpoint_family_has_transient_failure(family)
         if transient:
             # Preserve the normal rate-limit window, including slower VPP reads.
             cap = (

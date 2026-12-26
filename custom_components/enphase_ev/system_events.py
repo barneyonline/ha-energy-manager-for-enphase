@@ -10,7 +10,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -23,7 +23,6 @@ from .api import (
     OptionalEndpointUnavailable,
     runtime_read_scope,
 )
-from .cloud_incident import transient_failure
 from .const import (
     DEFAULT_SYSTEM_EVENT_REPAIR_ISSUES,
     DOMAIN,
@@ -31,6 +30,7 @@ from .const import (
 )
 from .log_redaction import prepare_identifier_redaction, redact_text
 from .repair_issues import async_refresh_issue_set, entry_issue_kwargs
+from .scalar_helpers import coerce_evse_int
 
 if TYPE_CHECKING:  # pragma: no cover
     from .coordinator import EnphaseCoordinator
@@ -44,12 +44,29 @@ SYSTEM_EVENT_REPAIR_PREFIX = "active_system_event_"
 SYSTEM_EVENT_REPAIR_MISSING_GRACE = timedelta(hours=6)
 SYSTEM_EVENT_REPAIR_CHECKPOINT_INTERVAL = timedelta(hours=1)
 ACTIVE_EVENTS_ATTRIBUTE_LIMIT = 20
+# Bound carried rows to one dashboard page set per source.
+MAX_RETAINED_PROBLEMS = 2_000
 SYSTEM_EVENT_HISTORY_PAGE_SIZE = 200
 SYSTEM_EVENT_HISTORY_ROW_LIMIT = 2_000
 SYSTEM_EVENT_HISTORY_MAX_PAGES = 100
 SYSTEM_EVENT_HISTORY_CACHE_TTL = 900.0
 SYSTEM_EVENT_HISTORY_CACHE_MAX_RANGES = 4
 SYSTEM_EVENT_HISTORY_INSTANT_DURATION = timedelta(minutes=1)
+_DASHBOARD_ROW_FIELDS = {
+    "events": (
+        "id",
+        "alarm_id",
+        "event_type",
+        "event_state",
+        "event_severity",
+        "severity",
+        "severity_id",
+        "cleared_date",
+        "event_date",
+        "serial_number",
+    ),
+    "alarms": ("id", "description", "severity", "type", "first_set", "serial_num"),
+}
 _TERMINAL_STATES = frozenset(
     {"clear", "cleared", "close", "closed", "inactive", "normal", "resolved"}
 )
@@ -185,17 +202,21 @@ def _event_is_informational(
     )
 
 
+_EVENT_IDENTITY_FIELDS = ("serial_number", "event_type", "event_date")
+
+
+def _event_id(row: dict[str, object]) -> str | None:
+    return _text(row.get("id")) or _text(row.get("alarm_id"))
+
+
 def _event_fingerprint(row: dict[str, object]) -> str:
     """Return a stable, non-reversible event key for issue IDs."""
 
-    stable_id = _text(row.get("id")) or _text(row.get("alarm_id"))
+    stable_id = _event_id(row)
     if stable_id:
         source = f"id:{stable_id}"
     else:
-        source = "|".join(
-            _text(row.get(key)) or ""
-            for key in ("serial_number", "event_type", "event_date")
-        )
+        source = "|".join(_text(row.get(key)) or "" for key in _EVENT_IDENTITY_FIELDS)
     return hashlib.sha256(source.encode()).hexdigest()[:16]
 
 
@@ -422,7 +443,9 @@ def parse_active_system_events(
 ) -> tuple[SystemEvent, ...]:
     """Parse active events while discarding raw identifiers."""
 
-    events, _resolved = _parse_system_event_snapshot(payload, site_id=site_id)
+    events, _resolved, _unidentified = _parse_system_event_snapshot(
+        payload, site_id=site_id
+    )
     return events
 
 
@@ -503,14 +526,14 @@ def _parse_system_event_snapshot(
     payload: object,
     *,
     site_id: str,
-) -> tuple[tuple[SystemEvent, ...], frozenset[str]]:
-    """Return sanitized active rows and explicitly resolved fingerprints."""
+) -> tuple[tuple[SystemEvent, ...], frozenset[str], frozenset[str]]:
+    """Return active rows, resolutions and fingerprints without reliable identity."""
 
     if not isinstance(payload, dict):
-        return (), frozenset()
+        return (), frozenset(), frozenset()
     rows = payload.get("events")
     if not isinstance(rows, list):
-        return (), frozenset()
+        return (), frozenset(), frozenset()
     states = _lookup_catalog(payload.get("event_states"))
     severities = _lookup_catalog(payload.get("event_severities"))
     event_types = _lookup_catalog(payload.get("event_types"))
@@ -522,12 +545,17 @@ def _parse_system_event_snapshot(
     )
     events: list[SystemEvent] = []
     resolved: set[str] = set()
+    unidentified: set[str] = set()
     seen: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
         state = _catalog_label(row.get("event_state"), states) or "unknown"
         fingerprint = _event_fingerprint(row)
+        if not _event_id(row) and not all(
+            _text(row.get(field)) for field in _EVENT_IDENTITY_FIELDS
+        ):
+            unidentified.add(fingerprint)
         if not _event_is_active(row, state):
             resolved.add(fingerprint)
             continue
@@ -578,7 +606,46 @@ def _parse_system_event_snapshot(
                 or None,
             )
         )
-    return tuple(events), frozenset(resolved)
+    return tuple(events), frozenset(resolved - unidentified), frozenset(unidentified)
+
+
+def _validated_dashboard_payload(
+    payload: dict[str, object], key: str
+) -> tuple[dict[str, object], bool]:
+    """Keep usable rows and flag partial lists so omissions cannot clear problems."""
+    rows = payload.get(key)
+    if not isinstance(rows, list):
+        raise OptionalEndpointUnavailable("Missing System Events list")
+    fields = _DASHBOARD_ROW_FIELDS[key]
+    valid = [
+        row
+        for row in rows
+        if isinstance(row, dict) and any(_text(row.get(field)) for field in fields)
+    ]
+    if (coerce_evse_int(payload.get("total")) or 0) > len(rows):
+        payload = {**payload, "_enphase_ev_truncated": True}
+    if len(valid) == len(rows):
+        return payload, False
+    if not valid:
+        raise OptionalEndpointUnavailable("Invalid System Events response")
+    return {**payload, key: valid}, True
+
+
+def _merge_problem_rows[T: (SystemEvent, StandingAlarm)](
+    current: tuple[T, ...],
+    previous: Iterable[T],
+    resolved: frozenset[str],
+    *,
+    incomplete: bool,
+    overflow: bool,
+) -> tuple[tuple[T, ...], bool]:
+    """Keep omitted problems bounded, remembering uncertainty until a complete read."""
+    if not incomplete:
+        return current, False
+    known = resolved.union(row.fingerprint for row in current)
+    missing = (row for row in previous if row.fingerprint not in known)
+    retained = tuple(islice(missing, MAX_RETAINED_PROBLEMS))
+    return current + retained, overflow or next(missing, None) is not None
 
 
 class SystemEventsRuntime:
@@ -595,6 +662,9 @@ class SystemEventsRuntime:
         self._repair_last_seen_utc: dict[str, datetime] = {}
         self._repair_checkpoint_utc: dict[str, datetime] = {}
         self._snapshot_truncated = False
+        self._retained_problems = False
+        self._event_overflow = False
+        self._alarm_overflow = False
         self._history_last_success_utc: datetime | None = None
         self._history_probe_events: tuple[SystemEventHistoryEntry, ...] = ()
         self._history_range_cache: OrderedDict[
@@ -637,7 +707,7 @@ class SystemEventsRuntime:
 
     @property
     def standing_alarm_count(self) -> int:
-        """Return the number of authoritative standing alarms."""
+        """Return the number of observed and retained standing alarms."""
 
         return len(self._standing_alarms)
 
@@ -651,7 +721,22 @@ class SystemEventsRuntime:
     def problem_active(self) -> bool:
         """Return whether alarms or explicitly high-impact events indicate a problem."""
 
-        return self.standing_alarm_count > 0 or self.high_impact_count > 0
+        return (
+            self._event_overflow
+            or self._alarm_overflow
+            or self.standing_alarm_count > 0
+            or self.high_impact_count > 0
+        )
+
+    @property
+    def using_cached_data(self) -> bool:
+        """Publish cached data transitions even when the normalized rows match."""
+        return self._retained_problems or bool(
+            self.available
+            and self.coordinator.endpoint_family_has_failures(
+                SYSTEM_EVENTS_ENDPOINT_FAMILY
+            )
+        )
 
     @property
     def problem_state(self) -> bool | None:
@@ -662,8 +747,12 @@ class SystemEventsRuntime:
             SYSTEM_EVENTS_ENDPOINT_FAMILY
         ):
             return False
-        health = self.coordinator._endpoint_family_state(SYSTEM_EVENTS_ENDPOINT_FAMILY)
-        if self._last_success_utc is not None and transient_failure(health):
+        if (
+            self._last_success_utc is not None
+            and self.coordinator.endpoint_family_has_transient_failure(
+                SYSTEM_EVENTS_ENDPOINT_FAMILY
+            )
+        ):
             age = dt_util.utcnow() - self._last_success_utc
             if timedelta(0) <= age < SYSTEM_EVENTS_OK_GRACE:
                 return False
@@ -1192,6 +1281,7 @@ class SystemEventsRuntime:
         *,
         observed_at: datetime,
         authoritative: bool,
+        observed_alarms: tuple[StandingAlarm, ...],
         resolved_fingerprints: frozenset[str],
     ) -> None:
         """Synchronize Repairs from the authoritative standing-alarm snapshot."""
@@ -1200,11 +1290,7 @@ class SystemEventsRuntime:
             self._clear_repairs()
             return
 
-        active_alarms = {
-            self._issue_id(alarm): alarm
-            for alarm in self._standing_alarms
-            if alarm.fingerprint not in resolved_fingerprints
-        }
+        active_alarms = {self._issue_id(alarm): alarm for alarm in observed_alarms}
         active_issue_ids = set(active_alarms)
         entries = self._registry_issue_entries() or {}
         self._restore_repair_last_seen(entries)
@@ -1307,11 +1393,15 @@ class SystemEventsRuntime:
             alarm_payload = await alarm_fetcher()
         if not isinstance(payload, dict) or not isinstance(alarm_payload, dict):
             raise OptionalEndpointUnavailable("System events endpoint unavailable")
-        self._events, resolved_fingerprints = _parse_system_event_snapshot(
+        payload, partial_events = _validated_dashboard_payload(payload, "events")
+        alarm_payload, partial_alarms = _validated_dashboard_payload(
+            alarm_payload, "alarms"
+        )
+        events, resolved_fingerprints, unidentified = _parse_system_event_snapshot(
             payload,
             site_id=str(self.coordinator.site_id),
         )
-        self._standing_alarms = tuple(
+        alarms = tuple(
             alarm
             for alarm in parse_standing_alarms(
                 alarm_payload,
@@ -1320,15 +1410,52 @@ class SystemEventsRuntime:
             if alarm.fingerprint not in resolved_fingerprints
         )
         observed_at = dt_util.utcnow()
-        self._snapshot_truncated = (
-            payload.get("_enphase_ev_truncated") is True
-            or alarm_payload.get("_enphase_ev_truncated") is True
+        events_truncated = payload.get("_enphase_ev_truncated") is True
+        alarms_truncated = alarm_payload.get("_enphase_ev_truncated") is True
+        self._snapshot_truncated = events_truncated or alarms_truncated
+        previous = {row.fingerprint: row for row in self._events if row.high_impact}
+        # An active row can outlive the severity catalog used to classify it.
+        classified = tuple(
+            (
+                replace(
+                    row, severity=previous[row.fingerprint].severity, high_impact=True
+                )
+                if row.fingerprint in previous
+                and (row.severity == "unknown" or row.severity.isdecimal())
+                else row
+            )
+            for row in events
+            # Do not let a weak fingerprint downgrade an unrelated problem.
+            if row.high_impact
+            or row.fingerprint not in unidentified
+            or row.fingerprint not in previous
+        )
+        self._events, self._event_overflow = _merge_problem_rows(
+            classified,
+            previous.values(),
+            resolved_fingerprints,
+            incomplete=events_truncated or partial_events or bool(unidentified),
+            overflow=self._event_overflow,
+        )
+        self._standing_alarms, self._alarm_overflow = _merge_problem_rows(
+            alarms,
+            self._standing_alarms,
+            resolved_fingerprints,
+            incomplete=alarms_truncated or partial_alarms,
+            overflow=self._alarm_overflow,
+        )
+        self._retained_problems = (
+            self._event_overflow
+            or self._alarm_overflow
+            or self._events != events
+            or self._standing_alarms != alarms
         )
         self._last_success_utc = observed_at
         self.coordinator._note_endpoint_family_success(SYSTEM_EVENTS_ENDPOINT_FAMILY)
         self._sync_repairs(
             observed_at=observed_at,
-            authoritative=not self._snapshot_truncated,
+            authoritative=not self._snapshot_truncated and not partial_alarms,
+            observed_alarms=alarms,
             resolved_fingerprints=resolved_fingerprints,
         )
         _LOGGER.debug(
@@ -1357,12 +1484,7 @@ class SystemEventsRuntime:
             "last_success_utc": (
                 self._last_success_utc.isoformat() if self._last_success_utc else None
             ),
-            "using_cached_data": bool(
-                self.available
-                and self.coordinator.endpoint_family_has_failures(
-                    SYSTEM_EVENTS_ENDPOINT_FAMILY
-                )
-            ),
+            "using_cached_data": self.using_cached_data,
             "truncated": self._snapshot_truncated,
             "repairs_enabled": self.repairs_enabled,
         }

@@ -961,10 +961,20 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
 - `system_events.py` independently manages active System Dashboard events and the
   bounded, on-demand homeowner event-history cache used by the Cloud calendar.
   Only the active System Events sensor retains a confirmed OK during transport
-  failures, HTTP 429 or server errors. It reports Unknown on the first update
-  15 minutes after the last successful read or later. Failures never extend
-  this window or clear confirmed problems. The first disconnect or timeout
+  failures, HTTP 408, HTTP 429 or server errors. It reports Unknown on the first update
+  at least 15 minutes after the last successful read. Routine polling waits
+  900–990 seconds, so a failed routine poll can show Unknown immediately.
+  Earlier refreshes can reuse the remaining grace period. Failures never extend
+  this window or clear confirmed problems. The first disconnect or transport timeout
   allows a retry after 30 seconds, subject to polling and provider limits.
+  HTTP 408 affects this sensor and its retries only. It does not count toward
+  the shared outage threshold. An event needs an ID or a complete fallback
+  key to resolve an earlier problem. For skipped rows, short responses or
+  capped pagination, retain up to 2,000 previously
+  confirmed problems missing from that source until resolution or a complete
+  list. If more problems were omitted, keep Problem until that source returns
+  a complete list. Missing severity alone cannot downgrade a known critical event.
+  Only freshly observed alarms refresh Repair timestamps.
   The attributes `using_cached_data` and `last_success_utc` show freshness.
 - `vpp_runtime.py` owns the opt-in VPP/ELRP enrollment state, singular enrolled
   program lookup, normalized event cache, one-hour stale-data policy, and

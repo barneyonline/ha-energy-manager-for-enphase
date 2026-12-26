@@ -33,6 +33,8 @@ class EndpointFamilyPolicy:
     service_group: str | None = None
     success_jitter_s: float = 0.0
     shared_rate_limit: bool = False
+    track_all_http_errors: bool = False
+    additional_transient_statuses: tuple[int, ...] = ()
 
     def failure_delay(self, consecutive_failures: int) -> float:
         """Return the capped delay for a nonempty retry schedule before jitter."""
@@ -93,6 +95,8 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
         "system_events": EndpointFamilyPolicy(
             shared_rate_limit=True,
             service_group="system",
+            track_all_http_errors=True,
+            additional_transient_statuses=(408,),
             retry_first_disconnect_early=True,
             success_ttl_s=900.0,
             success_jitter_s=90.0,

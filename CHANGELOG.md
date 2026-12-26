@@ -14,7 +14,6 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- System Events now keeps the last OK reading for up to 15 minutes from the last successful check during transient failures. It retries sooner after a disconnect or timeout and keeps confirmed problems visible.
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
 - Reduce idle battery and system event requests. Overlapping grid outage checks now share a read, and multiple HTTP 429 responses pause related background polling while eligible control confirmations continue.
 
