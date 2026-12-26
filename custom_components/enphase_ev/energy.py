@@ -248,6 +248,18 @@ class EnergyManager:
         """Return detached fetch outcomes without exception text or payloads."""
         return dict(self._site_energy_fetch_diagnostics)
 
+    def confirms_production_sample(self, stamp: datetime | None) -> bool:
+        """Match published production to a valid report from the latest fetch."""
+        flow = self.site_energy.get("solar_production")
+        return bool(
+            flow is not None
+            and stamp is not None
+            and flow.last_report_date == stamp
+            and not flow.update_pending
+            and not flow.power_sample_error
+            and self._site_energy_fetch_diagnostics.get("last_outcome") == "success"
+        )
+
     def _record_site_energy_fetch(self, outcome: str) -> None:
         self._site_energy_fetch_diagnostics.pop("directional_battery_issue", None)
         self._site_energy_fetch_diagnostics.update(

@@ -61,6 +61,10 @@ class RuntimeHealthServices(_LegacyRuntimeServices):
     def endpoint_family_should_run(self, family: str, *, force: bool = False) -> bool:
         return bool(self._resolve("endpoint_family_should_run")(family, force=force))
 
+    def endpoint_family_failed(self, family: str) -> bool:
+        """An endpoint stays failed until its next successful read."""
+        return bool(self._resolve("endpoint_family_state")(family).consecutive_failures)
+
     def endpoint_family_can_refresh_readback(self, family: str) -> bool:
         """Skip successful-read caching while respecting an active cooldown."""
         admission = getattr(self._host, "endpoint_family_can_refresh_readback", None)

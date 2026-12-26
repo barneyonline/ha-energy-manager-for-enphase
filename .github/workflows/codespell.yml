@@ -4,55 +4,17 @@ permissions:
   contents: read
 
 on:
-  pull_request:
-    paths:
-      - "custom_components/enphase_ev/**/*.py"
-      - "custom_components/enphase_ev/**/*.yaml"
-      - "custom_components/enphase_ev/**/*.yml"
-      - "custom_components/enphase_ev/strings.json"
-      - "custom_components/enphase_ev/translations/en*.json"
-      - "scripts/**/*.py"
-      - "tests/components/enphase_ev/**/*.py"
-      - "tests/scripts/**/*.py"
-      - ".codespellignore"
-      - ".pre-commit-config.yaml"
-      - "*.md"
-      - "*.yaml"
-      - "*.yml"
-      - "**/*.md"
-      - "**/*.yaml"
-      - "**/*.yml"
-      - ".github/workflows/codespell.yml"
-  push:
-    branches:
-      - main
-    paths:
-      - "custom_components/enphase_ev/**/*.py"
-      - "custom_components/enphase_ev/**/*.yaml"
-      - "custom_components/enphase_ev/**/*.yml"
-      - "custom_components/enphase_ev/strings.json"
-      - "custom_components/enphase_ev/translations/en*.json"
-      - "scripts/**/*.py"
-      - "tests/components/enphase_ev/**/*.py"
-      - "tests/scripts/**/*.py"
-      - ".codespellignore"
-      - ".pre-commit-config.yaml"
-      - "*.md"
-      - "*.yaml"
-      - "*.yml"
-      - "**/*.md"
-      - "**/*.yaml"
-      - "**/*.yml"
-      - ".github/workflows/codespell.yml"
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: codespell-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   codespell:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -76,12 +38,12 @@ jobs:
       - name: Run codespell
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin "${{ github.base_ref }}" --depth=1
-            changed_files="$(git diff --name-only "origin/${{ github.base_ref }}" HEAD)"
+            git fetch origin "$GITHUB_BASE_REF"
+            changed_files="$(git diff --name-only "origin/$GITHUB_BASE_REF" HEAD)"
             if printf '%s\n' "$changed_files" | grep -Eq '^(\.codespellignore|\.pre-commit-config\.yaml)$'; then
               pre-commit run codespell --all-files
             else
-              pre-commit run codespell --from-ref "origin/${{ github.base_ref }}" --to-ref HEAD
+              pre-commit run codespell --from-ref "origin/$GITHUB_BASE_REF" --to-ref HEAD
             fi
           else
             pre-commit run codespell --all-files

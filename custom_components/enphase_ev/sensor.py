@@ -1123,8 +1123,7 @@ async def async_setup_entry(
             for sn in current_serials
             if microinverter_power_enabled
             and sn not in registry_setup.known_inverter_telemetry_serials
-            and isinstance(coord.inverter_data(sn), dict)
-            and bool((coord.inverter_data(sn) or {}).get("telemetry"))
+            and coord.inventory_view.should_discover_inverter_telemetry(sn)
         ]
         if telemetry_serials:
             async_add_entities(
@@ -1173,7 +1172,7 @@ async def async_setup_entry(
             {
                 serial
                 for serial in current_inverter_serials
-                if bool((coord.inverter_data(serial) or {}).get("telemetry"))
+                if coord.inventory_view.should_discover_inverter_telemetry(serial)
             }
             if current_inverter_serials is not None
             else None

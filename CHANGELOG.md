@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug fixes
 
 - **Microinverter Last Reported** now shows the newest valid Enphase report from inventory or power readings, even while inventory is cached.
+- Show 0 W for healthy individual microinverters and arrays when Enphase returns an empty daily power report overnight and fresh site production confirms zero. Missing or failed telemetry alone cannot trigger this fallback.
 
 ### 🐛 Bug fixes
 

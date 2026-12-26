@@ -1208,6 +1208,182 @@ async def test_runtime_does_not_expire_repairs_from_truncated_snapshot(
 
     assert registry.async_get_issue(DOMAIN, issue_id) is not None
     assert runtime.diagnostics()["truncated"] is True
+    assert runtime.standing_alarm_count == 1
+
+    # A carried alarm is not a new observation for the Repair grace period.
+    coordinator.client.system_dashboard_standing_alarms.return_value = {"alarms": []}
+    await runtime.async_refresh()
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["events", "alarms"])
+async def test_unusable_list_cannot_clear_a_confirmed_problem(hass, source) -> None:
+    coordinator = _runtime_coordinator(
+        hass, payload=_event_payload(), repairs_enabled=False
+    )
+    runtime = SystemEventsRuntime(coordinator)
+    await runtime.async_refresh()
+    success = runtime.last_success_utc
+    coordinator.client.system_dashboard_events.return_value = {
+        "events": [None, {}, {"message": "invalid"}] if source == "events" else []
+    }
+    coordinator.client.system_dashboard_standing_alarms.return_value = {
+        "alarms": [None, {}, {"message": "invalid"}] if source == "alarms" else []
+    }
+    with pytest.raises(OptionalEndpointUnavailable):
+        await runtime.async_refresh()
+    assert runtime.problem_state is True
+    assert runtime.active_count == 2
+    assert runtime.last_success_utc == success
+
+
+@pytest.mark.asyncio
+async def test_mixed_dashboard_rows_preserve_unresolved_problems(hass) -> None:
+    coordinator = _runtime_coordinator(
+        hass, payload=_event_payload(), repairs_enabled=False
+    )
+    runtime = SystemEventsRuntime(coordinator)
+    await runtime.async_refresh()
+    events = coordinator.client.system_dashboard_events
+    alarms = coordinator.client.system_dashboard_standing_alarms
+    events.return_value = {"events": [None, {"id": "other", "event_state": "resolved"}]}
+    alarms.return_value = {"alarms": [{}, {"id": "new"}]}
+    await runtime.async_refresh()
+    assert runtime.high_impact_count == 1
+    assert runtime.standing_alarm_count == 2
+    assert runtime.diagnostics()["using_cached_data"]
+    events.return_value = {
+        "events": [
+            {
+                "serial_number": "SERIAL-PRIVATE-1",
+                "event_date": "2026-07-11T01:02:03Z",
+                "event_state": "open",
+            }
+        ]
+    }
+    alarms.return_value = {"alarms": []}
+    await runtime.async_refresh()
+    assert runtime.problem_state is True
+    assert runtime.diagnostics()["using_cached_data"]
+    events.return_value = {"events": []}
+    await runtime.async_refresh()
+    assert runtime.problem_state is False
+    events.return_value = {
+        "events": [{"severity_id": 5}],
+        "event_severities": [{"id": 5, "name": "critical"}],
+    }
+    await runtime.async_refresh()
+    assert runtime.high_impact_count == 1
+    assert runtime.active_events[0].severity == "critical"
+    assert not runtime.diagnostics()["using_cached_data"]
+    for row in ({"event_state": "resolved"}, {"severity": "warning"}):
+        events.return_value = {"events": [row]}
+        await runtime.async_refresh()
+        assert runtime.problem_state is True
+        assert runtime.diagnostics()["using_cached_data"]
+    events.return_value = {}
+    with pytest.raises(OptionalEndpointUnavailable):
+        await runtime.async_refresh()
+    assert runtime.problem_state is True
+
+
+@pytest.mark.asyncio
+async def test_dashboard_totals_prevent_false_clear_until_complete(hass) -> None:
+    coordinator = _runtime_coordinator(
+        hass, payload=_event_payload(), repairs_enabled=False
+    )
+    runtime = SystemEventsRuntime(coordinator)
+    await runtime.async_refresh()
+    events = coordinator.client.system_dashboard_events
+    alarms = coordinator.client.system_dashboard_standing_alarms
+    events.return_value = {"events": [], "total": "1"}
+    alarms.return_value = {"alarms": [], "total": 1}
+    await runtime.async_refresh()
+    assert runtime.active_count == 2
+    assert runtime.diagnostics()["truncated"]
+    events.return_value = {"events": [], "total": 0}
+    alarms.return_value = {"alarms": [], "total": 0}
+    await runtime.async_refresh()
+    assert runtime.problem_state is False
+    assert not runtime.diagnostics()["truncated"]
+
+
+@pytest.mark.asyncio
+async def test_truncated_reads_retain_only_unresolved_problems(hass) -> None:
+    coordinator = _runtime_coordinator(
+        hass, payload=_event_payload(), repairs_enabled=False
+    )
+    runtime = SystemEventsRuntime(coordinator)
+    await runtime.async_refresh()
+    events = coordinator.client.system_dashboard_events
+    alarms = coordinator.client.system_dashboard_standing_alarms
+    events.return_value = {"events": [], "_enphase_ev_truncated": True}
+    alarms.return_value = {"alarms": [], "_enphase_ev_truncated": True}
+    await runtime.async_refresh()
+    assert runtime.problem_state is True
+    assert runtime.high_impact_count == runtime.standing_alarm_count == 1
+    assert runtime.diagnostics()["using_cached_data"] is True
+
+    # Seeing the same rows again replaces the cache without duplicating them.
+    events.return_value = {**_event_payload(), "_enphase_ev_truncated": True}
+    alarms.return_value = {**_standing_alarm_payload(), "_enphase_ev_truncated": True}
+    await runtime.async_refresh()
+    assert runtime.active_count == 2
+    assert runtime.diagnostics()["using_cached_data"] is False
+
+    events.return_value = {
+        "events": [{"id": "1234567.440.1770000000000", "event_state": "resolved"}],
+        "_enphase_ev_truncated": True,
+    }
+    alarms.return_value = {"alarms": [], "_enphase_ev_truncated": True}
+    await runtime.async_refresh()
+    assert runtime.standing_alarm_count == 0
+    assert runtime.high_impact_count == 1
+    assert runtime.problem_state is True
+    events.return_value = {"events": []}
+    await runtime.async_refresh()
+    assert runtime.problem_state is False
+    assert runtime.diagnostics()["using_cached_data"] is False
+
+
+@pytest.mark.asyncio
+async def test_problem_survives_missing_severity_and_bounded_overflow(
+    hass, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.system_events.MAX_RETAINED_PROBLEMS", 1
+    )
+    coordinator = _runtime_coordinator(
+        hass,
+        payload={"events": []},
+        alarm_payload={"alarms": []},
+        repairs_enabled=False,
+    )
+    runtime = SystemEventsRuntime(coordinator)
+
+    async def read(*rows, truncated=True):
+        coordinator.client.system_dashboard_events.return_value = {
+            "events": list(rows),
+            "_enphase_ev_truncated": truncated,
+        }
+        await runtime.async_refresh()
+
+    first = {"id": "first", "severity": "critical"}
+    second = {"id": "second", "severity": "error"}
+    await read(first, second, truncated=False)
+    await read({"id": "first"}, {"id": "second", "severity_id": 5})
+    assert runtime.high_impact_count == 2
+    assert runtime.diagnostics()["using_cached_data"]
+    await read()
+    assert runtime.high_impact_count == 1
+    await read({"id": "first", "event_state": "resolved"})
+    assert runtime.active_count == 0
+    assert runtime.problem_state is True
+    assert runtime.diagnostics()["using_cached_data"]
+    await read(truncated=False)
+    assert runtime.problem_state is False
+    assert not runtime.diagnostics()["using_cached_data"]
 
 
 @pytest.mark.asyncio

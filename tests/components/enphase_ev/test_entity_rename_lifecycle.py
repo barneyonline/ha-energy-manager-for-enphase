@@ -13,6 +13,10 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.enphase_ev.sensor import EnphaseSiteBackoffEndsSensor
+from custom_components.enphase_ev.sensor_inverter import EnphaseInverterTelemetrySensor
+from custom_components.enphase_ev.sensor_inverter_array import (
+    EnphaseInverterArraySensor,
+)
 from custom_components.enphase_ev.sensor_base import EnphaseSiteSensorEntity
 from custom_components.enphase_ev.sensor_site_energy import (
     EnphaseSiteEnergySensor,
@@ -28,6 +32,9 @@ from custom_components.enphase_ev.sensor_tariff import EnphaseCurrentTariffRateS
     "kind",
     [
         "freshness",
+        "inverter",
+        "array_power",
+        "array_energy",
         "energy",
         "grid",
         "battery",
@@ -58,6 +65,11 @@ async def test_registry_rename_keeps_one_subscription_and_unloads(
         "energy": lambda: EnphaseSiteEnergySensor(
             coord, "grid_import", "grid_import", "Import"
         ),
+        "inverter": lambda: EnphaseInverterTelemetrySensor(
+            coord, "INV", enabled_default=True
+        ),
+        "array_power": lambda: EnphaseInverterArraySensor(coord, "West", power=True),
+        "array_energy": lambda: EnphaseInverterArraySensor(coord, "West"),
         "grid": lambda: EnphaseGridPowerSensor(coord),
         "battery": lambda: EnphaseBatteryPowerSensor(coord),
         "balance": lambda: EnphaseSiteConsumptionPowerSensor(coord),
@@ -66,15 +78,26 @@ async def test_registry_rename_keeps_one_subscription_and_unloads(
         "backoff": lambda: EnphaseSiteBackoffEndsSensor(coord),
     }
     entity = factories[kind]()
+    tracks_overnight_power = kind in ("inverter", "array_power")
     if kind == "freshness":
         entity._attr_device_class = SensorDeviceClass.POWER
         entity._attr_native_value = 75
         entity._attr_native_unit_of_measurement = "W"
+    if tracks_overnight_power:
+        coord.inventory_state.overnight_power_candidates = frozenset({"INV"})
+        er.async_get(hass).async_get_or_create(
+            "sensor",
+            "enphase_ev",
+            f"enphase_ev_site_{coord.site_id}_current_production_power",
+        )
     entity.entity_id = "sensor.before_rename"
     component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
     platform = component._platforms["sensor"]
     platform.config_entry = config_entry
     await component.async_add_entities([entity])
+    if tracks_overnight_power:
+        unsubscribe = entity._remove_night_sources
+        assert unsubscribe is not None
     timer = entity._cancel_freshness_expiry
     listener_count = len(coord._listeners)
     observed = entity._source_first_observed
@@ -107,7 +130,11 @@ async def test_registry_rename_keeps_one_subscription_and_unloads(
         assert hass.states.get(entity.entity_id).state == "unavailable"
         assert hass.states.get("sensor.before_rename") is None
         assert hass.states.get("sensor.after_rename") is None
+    if tracks_overnight_power:
+        assert entity._remove_night_sources is unsubscribe
     await component.async_remove_entity(entity.entity_id)
+    if tracks_overnight_power:
+        assert entity._remove_night_sources is None
     assert entity._cancel_freshness_expiry is None
     assert len(coord._listeners) == listener_count - 1
 

@@ -163,7 +163,7 @@ esac
     )
     expected = requested or latest
     assert commands == selection + [
-        f"pip install --system --upgrade --prerelease explicit "
+        f"pip install --upgrade --prerelease explicit "
         f"homeassistant=={expected} pytest-homeassistant[bluetooth]=={expected}"
     ]
     assert result.returncode == expected_status, result.stderr
@@ -225,8 +225,8 @@ def test_path_classification_when_base_advances_after_checkout(tmp_path):
         for step in _jobs()["changes"]["steps"]
         if step.get("name") == "Classify changed paths"
     )
-    script = step["run"].replace("${{ github.event_name }}", "pull_request")
-    script = script.replace("${{ github.base_ref }}", "main")
+    script = step["run"]
+    env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main")
     output = tmp_path / "outputs"
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", script],
@@ -237,6 +237,12 @@ def test_path_classification_when_base_advances_after_checkout(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert set(output.read_text().splitlines()) == {
+        "lint=true",
+        "typing=true",
+        "hacs=true",
+        "hassfest=true",
+        "spelling=true",
+        "translations=false",
         "integration=true",
         "diagnostics=true",
         "quality=true",
@@ -343,6 +349,30 @@ def test_runtime_dependency_inputs_trigger_their_jobs(job_name, output_name, tmp
         assert f"{output_name}=true" in output.read_text().splitlines(), path
 
 
+FULL = {
+    "integration",
+    "quality",
+    "scripts",
+    "diagnostics",
+    "hacs",
+    "hassfest",
+    "lint",
+    "typing",
+    "spelling",
+}
+
+
+def enabled(result):
+    assert result.keys() == FULL | {"translations"}
+    return {key for key, value in result.items() if value == "true"}
+
+
+def runtime_checks(result):
+    return {
+        key: result[key] for key in ("integration", "quality", "scripts", "diagnostics")
+    }
+
+
 @pytest.fixture
 def manifest_repo(tmp_path, monkeypatch):
     """Build a real PR checkout so classification exercises Git and JSON values."""
@@ -386,20 +416,20 @@ def manifest_repo(tmp_path, monkeypatch):
         git(checkout, "add", "-A")
         git(checkout, "commit", "-m", "PR change", "--allow-empty")
 
-    def classify(event="pull_request"):
+    def classify(event="pull_request", ref="refs/heads/main"):
         step = next(
             step
             for step in _jobs()["changes"]["steps"]
             if step.get("name") == "Classify changed paths"
         )
-        script = step["run"].replace("${{ github.event_name }}", event)
-        script = script.replace("${{ github.base_ref }}", "main")
+        script = step["run"]
+        env.update(GITHUB_EVENT_NAME=event, GITHUB_BASE_REF="main")
         output = tmp_path / "outputs"
         output.unlink(missing_ok=True)
         subprocess.run(
             ["bash", "-e", "-o", "pipefail", "-c", script],
             cwd=checkout,
-            env={**env, "GITHUB_OUTPUT": str(output)},
+            env={**env, "GITHUB_OUTPUT": str(output), "GITHUB_REF": ref},
             check=True,
             capture_output=True,
             text=True,
@@ -430,7 +460,7 @@ def test_metadata_manifest_changes_skip_runtime_tests(manifest_repo, key, value)
     commit()
 
     assert metadata_only("origin/main") is True
-    assert classify() == {
+    assert runtime_checks(classify()) == {
         "integration": "false",
         "diagnostics": "false",
         "quality": "true",
@@ -598,7 +628,7 @@ def test_classifier_and_test_workflow_changes_use_script_tests(
             stream.write("\n")
     commit()
 
-    assert classify() == {
+    assert runtime_checks(classify()) == {
         "integration": "false",
         "diagnostics": "false",
         "quality": "true",
@@ -622,7 +652,7 @@ def test_path_classification_keeps_early_matches_in_large_diffs(manifest_repo):
         (docs / f"{index:04d}-{'x' * 180}.md").touch()
     commit()
 
-    assert classify() == {
+    assert runtime_checks(classify()) == {
         "integration": "false",
         "diagnostics": "false",
         "quality": "true",
@@ -659,10 +689,57 @@ def test_manifest_comparison_uses_merge_base_when_main_advances(manifest_repo):
     assert classify()["integration"] == "true"
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
-def test_non_pr_events_keep_all_jobs(manifest_repo, event):
-    *_, classify = manifest_repo
-    assert set(classify(event).values()) == {"true"}
+@pytest.mark.parametrize("changelog", [False, True])
+def test_release_bump_skips_pytest_only_on_release_pushes_and_prs(
+    manifest_repo, changelog
+):
+    checkout, _, git, commit, classify = manifest_repo
+    path = checkout / MANIFEST
+    manifest = json.loads(path.read_text())
+    manifest["version"] = "99.0.0"
+    path.write_text(json.dumps(manifest))
+    if changelog:
+        (checkout / "CHANGELOG.md").write_text("Release notes")
+    commit()
+
+    ref = "refs/heads/release/99.0.0"
+    expected = {
+        "integration": "false",
+        "diagnostics": "false",
+        "quality": "true",
+        "scripts": "false",
+    }
+    push = classify("push", ref)
+    assert push == classify()
+    assert metadata_only("origin/main", release_bump=True)
+    assert runtime_checks(push) == expected
+    assert enabled(push) == {"quality", "hacs", "hassfest"} | (
+        {"spelling"} if changelog else set()
+    )
+    assert enabled(classify("push")) == FULL
+    assert enabled(classify("workflow_dispatch", ref)) == FULL
+    git(checkout, "branch", "-dr", "origin/main")
+    assert enabled(classify("push", ref)) == FULL
+
+
+@pytest.mark.parametrize("change", ["source", "requirements", "documentation", "none"])
+def test_other_release_pushes_keep_all_jobs(manifest_repo, change):
+    checkout, _, _, commit, classify = manifest_repo
+    path = checkout / MANIFEST
+    manifest = json.loads(path.read_text())
+    if change == "source":
+        path.with_name("example.py").write_text("# Earlier change")
+        commit()
+    elif change == "requirements":
+        manifest["requirements"] = ["example==1"]
+    elif change == "documentation":
+        manifest["documentation"] = "https://example.org/"
+    if change != "none":
+        manifest["version"] = "99.0.0"
+    path.write_text(json.dumps(manifest))
+    commit()
+    assert enabled(classify("push", "refs/heads/release/test")) == FULL
+    assert not metadata_only("origin/main", release_bump=True)
 
 
 @pytest.mark.parametrize("base_ref,expected", [("origin/main", 0), ("missing", 1)])
@@ -720,3 +797,109 @@ def test_artwork_changes_run_script_tests(manifest_repo, path, expected):
     target.touch()
     commit()
     assert classify()["scripts"] == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("CHANGELOG.md", {"spelling"}),
+        ("CONTRIBUTING.md", {"spelling"}),
+        ("docs/architecture.md", {"spelling", "quality"}),
+        ("README.md", {"spelling", "quality", "hacs"}),
+        ("scripts/example.py", {"spelling", "scripts"}),
+        ("devtools/docker/Dockerfile.hacs", {"hacs"}),
+        (
+            "custom_components/enphase_ev/translations/fr.json",
+            {"translations", "quality", "hacs", "hassfest"},
+        ),
+        (
+            "custom_components/enphase_ev/translations/en.json",
+            {"translations", "quality", "hacs", "hassfest", "spelling"},
+        ),
+        ("custom_components/enphase_ev/example.py", FULL),
+        ('custom_components/enphase_ev/odd"name.py', FULL),
+    ],
+)
+def test_pr_selects_applicable_jobs(manifest_repo, name, expected):
+    checkout, _, _, commit, classify = manifest_repo
+    changed = checkout / name
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text("change")
+    commit()
+    assert enabled(classify()) == expected
+
+
+@pytest.mark.parametrize(
+    ("pinned", "different_tree", "duplicate"),
+    [
+        (
+            "homeassistant==1\npytest-homeassistant==1\nexample==1\ncoverage==1",
+            False,
+            True,
+        ),
+        ("homeassistant==1\npytest-homeassistant==1\nexample==1", True, False),
+        ("homeassistant==1\npytest-homeassistant==1\nexample==2", False, False),
+        ("homeassistant==2\npytest-homeassistant==2\nexample==1", False, False),
+        ("", False, False),
+    ],
+)
+def test_compatibility_requires_matching_tree_and_packages(
+    manifest_repo, tmp_path, pinned, different_tree, duplicate
+):
+    checkout, _, git, commit, _ = manifest_repo
+    head = git(checkout, "rev-parse", "HEAD")
+    if different_tree:
+        (checkout / "example").touch()
+        commit()
+    uv = tmp_path / "uv"
+    uv.write_text("""#!/bin/bash
+case "$2" in
+  freeze) printf '%s\\n' homeassistant==1 pytest-homeassistant==1 example==1 ;;
+  compile) test -n "$PINNED" && echo "$PINNED" ;;
+  *) exit 1 ;;
+esac
+""")
+    uv.chmod(0o755)
+    steps = _jobs()["pytest-compatibility"]["steps"]
+    step = next(s for s in steps if s.get("id") == "compare")
+    assert step["if"] == "${{ github.event_name == 'pull_request' }}"
+    run = next(s for s in steps if s.get("name") == "Run compatibility tests")
+    assert run["if"] == "${{ steps.compare.outputs.duplicate != 'true' }}"
+    output = tmp_path / "output"
+    output.touch()
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        env={
+            **os.environ,
+            "GITHUB_OUTPUT": str(output),
+            "PR_HEAD": head,
+            "RUNNER_TEMP": str(tmp_path),
+            "PINNED": pinned,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        },
+        check=True,
+    )
+    assert output.read_text().strip() == ("duplicate=true" if duplicate else "")
+
+
+def test_validation_workflows_are_aggregated_once_and_jobs_have_timeouts():
+    jobs = _jobs()
+    workflows = ROOT / ".github/workflows"
+    for name in ("hacs", "hassfest", "spelling"):
+        assert name in jobs["repository-checks"]["needs"]
+        workflow = ROOT / jobs[name]["uses"]
+        triggers = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)["on"]
+        assert "workflow_call" in triggers
+        assert "pull_request" not in triggers and "push" not in triggers
+        if name != "spelling":
+            assert "schedule" in triggers
+    for path in workflows.glob("*.y*ml"):
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        for job in workflow["jobs"].values():
+            if "runs-on" in job:
+                assert 0 < int(job["timeout-minutes"]) <= 20, path
+    assignment = yaml.load(
+        (workflows / "auto_assign.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert assignment["on"]["schedule"] == [{"cron": "7 * * * *"}]
+    assert "workflow_run" in assignment["on"]

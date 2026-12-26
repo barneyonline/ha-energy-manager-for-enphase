@@ -312,6 +312,7 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
   - In AI Optimisation, **Minimum battery for EV charging** shows the Battery Reserve. The affected battery charging and discharging entities report their effective state with a `read_only` attribute. Home Assistant still renders its standard controls. The integration rejects changes to these settings, including battery schedule actions that would write to the same controls.
   - **Charge From Grid** and **Charge From Grid Schedule** have separate states. In AI Optimisation the schedule switch stays unavailable unless Enphase explicitly supports the schedule and reports its state. An unavailable schedule does not mean grid charging is off.
 - Array monitoring and optional per-microinverter energy and power sensors
+  - Overnight, individual and array power sensors can show **0 W** when Enphase returns an empty daily power report, all affected microinverters are healthy and a fresh **Production Power** reading confirms zero. The fallback ends at sunrise or when that evidence expires. Failed requests and partial readings do not qualify.
 - Heat-pump status, SG-Ready mode, and energy monitoring
 - Gateway and charger firmware information with release-note links when available. If there is no applicable catalog release, the IQ Gateway shows up to date only when Enphase confirms it. The `latest_version_source` attribute identifies `catalog` or `gateway_status`. If Enphase asks the integration to wait before checking IQ Gateway firmware progress again, even a forced refresh respects that delay.
 - Editable tariffs, optional installer Grid Profile controls, and OTP-confirmed Grid Mode changes
@@ -329,6 +330,7 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
 - A reserve edit keeps the last valid reading visible if Enphase's battery profile omits the reserve or returns an unusable value. If the change remains unconfirmed after ten minutes, use **Check again** in Repairs.
 - If a battery profile appears stuck after opting out of Storm Guard, open the warning in **Settings → System → Repairs** and choose **Check again** to refresh the profile and battery status from Enphase.
 - System events, alarms, and calendars, plus optional VPP/ELRP monitoring
+  - During temporary cloud failures, **System Events** keeps the last **OK** for up to 20 minutes after the last successful check, then shows **Unknown**. This leaves time to retry a failed routine poll. After a connection loss or network timeout, the first retry can run after 30 seconds, subject to Enphase limits. Confirmed problems remain visible during failures. Check `using_cached_data` and `last_success_utc` for freshness.
 - Optional site weather from Enphase. After setup, Home Assistant logs weather service connection outages and recovery at the info level.
 - Cloud recovery, health diagnostics, and automation actions
 - User-facing strings localized in more than 20 languages

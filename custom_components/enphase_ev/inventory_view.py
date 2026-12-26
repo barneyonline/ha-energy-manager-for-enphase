@@ -55,6 +55,15 @@ class InventoryView:
     def heatpump_runtime(self) -> HeatpumpRuntime:
         return self.coordinator.heatpump_runtime
 
+    @property
+    def has_overnight_power_candidates(self) -> bool:
+        """Track site production only for a healthy, empty daily power report."""
+        return bool(self.coordinator.inventory_state.overnight_power_candidates)
+
+    def should_discover_inverter_telemetry(self, serial: str) -> bool:
+        """Use the same capability test as inventory topology notifications."""
+        return self.inventory_runtime.should_discover_inverter_telemetry(serial)
+
     def _has_known_chargers(self) -> bool:
         has_chargers = bool(getattr(self.coordinator, "data", None))
         if not has_chargers:
