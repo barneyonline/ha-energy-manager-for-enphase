@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
 
+### Fixed
+
+- Keep IQ Gateway System Profile on the confirmed profile when a battery status update omits the live mode.
+- Keep IQ Gateway Grid Profile visible while refreshing a matching Enlighten Settings label.
+
 ## v5.9.0 - 2026-12-26
 
 ### ✨ New features
