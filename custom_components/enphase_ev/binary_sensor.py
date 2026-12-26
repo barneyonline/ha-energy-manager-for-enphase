@@ -35,7 +35,7 @@ from .sensor import (
     _heatpump_runtime_device_uid,
     _heatpump_runtime_snapshot,
 )
-from .system_events import SYSTEM_EVENTS_ENDPOINT_FAMILY
+from .system_events import SYSTEM_EVENTS_ENDPOINT_FAMILY, SystemEventsRuntime
 
 PARALLEL_UPDATES = 0
 
@@ -347,11 +347,8 @@ class SiteActiveSystemEventsBinarySensor(
 
     @property
     def is_on(self) -> bool | None:
-        if self._coord.system_events_runtime.problem_active:
-            return True
-        if self._coord.endpoint_family_has_failures("system_events"):
-            return None
-        return False
+        runtime: SystemEventsRuntime = self._coord.system_events_runtime
+        return runtime.problem_state
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:

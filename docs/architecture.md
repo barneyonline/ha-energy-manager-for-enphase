@@ -8,10 +8,13 @@ The device dashboard can omit microinverters. The separate inverter refresh
 owns their inventory and can remove them when it confirms an empty list.
 Charger Authentication tracks failed reads per charger. During a transient
 failure its sensor can display the last settings with `readback_stale` for
-up to ten minutes from acquisition. The App Authentication switch requires
+up to ten minutes from acquisition. The App and RFID Authentication switches each require
 a known setting from the last five minutes. The integration checks it again
 before dispatch and blocks changes until a failed read recovers. Pending app
-settings cannot confirm a write or renew a cached reading. A non-null
+settings cannot confirm a write or renew a cached reading. Pending RFID
+settings remain unknown until applied, without blocking confirmed app feedback.
+Both switches share the authentication polling endpoint, but track writes and
+confirmation independently. A read predating either write is discarded. A non-null
 `reqValue` counts as applied only when it matches `value` and `status` is 1.
 Authentication is enabled if any supported method is enabled. It is disabled only when all
 supported methods are confirmed off and unknown when evidence is incomplete.
@@ -295,7 +298,9 @@ When enabled, the Grid Profile Control menu remains visible during discovery
 failures. The current reference and catalog APIs supply region and discovery data.
 During an Activation device-status server failure or an initial Activation
 metadata server failure, the Current Grid Profile sensor can display a fresh
-classic Settings label matched to its gateway. Activation
+classic Settings label matched to its gateway. The label remains visible during
+a Settings refresh only while the gateway and authentication context still match.
+A failed refresh clears the fallback. Activation
 device status still supplies profile IDs and confirms pending changes. This
 fallback preserves the Activation failure and retry deadline. The entry's
 discovery snapshot stores the HTTP status, consecutive failure count and UTC
@@ -750,8 +755,11 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   reports that cannot confirm the request or replace its result.
   System Profile, Battery Reserve and Savings settings use the confirmed
   configured mode while live status repeats the previous mode or is ambiguous.
-  A later Profile read can supersede it. AI-managed controls retain their live
-  context.
+  When a status poll omits the live mode, the System Profile sensor uses a
+  retained live mode first, then the confirmed configuration. Neither fallback
+  confirms a pending write.
+  A later Profile read can update the confirmed configuration. AI-managed
+  controls retain their live context.
 - `evse_runtime.py` handles charger commands, fast polling, streaming, charge-mode cache, auth settings, and EVSE control side effects.
   The first normal refresh after five minutes requests the default charge level
   when the config key has previously been returned and `phase_switch_config`
@@ -952,6 +960,22 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
 - `current_power_runtime.py`, `evse_feature_flags_runtime.py`, and `auth_refresh_runtime.py` handle smaller endpoint families.
 - `system_events.py` independently manages active System Dashboard events and the
   bounded, on-demand homeowner event-history cache used by the Cloud calendar.
+  Only the active System Events sensor retains a confirmed OK during transport
+  failures, HTTP 408, HTTP 429 or server errors. It reports Unknown on the first update
+  at least 20 minutes after the last successful read. Routine polling waits
+  900–990 seconds, leaving 210–300 seconds for retries before accounting for
+  scheduling and request delays. Failures never extend
+  this window or clear confirmed problems. The first disconnect or transport timeout
+  allows a retry after 30 seconds, subject to polling and provider limits.
+  HTTP 408 affects this sensor and its retries only. It does not count toward
+  the shared outage threshold. An event needs an ID or a complete fallback
+  key to resolve an earlier problem. For skipped rows, short responses or
+  capped pagination, retain up to 2,000 previously
+  confirmed problems missing from that source until resolution or a complete
+  list. If more problems were omitted, keep Problem until that source returns
+  a complete list. Missing severity alone cannot downgrade a known critical event.
+  Only freshly observed alarms refresh Repair timestamps.
+  The attributes `using_cached_data` and `last_success_utc` show freshness.
 - `vpp_runtime.py` owns the opt-in VPP/ELRP enrollment state, singular enrolled
   program lookup, normalized event cache, one-hour stale-data policy, and
   identifier-free diagnostics. Enrollment is refreshed every six hours and may

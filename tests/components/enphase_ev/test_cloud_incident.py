@@ -125,7 +125,9 @@ async def test_frozen_sources_and_mqtt(coordinator_factory, monkeypatch, hass):
     assert "site_energy" not in stale_sources(coord, now, coord.data)
 
 
-async def test_failed_event_read_unknown_and_bounded(coordinator_factory, monkeypatch):
+async def test_failed_event_read_grace_and_early_retry(
+    coordinator_factory, monkeypatch
+):
     coord = coordinator_factory()
     sensor = SiteActiveSystemEventsBinarySensor(coord)
     runtime = coord.system_events_runtime
@@ -144,10 +146,167 @@ async def test_failed_event_read_unknown_and_bounded(coordinator_factory, monkey
         asyncio.Event().wait,
         endpoint_family="system_events",
     )
-    assert sensor.is_on is None
+    health = coord._endpoint_family_state("system_events")
+    assert health.next_retry_utc == health.last_failure_utc + timedelta(seconds=30)
+    assert not runtime.refresh_due()
+    assert sensor.is_on is False
     assert sensor.extra_state_attributes["using_cached_data"]
+    success = runtime.last_success_utc
+    assert sensor.extra_state_attributes["last_success_utc"] == success.isoformat()
+    now = success + timedelta(minutes=20) - timedelta(seconds=1)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    assert sensor.is_on is False
+    cached = coord._build_integration_snapshot({})
+    now += timedelta(seconds=1)
+    assert sensor.is_on is None
+    assert coord._build_integration_snapshot({}).features != cached.features
+    coord.note_endpoint_family_failure("system_events", TimeoutError())
+    assert health.next_retry_utc > now + timedelta(seconds=30)
+    assert sensor.is_on is None
     monkeypatch.setattr(type(runtime), "problem_active", True)
     assert sensor.is_on is True
+
+
+async def test_system_events_retry_after_longest_routine_poll(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    sensor = SiteActiveSystemEventsBinarySensor(coord)
+    runtime = coord.system_events_runtime
+    start = dt_util.utcnow()
+    base = time.monotonic()
+    elapsed = 0
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.time",
+        SimpleNamespace(monotonic=lambda: base + elapsed),
+    )
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.random",
+        SimpleNamespace(uniform=lambda low, high: high),
+    )
+    monkeypatch.setattr(dt_util, "utcnow", lambda: start + timedelta(seconds=elapsed))
+    coord.client.system_dashboard_events.side_effect = [
+        {"events": []},
+        TimeoutError(),
+        {"events": []},
+    ]
+    await runtime.async_refresh()
+    assert sensor.is_on is False
+    elapsed = 989
+    assert not runtime.refresh_due()
+    elapsed = 990
+    await coord.refresh_runner.async_run_refresh_call(
+        "system_events_s",
+        "system events",
+        runtime.async_refresh,
+        endpoint_family="system_events",
+    )
+    assert sensor.is_on is False
+    assert sensor.extra_state_attributes["using_cached_data"]
+    assert runtime.last_success_utc == start
+    elapsed += 29
+    assert not runtime.refresh_due()
+    elapsed += 1
+    await runtime.async_refresh()
+    assert sensor.is_on is False
+    assert not sensor.extra_state_attributes["using_cached_data"]
+    assert runtime.last_success_utc == start + timedelta(minutes=17)
+
+
+async def test_system_events_grace_requires_recent_success_and_transient_error(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    sensor = SiteActiveSystemEventsBinarySensor(coord)
+    runtime = coord.system_events_runtime
+    start = dt_util.utcnow()
+    base = time.monotonic()
+    elapsed = 0
+    clock = SimpleNamespace(monotonic=lambda: base + elapsed)
+    monkeypatch.setattr("custom_components.enphase_ev.coordinator.time", clock)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: start + timedelta(seconds=elapsed))
+    coord.note_endpoint_family_failure("system_events", TimeoutError())
+    assert not sensor.available
+    assert sensor.is_on is None
+    elapsed = 29
+    await runtime.async_refresh()
+    assert not sensor.available
+    elapsed = 30
+    await runtime.async_refresh()
+    assert sensor.available
+    coord.note_endpoint_family_failure("system_events", _activation_error(503))
+    assert sensor.is_on is False
+    coord.note_endpoint_family_failure(
+        "system_events", _activation_error(429, retry_after=1800)
+    )
+    elapsed += 1799
+    await runtime.async_refresh()
+    assert sensor.is_on is None
+    assert sensor.extra_state_attributes["using_cached_data"]
+    elapsed += 1
+    await runtime.async_refresh()
+    assert sensor.is_on is False
+    coord.note_endpoint_family_failure("system_events", _activation_error(422))
+    assert sensor.is_on is None
+    elapsed += 3600
+    await runtime.async_refresh()
+    assert sensor.is_on is False
+    assert not sensor.extra_state_attributes["using_cached_data"]
+
+
+async def test_system_events_http_timeout_expires_without_affecting_history(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    runtime = coord.system_events_runtime
+    sensor = SiteActiveSystemEventsBinarySensor(coord)
+    await runtime.async_refresh()
+    success = runtime.last_success_utc
+    timeout = _activation_error(408, retry_after=1200)
+    assert not coord.note_endpoint_family_failure("system_event_history", timeout)
+    assert not coord.endpoint_family_has_failures("system_event_history")
+    await coord.refresh_runner.async_run_refresh_call(
+        "system_events_s",
+        "system events",
+        AsyncMock(side_effect=timeout),
+        endpoint_family="system_events",
+    )
+    assert sensor.extra_state_attributes["using_cached_data"]
+    assert sensor.is_on is False
+    assert (
+        coord.endpoint_family_next_retry_mono("system_events") > time.monotonic() + 1190
+    )
+    monkeypatch.setattr(dt_util, "utcnow", lambda: success + timedelta(minutes=20))
+    assert sensor.is_on is None
+
+
+async def test_event_cache_flag_publishes_even_when_problem_rows_match(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    runtime = coord.system_events_runtime
+    base = time.monotonic()
+    elapsed = 0
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.time",
+        SimpleNamespace(monotonic=lambda: base + elapsed),
+    )
+    event = {"id": "fault", "severity": "critical"}
+    coord.client.system_dashboard_events.side_effect = [
+        {"events": [event]},
+        {"events": [{"id": "fault"}]},
+        {"events": [event]},
+    ]
+    snapshots = []
+    for _ in range(3):
+        await runtime.async_refresh()
+        snapshots.append(coord._build_integration_snapshot({}).features.system_events)
+        elapsed = coord.endpoint_family_next_retry_mono("system_events") - base + 1
+    fresh, cached, restored = snapshots
+    assert fresh == restored
+    assert fresh["problem_state"] is True
+    assert fresh["using_cached_data"] is False
+    assert cached == {**fresh, "using_cached_data": True}
 
 
 async def test_retry_budget_and_provider_deadline(coordinator_factory, monkeypatch):
