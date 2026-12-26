@@ -4,32 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-### Added
+## v6.0.0 - 2026-12-27
 
-- Add an independent RFID authentication switch for IQ EV Chargers that report RFID authentication support.
+### ✨ New features
 
-### 🐛 Bug fixes
+- Enable or disable RFID authentication independently on IQ EV Chargers that report support for it. (#1138)
 
-- Refresh supported IQ EV Charger default charge levels on the first normal poll after five minutes, so changes made in the Enphase app appear sooner in Home Assistant.
+### 🔧 Improvements
 
-### Changed
-
-- Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
-- Reduce idle battery and system event requests. Overlapping grid outage checks now share a read, and multiple HTTP 429 responses pause related background polling while eligible control confirmations continue.
+- Refresh the default charge level on supported IQ EV Chargers on the first normal poll after five minutes so app changes appear sooner. (#1137)
+- Reduce idle battery and System Events requests and share overlapping grid outage checks. Repeated rate limits pause related background polling while eligible control confirmations continue. (#1135)
 
 ### 🐛 Bug fixes
 
-- **Microinverter Last Reported** now shows the newest valid Enphase report from inventory or power readings, even while inventory is cached.
-- Show 0 W for healthy individual microinverters and arrays when Enphase returns an empty daily power report overnight and fresh site production confirms zero. Missing or failed telemetry alone cannot trigger this fallback.
+- Restore charging mode detection and selection on supported IQ EV Chargers by including Smart Charging in scheduler reads and updates. (#1147)
+- Keep the last confirmed System Events OK state for up to 20 minutes from the last successful read during transient failures. Retry disconnects and timeouts after 30 seconds on the next eligible poll, respecting Enphase retry delays. Keep confirmed problems visible across incomplete reports. (#1140)
+- Use the newest valid inventory or power report for **Microinverter Last Reported**, even when inventory is cached. (#1139)
+- Show 0 W for healthy microinverters and arrays when the overnight daily power report is empty and fresh site production confirms zero. Missing or failed telemetry alone cannot trigger this fallback. (#1142)
+- Keep interval and 15-minute IQ Battery power readings current when Enphase corrects the idle direction by up to 1 Wh. (#1141)
+- Keep the confirmed IQ Gateway System Profile when battery status omits the live mode. Keep Grid Profile visible while refreshing a matching Enlighten Settings label. (#1143)
 
-### 🐛 Bug fixes
+### 🔄 Other changes
 
-- Keep directional IQ Battery power readings current when Enphase adjusts an idle direction by up to 1 Wh. Verified charging or discharging continues to count toward both interval and 15-minute readings.
-
-### Fixed
-
-- Keep IQ Gateway System Profile on the confirmed profile when a battery status update omits the live mode.
-- Keep IQ Gateway Grid Profile visible while refreshing a matching Enlighten Settings label.
+- Update installation, support and firmware catalog links for the renamed repository. Existing Home Assistant entries and entity IDs stay the same. (#1136)
+- Simplify contributor and agent documentation requirements and consolidate changelog updates at release time. (#1144, #1145)
+- Scope pull request and release checks to affected files and combine validation results. (#1146)
 
 ## v5.9.0 - 2026-12-26
 
