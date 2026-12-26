@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
 
+### 🐛 Bug fixes
+
+- Keep directional IQ Battery power readings current when Enphase adjusts an idle direction by up to 1 Wh. Verified charging or discharging continues to count toward both interval and 15-minute readings.
+
 ## v5.9.0 - 2026-12-26
 
 ### ✨ New features
