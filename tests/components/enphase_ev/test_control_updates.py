@@ -3194,6 +3194,42 @@ async def test_confirmed_app_auth_with_echoed_request(
     assert switch.is_on is enabled
 
 
+@pytest.mark.parametrize(
+    ("profile", "label"),
+    [("ai_optimisation", "AI Optimisation"), ("backup_only", "Full Backup")],
+)
+def test_system_profile_survives_missing_live_mode_after_reserve_update(
+    coordinator_factory, profile, label
+):
+    from custom_components.enphase_ev.control_values import observe_control_family
+    from custom_components.enphase_ev.sensor import EnphaseSystemProfileStatusSensor
+
+    coord = coordinator_factory()
+    coord._battery_profile = profile
+    updates = coord.control_updates
+    reserve = ControlUpdate(
+        "battery_profile", {"reserve": 20}, 0, status="confirmed", submitting=False
+    )
+    updates.hold_related(
+        "system_profile",
+        None,
+        reserve,
+        confirmed_control_values(coord, "system_profile"),
+    )
+    sensor = EnphaseSystemProfileStatusSensor(coord)
+    observe_control_family(coord, "battery_status", updates.read_tokens())
+
+    assert sensor.native_value == label
+    assert sensor.extra_state_attributes["effective_profile"] == profile
+    assert sensor.extra_state_attributes["live_profile"] is None
+    assert updates.values[("system_profile", None)]["profile_key"] is None
+
+    coord._battery_live_profile = "self-consumption"
+    observe_control_family(coord, "battery_status", updates.read_tokens())
+    assert sensor.native_value == "Self-Consumption"
+    assert sensor.extra_state_attributes["effective_profile"] == "self-consumption"
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("app_enabled", [True, False])
 async def test_rfid_write_confirms_only_settled_rfid_feedback(
