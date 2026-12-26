@@ -3190,6 +3190,7 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
     async def scheduler_response(method, url, **_kwargs):
         assert method == "GET"
         assert url.endswith(f"/{RANDOM_SERIAL}/preference")
+        assert _kwargs["params"] == {"goalBasedAbFlag": "true"}
         return {"data": {"modes": deepcopy(modes)}}
 
     preference_requests = AsyncMock(side_effect=scheduler_response)
