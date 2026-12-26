@@ -4290,17 +4290,11 @@ async def test_charge_mode_extracts_enabled_smart_mode() -> None:
     assert await client.charge_mode("SN") == "SMART_CHARGING"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("supports_smart", [True, False])
-@pytest.mark.parametrize(
-    "active_mode",
-    ["MANUAL_CHARGING", "GREEN_CHARGING", "SCHEDULED_CHARGING"],
-)
-async def test_goal_based_scheduler_preserves_existing_modes(
-    supports_smart, active_mode
-) -> None:
-    client = _make_client()
-    modes = {
+def _scheduler_modes(
+    active_mode: str, *, supports_smart: bool
+) -> dict[str, dict[str, object]]:
+    """Build the scheduler response for one active charging mode."""
+    modes: dict[str, dict[str, object]] = {
         key: {"chargingMode": mode, "enabled": mode == active_mode}
         for key, mode in (
             ("manualCharging", "MANUAL_CHARGING"),
@@ -4311,9 +4305,25 @@ async def test_goal_based_scheduler_preserves_existing_modes(
     if supports_smart:
         modes["smartCharging"] = {
             "chargingMode": "SMART_CHARGING",
-            "enabled": False,
+            "enabled": active_mode == "SMART_CHARGING",
             "isHidden": False,
+            "goalsEnabled": 1,
+            "defaultGoalAdded": True,
         }
+    return modes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supports_smart", [True, False])
+@pytest.mark.parametrize(
+    "active_mode",
+    ["MANUAL_CHARGING", "GREEN_CHARGING", "SCHEDULED_CHARGING"],
+)
+async def test_goal_based_scheduler_preserves_existing_modes(
+    supports_smart, active_mode
+) -> None:
+    client = _make_client()
+    modes = _scheduler_modes(active_mode, supports_smart=supports_smart)
     client._json = _RequestMock(return_value={"data": {"modes": modes}})
 
     assert await client.charge_mode("SN") == active_mode
@@ -4326,21 +4336,7 @@ async def test_goal_based_scheduler_preserves_existing_modes(
 @pytest.mark.asyncio
 async def test_goal_based_scheduler_reads_and_writes_smart_mode() -> None:
     client = _make_client()
-    modes = {
-        key: {"chargingMode": mode, "enabled": False}
-        for key, mode in (
-            ("greenCharging", "GREEN_CHARGING"),
-            ("scheduledCharging", "SCHEDULED_CHARGING"),
-            ("manualCharging", "MANUAL_CHARGING"),
-        )
-    }
-    smart = {
-        "chargingMode": "SMART_CHARGING",
-        "enabled": True,
-        "isHidden": False,
-        "goalsEnabled": 1,
-        "defaultGoalAdded": True,
-    }
+    modes = _scheduler_modes("SMART_CHARGING", supports_smart=True)
 
     async def request(method, url, **kwargs):
         assert url.endswith("/SN/preference")
@@ -4349,7 +4345,7 @@ async def test_goal_based_scheduler_reads_and_writes_smart_mode() -> None:
             assert kwargs["json"] == {"mode": "SMART_CHARGING"}
             return {"data": None, "error": {}}
         assert method == "GET"
-        return {"data": {"modes": {**modes, "smartCharging": smart}}}
+        return {"data": {"modes": modes}}
 
     client._json = _RequestMock(side_effect=request)
     assert await client.charge_mode("SN") == "SMART_CHARGING"

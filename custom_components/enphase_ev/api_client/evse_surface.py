@@ -568,7 +568,7 @@ async def stop_live_stream(self: EnphaseEVClient) -> JsonDict:
 async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
     """Fetch the current charge mode via scheduler API.
 
-    GET /service/evse_scheduler/api/v1/iqevc/charging-mode/<site>/<sn>/preference
+    GET /service/evse_scheduler/api/v1/iqevc/charging-mode/<site>/<sn>/preference?goalBasedAbFlag=true
     Requires Authorization: Bearer <jwt> in addition to existing cookies.
     Returns one of: SMART_CHARGING, GREEN_CHARGING, SCHEDULED_CHARGING,
     MANUAL_CHARGING when enabled.
@@ -635,7 +635,7 @@ async def set_charge_mode(
 ) -> JsonDict:
     """Set the charging mode via scheduler API.
 
-    PUT /service/evse_scheduler/api/v1/iqevc/charging-mode/<site>/<sn>/preference
+    PUT /service/evse_scheduler/api/v1/iqevc/charging-mode/<site>/<sn>/preference?goalBasedAbFlag=true
     Body: { "mode": "MANUAL_CHARGING" | "SCHEDULED_CHARGING" |
     "GREEN_CHARGING" | "SMART_CHARGING" }
     """

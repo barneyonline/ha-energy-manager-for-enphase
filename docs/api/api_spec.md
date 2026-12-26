@@ -204,7 +204,7 @@ Status labels:
 | Start charging | `POST` | `/service/evse_controller/<site_id>/ev_chargers/<sn>/start_charging` | `e-auth-token` + cookies | Runtime |
 | Stop charging | `PUT` | `/service/evse_controller/<site_id>/ev_chargers/<sn>/stop_charging` | `e-auth-token` + cookies | Runtime |
 | EV charger config read/write | `POST/PUT` | `/service/evse_controller/api/v1/<site_id>/ev_chargers/<sn>/ev_charger_config` | `Authorization: Bearer <token>` overlay on top of session cookies / base EV headers | Runtime |
-| Charge mode preference | `GET/PUT` | `/service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference` | bearer token + session headers | Runtime |
+| Charge mode preference | `GET/PUT` | `/service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference?goalBasedAbFlag=true` | bearer token + session headers | Runtime |
 | BatteryConfig site settings | `GET` | `/service/batteryConfig/api/v1/siteSettings/<site_id>?userId=<user_id>` | current web shape: fresh session `Cookie`, `Username`, `requestid`, battery-profile `Origin`/`Referer`, and no `Authorization` or `e-auth-token`; token-backed primary and lean fallbacks remain for compatibility | Runtime |
 | BatteryConfig EV battery preference | `PUT` | `/service/batteryConfig/api/v1/device/battery/preference/<site_id>` | observed header names include `Username`, `Requestid`, `X-XSRF-Token`, `Content-Type`, and `Referer`; required auth subset not verified | Browser capture only (write rejected) |
 | BatteryConfig MQTT authorizer bootstrap | `GET` | `/service/batteryConfig/api/v1/mqttSignedUrl/<site_id>` | BatteryConfig authorization variants, with the signed response treated as sensitive | Runtime for eligible reserve writes |
@@ -6408,7 +6408,7 @@ Separate Enlighten service requiring bearer tokens in addition to the cookie hea
 
 ### 4.1 Read Preferred Charge Mode
 ```
-GET /service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference
+GET /service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference?goalBasedAbFlag=true
 Headers: Authorization: Bearer <token>
 ```
 Response:
@@ -6419,6 +6419,26 @@ Response:
       "manualCharging": { "enabled": true, "chargingMode": "MANUAL_CHARGING" },
       "scheduledCharging": { "enabled": false },
       "greenCharging": { "enabled": false }
+    }
+  }
+}
+```
+
+Illustrative response when Smart Charging is active and Green Charging is also available:
+```json
+{
+  "data": {
+    "modes": {
+      "smartCharging": {
+        "chargingMode": "SMART_CHARGING",
+        "enabled": true,
+        "isHidden": false,
+        "goalsEnabled": 1,
+        "defaultGoalAdded": true
+      },
+      "manualCharging": { "chargingMode": "MANUAL_CHARGING", "enabled": false },
+      "scheduledCharging": { "chargingMode": "SCHEDULED_CHARGING", "enabled": false },
+      "greenCharging": { "chargingMode": "GREEN_CHARGING", "enabled": false }
     }
   }
 }
@@ -6483,11 +6503,14 @@ availability from the returned entries, not from the query parameter itself.
 
 ### 4.2 Set Charge Mode
 ```
-PUT /service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference
-Body: { "mode": "MANUAL_CHARGING" }
+PUT /service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference?goalBasedAbFlag=true
 Headers: Authorization: Bearer <token>
+         Content-Type: application/json
+Body: { "mode": "SMART_CHARGING" }
 ```
-Success response mirrors the GET payload.
+Use the same authenticated session cookies as in §4.1. The integration does
+not require a successful PUT to return the mode list. Use the scheduler
+preference read in §4.1 to confirm the active mode.
 
 Observed mode values include `MANUAL_CHARGING`, `SCHEDULED_CHARGING`,
 `GREEN_CHARGING`, and `SMART_CHARGING`.
