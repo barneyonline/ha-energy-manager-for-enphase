@@ -27,6 +27,7 @@ jobs:
         startsWith(github.event.issue.title, '[Device support]:')
        ))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1

@@ -166,27 +166,36 @@ merge checkout. Live processing can only be proven after
 the reviewed reporter reaches main and a fresh source commit produces reports;
 rerunning an already-errored commit may retain Codecov's earlier page error.
 
-Pull-request CI selects runtime, import-diagnostic, quality, and maintenance-script
-jobs from the changed paths. Manifest edits limited to `categories`, `codeowners`,
-`documentation`, `issue_tracker`, and `version` skip the full integration pytest job
-when no other path requires it. Hassfest, HACS, scoped lint, and quality checks still run.
-The classifier compares JSON values against the PR merge base; changing any other
-manifest field (including dependencies or discovery), adding or removing
-the manifest, supplying invalid JSON, or a missing, non-string, or empty version
-in either manifest keeps the full integration suite enabled.
-Changes limited to the classifier, its workflow regression tests, or
-`.github/workflows/tests.yml` run the script suite and quality checks instead of
-the integration suite. Integration source, integration tests, runtime dependencies,
-still trigger the full suite. Pushes to main, release branches, and manual runs
-retain all test jobs. The `Repository checks` check reports the result of every
-applicable job, including changes that skip the expensive suites.
+The **Tests** workflow selects checks from the complete PR diff. Its
+**Repository checks** job combines the results, including reusable HACS,
+hassfest and Codespell workflows. Daily HACS and hassfest runs remain independent.
 
-For changes that run integration tests, CI also runs the suite against the latest
-stable Home Assistant release available for Python 3.14. This job requires the
-`pytest-homeassistant` package for that exact release. The pinned minimum-version
-job produces the coverage reports. To test a specific release or beta, manually
-run **Tests** with `compatibility_core_version` set to the exact version, such as
-`2026.12.0b2`. The minimum-version job also runs on manual dispatch.
+| Change | Checks on a PR |
+| --- | --- |
+| Manifest metadata only | HACS, hassfest and quality validation |
+| Changelog or contributor guide | Spelling |
+| README or Markdown under `docs/` | Spelling and quality validation, plus HACS for the README |
+| Only locale JSON under `translations/` | Focused translation and consumer tests, HACS, hassfest, quality validation and spelling for English |
+| Integration Python | Full pytest with coverage, compatibility, script tests, import diagnostics, lint, spelling, typing, quality, HACS and hassfest |
+
+Metadata includes `categories`, `codeowners`, `documentation`, `issue_tracker` and
+`version`. Missing or invalid manifests, missing, non-string or blank versions,
+and other manifest fields retain full pytest. Mixed changes keep the checks for
+each affected area. The focused locale suite only applies to isolated locale edits.
+The classifier and workflow regression tests run in the script suite.
+
+Pushes to `release/**` use the lighter checks only when the entire diff from
+the merge base with `main` changes the manifest version and optionally
+`CHANGELOG.md`. Other release pushes, pushes to `main` and manual runs retain
+full testing. PR assignment runs on workflow requests with an hourly fallback.
+
+The pinned minimum Home Assistant job produces coverage for the PR head.
+The compatibility job installs the latest stable Core and matching
+`pytest-homeassistant` for Python 3.14. On PRs it can skip the second pytest
+invocation only when the merge tree matches the head and every package in the
+isolated compatibility environment matches the resolved pinned environment.
+Manual **Tests** runs always exercise compatibility. Set
+`compatibility_core_version` to test an exact release or beta such as `2026.12.0b2`.
 
 The HACS validator copies Python source from a pinned AMD64-only upstream image
 onto the pinned Home Assistant runtime. `HACS_SOURCE_PLATFORM` selects that source
@@ -309,7 +318,7 @@ Before pushing, run the [local validation checks](#local-validation).
 
 - Keep pull requests focused. Separate refactors from functional changes.
 - Rebase on top of the latest `main` before requesting review to avoid merge conflicts.
-- Ensure GitHub Actions workflows (`tests`, `hassfest`, `Validate`, and `Quality Scale`) pass. They mirror the commands listed above and help maintain HACS compliance (`hacs/action` requires the repository to meet manifest, structure, and metadata checks).
+- Ensure **Repository checks** passes and review any separate coverage reports.
 - For UI or translation changes, include screenshots or highlight impacted strings.
 
 ## Release Process

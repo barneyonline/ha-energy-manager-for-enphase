@@ -23,9 +23,16 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
+      lint: ${{ steps.paths.outputs.lint }}
+      typing: ${{ steps.paths.outputs.typing }}
+      hacs: ${{ steps.paths.outputs.hacs }}
+      hassfest: ${{ steps.paths.outputs.hassfest }}
+      spelling: ${{ steps.paths.outputs.spelling }}
+      translations: ${{ steps.paths.outputs.translations }}
       diagnostics: ${{ steps.paths.outputs.diagnostics }}
       integration: ${{ steps.paths.outputs.integration }}
       quality: ${{ steps.paths.outputs.quality }}
@@ -39,19 +46,29 @@ jobs:
         id: paths
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for group in diagnostics integration quality scripts; do
+          full_checks() {
+            for group in diagnostics integration quality scripts lint typing hacs hassfest spelling; do
               echo "${group}=true" >> "$GITHUB_OUTPUT"
             done
+            echo "translations=false" >> "$GITHUB_OUTPUT"  # Included in full pytest.
             exit 0
+          }
+          base_ref="origin/$GITHUB_BASE_REF"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/release/* ]] &&
+             python3 scripts/ci_manifest_metadata.py --base-ref origin/main --release-bump; then
+            # Classify the entire release branch, including earlier commits.
+            base_ref=origin/main
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git fetch origin "$GITHUB_BASE_REF"
+          else
+            full_checks
           fi
-
-          # Preserve history for the merge-base diff if the base branch advances
-          # after checkout (including when an older workflow run is retried).
-          git fetch origin "${{ github.base_ref }}"
-          # Disable rename detection so cross-group moves expose both the deleted
-          # source path and the added destination path to the classifiers below.
-          changed_files="$(git diff --name-only --no-renames "origin/${{ github.base_ref }}...HEAD")"
+          # Keep both sides of moves. Quote unusual filenames conservatively.
+          changed_files="$(git diff --name-only --no-renames "$base_ref...HEAD")"
+          if grep -q '^"' <<< "$changed_files"; then
+            # Git quotes control characters and some non-ASCII filenames.
+            full_checks
+          fi
 
           set_output() {
             local name="$1"
@@ -65,12 +82,12 @@ jobs:
             echo "${name}=${value}" >> "$GITHUB_OUTPUT"
           }
 
-          # Descriptive metadata and version bumps retain hassfest, HACS, lint,
+          # Descriptive metadata and version bumps retain hassfest, HACS,
           # and quality checks. Dependency or discovery edits cannot skip pytest.
           integration_files="$changed_files"
           manifest='custom_components/enphase_ev/manifest.json'
           if grep -Fxq "$manifest" <<< "$changed_files"; then
-            if python3 scripts/ci_manifest_metadata.py --base-ref "origin/${{ github.base_ref }}"; then
+            if python3 scripts/ci_manifest_metadata.py --base-ref "$base_ref"; then
               integration_files="$(printf '%s\n' "$changed_files" | grep -Fxv "$manifest" || true)"
               echo "Manifest metadata or version change; checking other paths for runtime tests."
             fi
@@ -79,13 +96,45 @@ jobs:
           # Validate classifier and test-workflow edits with the script suite.
           test_infrastructure='^(\.github/workflows/(tests|coverage-reporting|auto_assign)\.yml|scripts/ci_manifest_metadata\.py|tests/scripts/(test_ci_workflow\.py|test_(auto_assign|coverage_attribution|live_power_card)\.cjs))$'
           common='^(scripts/check_ha_version\.py|hacs\.json|devtools/docker/(Dockerfile|docker-compose\.yml|constraints-[^/]+\.txt))$'
+          # Only isolated locale edits use focused tests. Mixed changes retain
+          # the normal runtime and maintenance checks.
+          locale='^custom_components/enphase_ev/translations/[^/]+\.json$'
+          if grep -Eq "$locale" <<< "$changed_files" && ! grep -Evq "$locale" <<< "$changed_files"; then
+            echo "translations=true" >> "$GITHUB_OUTPUT"
+            integration_files=""
+          else
+            echo "translations=false" >> "$GITHUB_OUTPUT"
+          fi
+          set_output lint '^((custom_components/enphase_ev|tests/components/enphase_ev)/.*|scripts/validate_quality_scale|tests/scripts/test_validate_quality_scale)\.py$|^\.(pre-commit-config\.yaml|ruff\.toml)$'
+          set_output spelling '\.(md|ya?ml)$|^(custom_components/enphase_ev|tests/components/enphase_ev|scripts|tests/scripts)/.*\.py$|^custom_components/enphase_ev/(strings|translations/en[^/]*)\.json$|^\.codespellignore$'
+          set_output hacs '^custom_components/|^(README\.md|hacs\.json|scripts/check_ha_version\.py|devtools/docker/Dockerfile\.hacs|\.github/workflows/(tests\.yml|validate\.yaml))$'
+          set_output hassfest '^custom_components/|^quality_scale\.yaml$|^\.github/workflows/(tests|hassfest)\.yml$'
+          set_output typing "${common}|^custom_components/enphase_ev/.*\.py$|^devtools/docker/requirements-(dev|ci-quality)\.txt$|^\.strict-typing$|^\.github/workflows/tests\.yml$|^pyproject\.toml$"
           set_output integration "${common}|^scripts/(benchmark_snapshots|check_statement_coverage)\.py$|^custom_components/enphase_ev/|^tests/components/enphase_ev/|^devtools/docker/requirements-dev\.txt$|^pytest\.ini$|^\.coveragerc$|^\.pre-commit-config\.yaml$|^\.ruff\.toml$" "$integration_files"
           set_output diagnostics "${common}|^custom_components/enphase_ev/.*\.py$|^scripts/importtime_profile\.py$|^tests/scripts/test_importtime_profile\.py$|^devtools/docker/requirements-dev\.txt$"
-          set_output quality "${common}|${test_infrastructure}|^custom_components/enphase_ev/|^tests/components/enphase_ev/|^quality_scale\.yaml$|^scripts/validate_quality_scale\.py$|^tests/scripts/test_validate_quality_scale\.py$|^devtools/docker/requirements-(dev|ci-quality)\.txt$|^\.pre-commit-config\.yaml$|^\.strict-typing$"
+          set_output quality "^README\.md$|^docs/.*\.md$|^pyproject\.toml$|${common}|${test_infrastructure}|^custom_components/enphase_ev/|^tests/components/enphase_ev/|^quality_scale\.yaml$|^scripts/validate_quality_scale\.py$|^tests/scripts/test_validate_quality_scale\.py$|^devtools/docker/requirements-(dev|ci-quality)\.txt$|^\.pre-commit-config\.yaml$|^\.strict-typing$"
           set_output scripts "${common}|${test_infrastructure}|^scripts/.*\.py$|^tests/scripts/.*\.py$|^devtools/docker/requirements-ci-scripts\.txt$|^custom_components/enphase_ev/|^tests/components/enphase_ev/|^docs/images/" "$integration_files"
 
+  hacs:
+    needs: changes
+    if: ${{ needs.changes.outputs.hacs == 'true' }}
+    uses: ./.github/workflows/validate.yaml
+
+  hassfest:
+    needs: changes
+    if: ${{ needs.changes.outputs.hassfest == 'true' }}
+    uses: ./.github/workflows/hassfest.yml
+
+  spelling:
+    needs: changes
+    if: ${{ needs.changes.outputs.spelling == 'true' }}
+    uses: ./.github/workflows/codespell.yml
+
   pre-commit:
+    needs: changes
+    if: ${{ needs.changes.outputs.lint == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -113,12 +162,12 @@ jobs:
           SKIP: codespell,mypy-enphase-ev
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin "${{ github.base_ref }}" --depth=1
-            changed_files="$(git diff --name-only "origin/${{ github.base_ref }}" HEAD)"
+            git fetch origin "$GITHUB_BASE_REF"
+            changed_files="$(git diff --name-only "origin/$GITHUB_BASE_REF" HEAD)"
             if printf '%s\n' "$changed_files" | grep -Eq '^(\.pre-commit-config\.yaml|\.ruff\.toml)$'; then
               pre-commit run --all-files
             else
-              pre-commit run --from-ref "origin/${{ github.base_ref }}" --to-ref HEAD
+              pre-commit run --from-ref "origin/$GITHUB_BASE_REF" --to-ref HEAD
             fi
           else
             pre-commit run --all-files
@@ -126,6 +175,7 @@ jobs:
 
   quality-scale:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: changes
     if: ${{ needs.changes.outputs.quality == 'true' }}
     permissions:
@@ -148,10 +198,41 @@ jobs:
       - name: Validate quality scale evidence and Home Assistant brands assets
         run: python scripts/validate_quality_scale.py --validate-remote-brands
       - name: Validate strict typing for full integration package
+        if: ${{ needs.changes.outputs.typing == 'true' }}
         run: mypy --strict --ignore-missing-imports --follow-imports=skip custom_components/enphase_ev
+
+  translations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: changes
+    if: ${{ needs.changes.outputs.translations == 'true' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            devtools/docker/requirements-dev.txt
+            devtools/docker/constraints-dev.txt
+      - name: Install deps
+        run: |
+          uv pip install --system -r devtools/docker/requirements-dev.txt
+          python scripts/check_ha_version.py
+      - name: Test locale files and their runtime consumers
+        run: >-
+          pytest -q tests/components/enphase_ev/test_{service_translations,system_health,live_power_card,activity,config_flow_coverage,manifest,labels}.py
 
   python314-diagnostics:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: changes
     if: ${{ needs.changes.outputs.diagnostics == 'true' }}
     permissions:
@@ -185,6 +266,7 @@ jobs:
   pytest:
     name: pytest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: changes
     if: ${{ needs.changes.outputs.integration == 'true' }}
     permissions:
@@ -215,9 +297,9 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         shell: bash
         run: |
-          git fetch origin "${{ github.base_ref }}" --depth=1
+          git fetch origin "$GITHUB_BASE_REF"
           mapfile -t changed < <(
-            git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- "custom_components/enphase_ev/*.py" |
+            git diff --name-only "origin/$GITHUB_BASE_REF...HEAD" -- "custom_components/enphase_ev/*.py" |
             while IFS= read -r path; do
               [ -f "$path" ] && printf '%s\n' "$path"
             done
@@ -291,6 +373,7 @@ jobs:
   pytest-compatibility:
     name: pytest (current Home Assistant)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: changes
     if: ${{ needs.changes.outputs.integration == 'true' }}
     permissions:
@@ -299,11 +382,17 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Create isolated compatibility environment
+        run: |
+          uv venv "$RUNNER_TEMP/compat"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/compat" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/compat/bin" >> "$GITHUB_PATH"
       - name: Install Home Assistant and matching test plugin
         env:
           COMPATIBILITY_CORE_VERSION: ${{ inputs.compatibility_core_version }}
@@ -316,7 +405,7 @@ jobs:
               --prerelease disallow - <<< homeassistant)
             core_version="${core_pin#homeassistant==}"
           fi
-          uv pip install --system --upgrade --prerelease explicit \
+          uv pip install --upgrade --prerelease explicit \
             "homeassistant==${core_version}" "pytest-homeassistant[bluetooth]==${core_version}"
           CORE_VERSION="$core_version" python - <<'PY'
           import os
@@ -336,13 +425,34 @@ jobs:
               raise SystemExit(f'Expected a stable Home Assistant release, got {core}')
           print(f'Home Assistant and test plugin {core}')
           PY
+      - name: Compare compatibility dependencies with the coverage environment
+        id: compare
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Coverage runs on the PR head, compatibility on the merge tree.
+          # Never deduplicate if either the tree or a runtime package differs.
+          if git diff --quiet "$PR_HEAD" HEAD &&
+             uv pip freeze > "$RUNNER_TEMP/compat.txt" &&
+             grep -q '^homeassistant==' "$RUNNER_TEMP/compat.txt" &&
+             grep -q '^pytest-homeassistant==' "$RUNNER_TEMP/compat.txt" &&
+             uv pip compile --no-header --no-annotate devtools/docker/requirements-dev.txt > "$RUNNER_TEMP/pinned.txt" &&
+             sort -o "$RUNNER_TEMP/compat.txt" "$RUNNER_TEMP/compat.txt" &&
+             sort -o "$RUNNER_TEMP/pinned.txt" "$RUNNER_TEMP/pinned.txt" &&
+             missing="$(comm -23 "$RUNNER_TEMP/compat.txt" "$RUNNER_TEMP/pinned.txt")" &&
+             [[ -z "$missing" ]]; then
+            echo "Covered by the identical PR tree and pinned runtime packages."
+            echo "duplicate=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Run compatibility tests
+        if: ${{ steps.compare.outputs.duplicate != 'true' }}
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           PYTEST_PLUGINS: pytest_asyncio.plugin,pytest_socket,pytest_homeassistant.bootstrap
         run: pytest -q tests/components/enphase_ev --maxfail=10 --log-file=pytest-compatibility-warnings.log --log-file-level=WARNING
       - name: Upload compatibility warning log
-        if: ${{ always() }}
+        if: ${{ always() && steps.compare.outputs.duplicate != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: pytest-compatibility-warnings-${{ github.run_attempt }}
@@ -351,6 +461,7 @@ jobs:
 
   script-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: changes
     if: ${{ needs.changes.outputs.scripts == 'true' }}
     permissions:
@@ -388,8 +499,9 @@ jobs:
   repository-checks:
     name: Repository checks
     if: ${{ always() }}
-    needs: [changes, pre-commit, quality-scale, python314-diagnostics, pytest, pytest-compatibility, script-tests]
+    needs: [changes, hacs, hassfest, spelling, translations, pre-commit, quality-scale, python314-diagnostics, pytest, pytest-compatibility, script-tests]
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: Require every applicable check to pass
