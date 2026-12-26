@@ -756,8 +756,12 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   A later Profile read can supersede it. AI-managed controls retain their live
   context.
 - `evse_runtime.py` handles charger commands, fast polling, streaming, charge-mode cache, auth settings, and EVSE control side effects.
-  On supported three-phase chargers, the first normal refresh after five minutes
-  requests `phase_switch_config` independently of the hourly default charge level.
+  The first normal refresh after five minutes requests the default charge level
+  when the config key has previously been returned and `phase_switch_config`
+  on supported three-phase chargers. Due keys share one config request per
+  charger. Missing default config keys retain their hourly negative cache.
+  A default level's polling deadline does not shorten its one-hour cache
+  validity, so a failed refresh does not immediately discard the last value.
   The last applied phase reading remains usable for up to one hour between
   polls or during transport failures. Missing and unsettled responses clear
   the reading immediately and start another five-minute interval. Pending local
@@ -1165,6 +1169,12 @@ the calculator removes the transfer if the pair's net change matches the
 direct meter delta to floating-point precision. Neither direct meter may
 decrease and at least one must advance. The rolling average accumulates
 verified increments so a transfer cannot inflate a later estimate.
+After a verified reading, a flat direct meter also permits a downward
+adjustment or exact transfer of up to 1 Wh per report in its pair. The
+calculator removes these adjustments from the interval deltas, including
+across short reports. This preserves genuine increments on either meter
+and leaves raw restart checkpoints unchanged. Both meters may stay flat
+when the adjusted deltas are all zero.
 Other revisions restart the window. During a plausible correction the
 group keeps its last verified readings until their original expiry.
 The power baseline is independent of the saved cumulative energy baseline.
@@ -1381,6 +1391,12 @@ deadlines when scheduling expiry so small clock-conversion differences do not
 replace an existing timer.
 Lifetime sums use `total`, rather than `total_increasing`, because an
 inventory change can lower the sum without representing a meter reset.
+
+Microinverter Last Reported uses the latest valid inventory report or Enphase
+power sample timestamp across active inverters. The runtime retains each
+inverter’s latest report across refreshes when power expires or older samples
+arrive. Zero watts is a valid reading. Local receipt times never advance the
+report, and the report does not extend power availability or affect connectivity.
 
 Inverter discovery uses `inverter_inventory.py` for bounded pagination with an
 explicit completeness result. Partial, repeated, or malformed inventory cannot
@@ -1869,3 +1885,30 @@ Disabling charger polling retains the history but clears its active timer and
 repair so site-only entries do not report an obsolete charger outage. Re-enabling
 polling resumes any remaining provider delay.
 Config-entry diagnostics can read the history even while setup is retrying.
+
+## Battery and event polling
+
+Idle battery settings, Storm Guard profile, grid outage context and battery
+status use five-minute intervals. Battery schedules and dashboard system
+events (including standing alarms) use fifteen minutes plus up to ninety
+seconds of random delay. External changes can take that long plus the next
+coordinator poll to appear. The locked AI reserve exception retains the
+shorter settings and profile cadence required for editing. Without a
+confirmed grid relay state, outage context retains its one-minute cadence.
+Schedule edits revalidate snapshots aged at least one minute before merging
+fields. Savings After Peak changes check the profile and reserve again when the
+profile sample is at least a minute old. A failed or blocked preflight stops the edit.
+
+The coordinator uses the pending control's source mapping to admit confirmation
+reads and preserve unrelated cache deadlines. Grid outage reads recheck the
+cache under a lock. Two overlapping HTTP 429 cooldowns on one coordinator
+defer ordinary reads for these families and storm alerts until fewer than two
+remain. Confirmation reads can still run against healthy sources. Explicit
+forced reads have separate admission. This heuristic does not assume an
+account-wide Enphase quota.
+
+The site metric `http_attempts_last_hour` counts attempts through the client's
+JSON and text request paths, including retries. It retains up to 65,536
+timestamps per client, resets on client replacement and excludes MQTT traffic.
+Endpoint family counts measure logical refresh outcomes and may include
+multiple HTTP calls per outcome.
