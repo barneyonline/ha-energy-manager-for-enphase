@@ -80,6 +80,14 @@ class EmptyPowerReport:
         return InverterPower(0.0, deadline, (receipt, source))
 
 
+def parse_inverter_watts(raw: object) -> float | None:
+    """Accept finite, nonnegative inverter power, including zero."""
+    value = coerce_optional_float(raw)
+    if isinstance(raw, bool) or value is None or not math.isfinite(value) or value < 0:
+        return None
+    return value
+
+
 def inverter_power(
     coord: EnphaseCoordinator,
     members: tuple[str, ...],
@@ -105,14 +113,8 @@ def inverter_power(
                 return None
             source_deadlines.append(min(prior, now))
             continue
-        raw = telemetry["power"]
-        value = coerce_optional_float(raw)
-        if (
-            isinstance(raw, bool)
-            or value is None
-            or not math.isfinite(value)
-            or value < 0
-        ):
+        value = parse_inverter_watts(telemetry["power"])
+        if value is None:
             return None
         stamp = coord.inverter_power_received_mono(serial)
         if (

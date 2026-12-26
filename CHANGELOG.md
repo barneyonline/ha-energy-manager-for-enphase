@@ -4,13 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### 🐛 Bug fixes
+
+- Refresh supported IQ EV Charger default charge levels on the first normal poll after five minutes, so changes made in the Enphase app appear sooner in Home Assistant.
+
 ### Changed
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
+- Reduce idle battery and system event requests. Overlapping grid outage checks now share a read, and multiple HTTP 429 responses pause related background polling while eligible control confirmations continue.
 
-### Fixed
+### 🐛 Bug fixes
 
+- **Microinverter Last Reported** now shows the newest valid Enphase report from inventory or power readings, even while inventory is cached.
 - Show 0 W for healthy individual microinverters and arrays when Enphase returns an empty daily power report overnight and fresh site production confirms zero. Missing or failed telemetry alone cannot trigger this fallback.
+
+### 🐛 Bug fixes
+
+- Keep directional IQ Battery power readings current when Enphase adjusts an idle direction by up to 1 Wh. Verified charging or discharging continues to count toward both interval and 15-minute readings.
 
 ## v5.9.0 - 2026-12-26
 
