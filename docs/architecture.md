@@ -1376,6 +1376,14 @@ the successful fetch time. Refetching an old measurement does not renew it.
 Individual and array power sensors compare the underlying receipt and provider
 deadlines when scheduling expiry so small clock-conversion differences do not
 replace an existing timer.
+A successful, empty first page for today's power can supply an overnight
+zero for healthy microinverters while `sun.sun` is below the horizon and the
+same site's Production Power sensor confirms zero from a fresh live sample
+or unchanged energy readings. Both the empty response and the production
+measurement expire independently. Sunrise and changes in production trigger
+a new evaluation. Failed requests, partial readings, restored values and
+missing production evidence cannot establish a zero. This fallback never
+enters the measured telemetry cache.
 Lifetime sums use `total`, rather than `total_increasing`, because an
 inventory change can lower the sum without representing a meter reset.
 

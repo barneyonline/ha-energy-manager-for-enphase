@@ -298,6 +298,10 @@ class InventoryState:
         default=None, metadata={"publication": False}
     )
     _inverter_data: PayloadMapByKey = field(default_factory=dict)
+    # Publish eligibility changes even when both old and new telemetry are empty.
+    overnight_power_candidates: frozenset[str] = field(
+        default_factory=frozenset, metadata={"project": False}
+    )
     _inverter_order: list[str] = field(default_factory=list)
     _inverter_panel_info: PayloadMap | None = None
     _inverter_status_type_counts: dict[str, int] = field(default_factory=dict)

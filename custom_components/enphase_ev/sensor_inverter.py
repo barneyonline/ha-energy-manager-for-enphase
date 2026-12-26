@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable
 from datetime import datetime
 import math
 from typing import Any, cast
@@ -13,12 +14,15 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.core import Event
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .entity import callback
 from .coordinator import EnphaseCoordinator
-from .inverter_power import InverterPower
+from .inverter_power import InverterPower, production_entity_id
 from .inverter_telemetry_cooldown import inverter_telemetry_status_attributes
 from .runtime_helpers import (
     coerce_optional_text as _gateway_clean_text,
@@ -44,6 +48,45 @@ def _microinverter_device_info(coord: EnphaseCoordinator) -> DeviceInfo:
 
 class InverterSensor(_SiteBaseEntity):
     """Use the same power expiry rules for individuals and arrays."""
+
+    _night_sources: tuple[str, ...] = ()
+    _remove_night_sources: Callable[[], None] | None = None
+
+    @callback
+    def _night_source_changed(self, _event: Event[Any]) -> None:
+        self._handle_freshness_expiry()
+
+    def _schedule_freshness_expiry(self) -> None:
+        super()._schedule_freshness_expiry()
+        sources: tuple[str, ...] = ()
+        if (
+            self._attr_device_class == SensorDeviceClass.POWER
+            and self._coord.inventory_view.has_overnight_power_candidates
+            and (production := production_entity_id(self._coord))
+        ):
+            sources = ("sun.sun", production)
+        if sources != self._night_sources:
+            self._unbind_night_sources()
+            if sources:
+                self._night_sources = sources
+                self._remove_night_sources = async_track_state_change_event(
+                    self.hass, sources, self._night_source_changed
+                )
+
+    def _unbind_night_sources(self) -> None:
+        if self._remove_night_sources:
+            self._remove_night_sources()
+            self._remove_night_sources = None
+            self._night_sources = ()
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Keep the source subscriptions and expiry timer on an in-place rename."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._unbind_night_sources()
+        await super().async_will_remove_from_hass()
 
     @abstractmethod
     def _power_reading(self) -> InverterPower | None:

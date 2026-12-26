@@ -6,7 +6,9 @@ from datetime import datetime, timedelta
 import math
 import time
 from typing import TYPE_CHECKING, cast
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+from .const import DOMAIN, PRODUCTION_POWER_STALE_AFTER_S
 from .parsing_helpers import coerce_optional_float
 from .sensor_snapshot_helpers import parse_gateway_timestamp as _gateway_parse_timestamp
 
@@ -21,6 +23,61 @@ class InverterPower:
     watts: float | None
     deadline: datetime
     expiry_key: tuple[float | None, datetime | None]
+
+
+def production_entity_id(coord: EnphaseCoordinator) -> str | None:
+    return cast(
+        str | None,
+        er.async_get(coord.hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{DOMAIN}_site_{coord.site_id}_current_production_power"
+        ),
+    )
+
+
+def _zero_production_deadline(
+    coord: EnphaseCoordinator, now: datetime
+) -> datetime | None:
+    """Accept only fresh, measured zero production for this site at night."""
+    sun = coord.hass.states.get("sun.sun")
+    if not coord.last_update_success or sun is None or sun.state != "below_horizon":
+        return None
+    entity_id = production_entity_id(coord)
+    state = coord.hass.states.get(entity_id) if entity_id else None
+    if state is None or coerce_optional_float(state.state) != 0:
+        return None
+    attrs = state.attributes
+    if attrs.get("using_cached") or attrs.get("using_stale"):
+        return None
+    if attrs.get("source") in ("live_status", "mqtt_sample"):
+        stamp = _gateway_parse_timestamp(attrs.get("live_status_received_at_utc"))
+    elif attrs.get("method") == "no_change":
+        stamp = _gateway_parse_timestamp(attrs.get("sampled_at_utc"))
+        if not coord.energy.confirms_production_sample(stamp):
+            return None
+    else:
+        return None
+    if stamp is None or stamp > now:
+        return None
+    return stamp + timedelta(seconds=PRODUCTION_POWER_STALE_AFTER_S)
+
+
+@dataclass(frozen=True, slots=True)
+class EmptyPowerReport:
+    """Only an explicitly empty first page can represent overnight silence."""
+
+    serials: frozenset[str]
+    received: float
+
+    def reading(self, coord: EnphaseCoordinator) -> InverterPower | None:
+        now = dt_util.utcnow()
+        source = _zero_production_deadline(coord, now)
+        if source is None:
+            return None
+        receipt = self.received + coord.inverter_power_expiry_seconds
+        deadline = min(source, now + timedelta(seconds=receipt - time.monotonic()))
+        if deadline <= now:
+            return None
+        return InverterPower(0.0, deadline, (receipt, source))
 
 
 def inverter_power(

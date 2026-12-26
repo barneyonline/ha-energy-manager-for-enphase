@@ -32,7 +32,7 @@ from .device_types import (
 from .log_redaction import redact_site_id, redact_text
 from .inventory_payload_helpers import hems_devices_groups
 from .inverter_inventory import async_fetch_inverter_pages
-from .inverter_power import InverterPower, inverter_power
+from .inverter_power import EmptyPowerReport, InverterPower, inverter_power
 from .inverter_telemetry_cooldown import (
     async_clear_inverter_telemetry_cooldown,
     async_restore_inverter_telemetry_cooldown,
@@ -163,6 +163,28 @@ class CoordinatorTopologySnapshot:
         return self.devices_inventory_ready or self.hems_inventory_ready
 
 
+_HEALTHY_INVERTER_STATUSES = ("normal", "online", "connected", "ok", "recommended")
+_PARAMETER_TOTAL_ROWS = (
+    "total",
+    "total_count",
+    "totalCount",
+    "total_records",
+    "totalRecords",
+)
+_PARAMETER_TOTAL_PAGES = (
+    "total_pages",
+    "totalPages",
+    "last_page",
+    "lastPage",
+    "page_count",
+    "pageCount",
+)
+_PARAMETER_PAGE = ("page", "current_page", "currentPage")
+_PARAMETER_HAS_NEXT = ("has_next", "has_next_page", "hasNext", "hasNextPage")
+_PARAMETER_NEXT = ("next_page", "nextPage")
+_PARAMETER_META = ("pagination", "paging", "meta")
+
+
 @dataclass(frozen=True)
 class InverterParameterFetchResult:
     """Per-parameter readings plus the serials they can update authoritatively."""
@@ -170,6 +192,7 @@ class InverterParameterFetchResult:
     readings: dict[str, tuple[object, object | None]]
     authoritative_serials: frozenset[str]
     error: Exception | None = None
+    empty_day: bool = False
 
 
 class InventoryRuntime:
@@ -222,6 +245,7 @@ class InventoryRuntime:
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
+        self.empty_power_report: EmptyPowerReport | None = None
         self._expired_inverter_power: dict[str, datetime] = {}
         self._inverter_array_source: object = None
         self._inverter_array_names: dict[str, str] = {}
@@ -1005,7 +1029,7 @@ class InventoryRuntime:
             inverter_telemetry_serials=tuple(
                 serial
                 for serial in inverter_serials
-                if bool((self.inverter_data(serial) or {}).get("telemetry"))
+                if self.should_discover_inverter_telemetry(serial)
             ),
         )
 
@@ -3199,10 +3223,7 @@ class InventoryRuntime:
             return "not_reporting"
         if any(token in normalized for token in ("pairing", "pending")):
             return "warning"
-        if any(
-            token in normalized
-            for token in ("normal", "online", "connected", "ok", "recommended")
-        ):
+        if any(token in normalized for token in _HEALTHY_INVERTER_STATUSES):
             return "normal"
         return "unknown"
 
@@ -3561,7 +3582,7 @@ class InventoryRuntime:
         """Return explicit paging state, or ``None`` when the payload omits it."""
 
         metadata_records: list[Mapping[str, object]] = []
-        for key in ("pagination", "paging", "meta"):
+        for key in _PARAMETER_META:
             metadata = payload.get(key)
             if isinstance(metadata, dict):
                 metadata_records.append(metadata)
@@ -3585,11 +3606,11 @@ class InventoryRuntime:
             return None
 
         for metadata in metadata_records:
-            for key in ("has_next", "has_next_page", "hasNext", "hasNextPage"):
+            for key in _PARAMETER_HAS_NEXT:
                 has_next = metadata.get(key)
                 if isinstance(has_next, bool):
                     return has_next
-            for key in ("next_page", "nextPage"):
+            for key in _PARAMETER_NEXT:
                 if key not in metadata:
                     continue
                 next_page = metadata.get(key)
@@ -3598,26 +3619,13 @@ class InventoryRuntime:
                 parsed_next_page = _positive_int(next_page)
                 if parsed_next_page is not None:
                     return parsed_next_page > current_page
-            for key in (
-                "total_pages",
-                "totalPages",
-                "last_page",
-                "lastPage",
-                "page_count",
-                "pageCount",
-            ):
+            for key in _PARAMETER_TOTAL_PAGES:
                 total_pages = _positive_int(metadata.get(key))
                 if total_pages is not None:
                     return current_page < total_pages
             total = _first_positive_int(
                 metadata,
-                (
-                    "total",
-                    "total_count",
-                    "totalCount",
-                    "total_records",
-                    "totalRecords",
-                ),
+                _PARAMETER_TOTAL_ROWS,
             )
             per_page = _first_positive_int(
                 metadata,
@@ -3625,12 +3633,42 @@ class InventoryRuntime:
             )
             response_page = _first_positive_int(
                 metadata,
-                ("page", "current_page", "currentPage"),
+                _PARAMETER_PAGE,
             )
             if total is not None and per_page is not None:
                 page = response_page or current_page
                 return page * per_page < total
         return None
+
+    @staticmethod
+    def _confirmed_empty_page(payload: dict[str, object]) -> bool:
+        """Require an empty row list with no contradictory result metadata."""
+        if (
+            payload.get("intervals", []) != []
+            or payload.get("data", []) != []
+            or payload.get("error")
+            or payload.get("errors")
+            or payload.get("success", True) is not True
+            or str(payload.get("status", "success")).strip().lower()
+            not in {"success", "ok", "200"}
+        ):
+            return False
+        for meta in (payload, *(payload.get(key, {}) for key in _PARAMETER_META)):
+            if (
+                not isinstance(meta, dict)
+                or any(
+                    str(meta.get(k, 0)) != "0"
+                    for k in (*_PARAMETER_TOTAL_ROWS, "count")
+                )
+                or any(
+                    str(meta.get(k, 0)) not in ("0", "1")
+                    for k in (*_PARAMETER_TOTAL_PAGES, *_PARAMETER_PAGE)
+                )
+                or any(meta.get(k, False) is not False for k in _PARAMETER_HAS_NEXT)
+                or any(meta.get(k) not in (None, False, "") for k in _PARAMETER_NEXT)
+            ):
+                return False
+        return True
 
     async def _async_fetch_complete_inverter_parameter(
         self,
@@ -3700,6 +3738,9 @@ class InventoryRuntime:
                 return InverterParameterFetchResult(
                     readings,
                     frozenset(requested_serials),
+                    empty_day=page == 1
+                    and not raw_rows
+                    and self._confirmed_empty_page(payload),
                 )
         return InverterParameterFetchResult(
             readings,
@@ -3834,6 +3875,7 @@ class InventoryRuntime:
                 telemetry_health.cache_stale = True
                 telemetry_health.using_cached_data = bool(cached_by_serial)
         if not serials:
+            self.empty_power_report = None
             return cached_by_serial
         rate_limited = (
             telemetry_health.last_status == 429
@@ -3997,6 +4039,7 @@ class InventoryRuntime:
         }
         retained_cached_pairs = set(cached_pairs - stale_pairs)
         failed_pairs: set[tuple[str, str]] = set()
+        empty_report = None
         for parameter_id, result in zip(parameter_ids, results, strict=True):
             canonical = INVERTER_PARAMETER_ALIASES[parameter_id.lower()]
             if isinstance(result, Exception):
@@ -4022,6 +4065,8 @@ class InventoryRuntime:
                     (serial, canonical)
                     for serial in set(serials) - result.authoritative_serials
                 )
+            if canonical == "power" and result.empty_day:
+                empty_report = EmptyPowerReport(result.authoritative_serials, now_mono)
             if result.authoritative_serials:
                 updated_parameter_count += 1
             for serial in result.authoritative_serials:
@@ -4062,6 +4107,7 @@ class InventoryRuntime:
         }
         using_cached_data = bool(retained_cached_pairs & current_pairs & failed_pairs)
         failed_cache_stale = bool(failed_pairs & stale_pairs)
+        self.empty_power_report = None if first_error else empty_report
         if successful_parameter_count == len(parameter_ids):
             self.health.note_endpoint_family_success(telemetry_family)
             telemetry_health.degraded = False
@@ -4150,6 +4196,8 @@ class InventoryRuntime:
         coord = self.coordinator
         now = time.monotonic()
         if not self.include_inverters:
+            self.empty_power_report = None
+            self.inventory_state.overnight_power_candidates = frozenset()
             self._expired_inverter_power.clear()
             self._update_shared_state(
                 _inverters_inventory_cache_until=None,
@@ -4415,6 +4463,7 @@ class InventoryRuntime:
             previous_data = {}
 
         inverter_data: dict[str, dict[str, object]] = {}
+        healthy_inverters: set[str] = set()
         inverter_order: list[str] = []
         model_counts: dict[str, int] = {}
         status_type_counts: dict[str, int] = {}
@@ -4503,6 +4552,14 @@ class InventoryRuntime:
                     else item.get("status")
                 )
             )
+            # Do not carry a previous status code into an overnight estimate.
+            codes = (status_item.get("statusCode"), status_item.get("status"))
+            if any(code is not None for code in codes) and all(
+                str(code).strip().lower() in _HEALTHY_INVERTER_STATUSES
+                for code in (*codes, item.get("status"))
+                if code is not None
+            ):
+                healthy_inverters.add(serial)
             if status_bucket in derived_status_counts:
                 derived_status_counts[status_bucket] += 1
             inverter_data[serial] = {
@@ -4606,6 +4663,11 @@ class InventoryRuntime:
             if not panel_info_out:
                 panel_info_out = None
 
+        self.inventory_state.overnight_power_candidates = (
+            self.empty_power_report.serials.intersection(healthy_inverters)
+            if self.empty_power_report
+            else frozenset()
+        )
         self._expired_inverter_power = {
             serial: expired
             for serial, expired in self._expired_inverter_power.items()
@@ -4752,8 +4814,36 @@ class InventoryRuntime:
             self._inverter_array_source = data
         return self._inverter_array_members
 
+    def should_discover_inverter_telemetry(self, serial: str) -> bool:
+        """Discover enabled sensors even when the first daily report is empty."""
+        return bool(
+            (self.inverter_data(serial) or {}).get("telemetry")
+            or (self.empty_power_report and serial in self.empty_power_report.serials)
+        )
+
     def inverter_power(self, members: tuple[str, ...]) -> InverterPower | None:
         """Share expiry evidence between individual and array sensors."""
+        report = self.empty_power_report
+        if (
+            report
+            and members
+            and self.inventory_state.overnight_power_candidates.issuperset(members)
+            and not any(
+                self.health.endpoint_family_failed(family)
+                for family in (
+                    "inverter_inventory",
+                    "inverter_status",
+                    "inverter_parameter_telemetry",
+                )
+            )
+            and all(
+                (item := self.inverter_data(serial))
+                and isinstance(telemetry := item.get("telemetry"), dict)
+                and "power" not in telemetry
+                for serial in members
+            )
+        ):
+            return report.reading(self.coordinator)
         return inverter_power(self.coordinator, members, self._expired_inverter_power)
 
     def inverter_data(self, serial: str) -> dict[str, object] | None:

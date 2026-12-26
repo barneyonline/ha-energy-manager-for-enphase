@@ -345,8 +345,9 @@ def test_battery_snapshot_cache_retains_source_identity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("empty_day", [False, True])
 async def test_inverter_power_entity_is_added_after_delayed_telemetry(
-    hass, config_entry, coordinator_factory
+    hass, config_entry, coordinator_factory, empty_day
 ) -> None:
     """A warmup telemetry capability change must load its registered entity."""
 
@@ -391,17 +392,24 @@ async def test_inverter_power_entity_is_added_after_delayed_telemetry(
         isinstance(entity, EnphaseInverterTelemetrySensor) for entity in added
     )
 
-    coord.inventory_runtime._set_shared_state_attr(  # noqa: SLF001
-        "_inverter_data",
-        {"INV-A": {"serial_number": "INV-A", "telemetry": {"power": 234.5}}},
-    )
-    coord._inverter_parameter_success_mono = {"INV-A": {"power": time.monotonic()}}
+    if empty_day:
+        from custom_components.enphase_ev.inverter_power import EmptyPowerReport
+
+        coord.inventory_runtime.empty_power_report = EmptyPowerReport(
+            frozenset({"INV-A"}), time.monotonic()
+        )
+    else:
+        coord.inventory_runtime._set_shared_state_attr(  # noqa: SLF001
+            "_inverter_data",
+            {"INV-A": {"serial_number": "INV-A", "telemetry": {"power": 234.5}}},
+        )
+        coord._inverter_parameter_success_mono = {"INV-A": {"power": time.monotonic()}}
     coord.inventory_runtime._refresh_cached_topology()  # noqa: SLF001
 
     power_entity = next(
         entity for entity in added if isinstance(entity, EnphaseInverterTelemetrySensor)
     )
-    assert power_entity.native_value == 234.5
+    assert power_entity.native_value == (None if empty_day else 234.5)
 
 
 @pytest.mark.asyncio

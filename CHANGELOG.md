@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
 
+### Fixed
+
+- Show 0 W for healthy individual microinverters and arrays when Enphase returns an empty daily power report overnight and fresh site production confirms zero. Missing or failed telemetry alone cannot trigger this fallback.
+
 ## v5.9.0 - 2026-12-26
 
 ### ✨ New features
