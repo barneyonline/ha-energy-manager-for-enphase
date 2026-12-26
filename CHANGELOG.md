@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Updated installation, support, and firmware catalog links to use the renamed GitHub repository. Existing Home Assistant entries and entity IDs stay the same.
 
+### 🐛 Bug fixes
+
+- **Microinverter Last Reported** now shows the newest valid Enphase report from inventory or power readings, even while inventory is cached.
+
 ## v5.9.0 - 2026-12-26
 
 ### ✨ New features
