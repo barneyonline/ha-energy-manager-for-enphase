@@ -6473,6 +6473,14 @@ Notes:
 - The current implementation resolves this bearer from the `enlighten_manager_token_production` cookie first, then falls back to the stored access token.
 - Scheduler calls are sent on top of the normal session-cookie/base EV headers; the bearer is the additional requirement that makes this family distinct from simple EV status reads.
 
+On a standalone IQ EV Charger in Germany, a read without
+`goalBasedAbFlag=true` omitted Smart Charging while that mode was active,
+leaving the other three modes disabled. The same read with the query parameter
+returned the visible, enabled `SMART_CHARGING` entry alongside the other modes.
+The Enlighten portal sent the parameter on both preference reads and writes.
+The integration requests this representation and continues to derive mode
+availability from the returned entries, not from the query parameter itself.
+
 ### 4.2 Set Charge Mode
 ```
 PUT /service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference

@@ -4201,6 +4201,7 @@ async def test_charge_mode_extracts_enabled_mode() -> None:
     assert mode == "MANUAL_CHARGING"
     args, kwargs = client._json.await_args
     assert "Authorization" in kwargs["headers"]
+    assert kwargs["params"] == {"goalBasedAbFlag": "true"}
 
 
 @pytest.mark.asyncio
@@ -4290,6 +4291,79 @@ async def test_charge_mode_extracts_enabled_smart_mode() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("supports_smart", [True, False])
+@pytest.mark.parametrize(
+    "active_mode",
+    ["MANUAL_CHARGING", "GREEN_CHARGING", "SCHEDULED_CHARGING"],
+)
+async def test_goal_based_scheduler_preserves_existing_modes(
+    supports_smart, active_mode
+) -> None:
+    client = _make_client()
+    modes = {
+        key: {"chargingMode": mode, "enabled": mode == active_mode}
+        for key, mode in (
+            ("manualCharging", "MANUAL_CHARGING"),
+            ("greenCharging", "GREEN_CHARGING"),
+            ("scheduledCharging", "SCHEDULED_CHARGING"),
+        )
+    }
+    if supports_smart:
+        modes["smartCharging"] = {
+            "chargingMode": "SMART_CHARGING",
+            "enabled": False,
+            "isHidden": False,
+        }
+    client._json = _RequestMock(return_value={"data": {"modes": modes}})
+
+    assert await client.charge_mode("SN") == active_mode
+    assert client.charge_mode_solar_modes("SN") == (
+        ("SMART_CHARGING", "GREEN_CHARGING") if supports_smart else ("GREEN_CHARGING",)
+    )
+    assert client._json.await_args.kwargs["params"] == {"goalBasedAbFlag": "true"}
+
+
+@pytest.mark.asyncio
+async def test_goal_based_scheduler_reads_and_writes_smart_mode() -> None:
+    client = _make_client()
+    modes = {
+        key: {"chargingMode": mode, "enabled": False}
+        for key, mode in (
+            ("greenCharging", "GREEN_CHARGING"),
+            ("scheduledCharging", "SCHEDULED_CHARGING"),
+            ("manualCharging", "MANUAL_CHARGING"),
+        )
+    }
+    smart = {
+        "chargingMode": "SMART_CHARGING",
+        "enabled": True,
+        "isHidden": False,
+        "goalsEnabled": 1,
+        "defaultGoalAdded": True,
+    }
+
+    async def request(method, url, **kwargs):
+        assert url.endswith("/SN/preference")
+        assert kwargs["params"] == {"goalBasedAbFlag": "true"}
+        if method == "PUT":
+            assert kwargs["json"] == {"mode": "SMART_CHARGING"}
+            return {"data": None, "error": {}}
+        assert method == "GET"
+        return {"data": {"modes": {**modes, "smartCharging": smart}}}
+
+    client._json = _RequestMock(side_effect=request)
+    assert await client.charge_mode("SN") == "SMART_CHARGING"
+    assert client.charge_mode_solar_modes("SN") == (
+        "SMART_CHARGING",
+        "GREEN_CHARGING",
+    )
+    await client.set_charge_mode(
+        "SN", "SMART_CHARGING", previous_mode="MANUAL_CHARGING"
+    )
+    assert [call.args[0] for call in client._json.await_args_list] == ["GET", "PUT"]
+
+
+@pytest.mark.asyncio
 async def test_charge_mode_handles_unexpected_shape() -> None:
     client = _make_client()
     client._json = _RequestMock(return_value={"data": {"modes": "invalid"}})
@@ -4351,6 +4425,7 @@ async def test_set_charge_mode_passes_payload() -> None:
     assert out == {"status": "ok"}
     args, kwargs = client._json.await_args
     assert kwargs["json"] == {"mode": "GREEN_CHARGING"}
+    assert kwargs["params"] == {"goalBasedAbFlag": "true"}
 
 
 @pytest.mark.asyncio
@@ -4415,6 +4490,10 @@ async def test_set_charge_mode_accepts_verified_preference_after_400() -> None:
     assert client._json.await_args_list[0].args[0] == "GET"
     assert client._json.await_args_list[1].args[0] == "PUT"
     assert client._json.await_args_list[2].args[0] == "GET"
+    assert all(
+        call.kwargs["params"] == {"goalBasedAbFlag": "true"}
+        for call in client._json.await_args_list
+    )
 
 
 @pytest.mark.asyncio

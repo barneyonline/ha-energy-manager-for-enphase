@@ -576,7 +576,9 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
     url = f"{BASE_URL}/service/evse_scheduler/api/v1/iqevc/charging-mode/{self._site}/{sn}/preference"
     headers = partial(self._control_request_headers, self._today_json_headers)
     try:
-        data = await self._json("GET", url, headers=headers)
+        data = await self._json(
+            "GET", url, headers=headers, params={"goalBasedAbFlag": "true"}
+        )
     except aiohttp.ClientResponseError as err:
         if is_scheduler_unavailable_error(err.message, err.status, url):
             raise SchedulerUnavailable(str(err)) from err
@@ -658,7 +660,14 @@ async def set_charge_mode(
     payload = {"mode": normalized_mode}
     try:
         return cast(
-            JsonDict, await self._json("PUT", url, json=payload, headers=headers)
+            JsonDict,
+            await self._json(
+                "PUT",
+                url,
+                json=payload,
+                headers=headers,
+                params={"goalBasedAbFlag": "true"},
+            ),
         )
     except aiohttp.ClientResponseError as err:
         if is_scheduler_unavailable_error(err.message, err.status, url):
