@@ -2799,6 +2799,7 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
     def extra_state_attributes(self) -> Any:
         return {
             "requested_mode": self._requested_mode,
+            **self._coord.evse_runtime.charge_mode_failure_attributes(self._sn),
             **smart_charging_attributes(self._coord, self._sn),
             "preferred_mode": self.data.get("charge_mode_pref"),
             "effective_mode": self.data.get("charge_mode"),

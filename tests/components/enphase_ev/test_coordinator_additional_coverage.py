@@ -564,7 +564,7 @@ async def test_async_update_data_handles_bad_request_info_url(
 
 
 @pytest.mark.asyncio
-async def test_async_update_data_charge_mode_probe_handles_failure(
+async def test_charge_mode_recovery_despite_embedded_mode(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory()
@@ -583,7 +583,10 @@ async def test_async_update_data_charge_mode_probe_handles_failure(
             ]
         }
     )
-    coord._get_charge_mode = AsyncMock(side_effect=RuntimeError("boom"))  # noqa: SLF001
+    coord.evse_runtime.restore_charge_mode_cooldowns(((SERIAL_ONE, time.monotonic()),))
+    coord.client.charge_mode = AsyncMock(
+        side_effect=[SchedulerUnavailable("down"), "MANUAL_CHARGING"]
+    )
     coord._async_resolve_green_battery_settings = AsyncMock(
         return_value={}
     )  # noqa: SLF001
@@ -592,7 +595,13 @@ async def test_async_update_data_charge_mode_probe_handles_failure(
 
     await coord._async_update_data()
 
-    coord._get_charge_mode.assert_awaited_once()  # noqa: SLF001
+    await coord._async_update_data()
+    coord.client.charge_mode.assert_awaited_once_with(SERIAL_ONE)
+    assert not coord.evse_charge_mode_control_available(SERIAL_ONE)
+    coord.evse_runtime.restore_charge_mode_cooldowns(((SERIAL_ONE, time.monotonic()),))
+    await coord._async_update_data()
+    assert coord.evse_charge_mode_control_available(SERIAL_ONE)
+    assert not coord.scheduler_available
 
 
 @pytest.mark.asyncio
@@ -601,7 +610,7 @@ async def test_async_resolve_charge_modes_backoff_uses_cache(
 ) -> None:
     coord = coordinator_factory()
     now = time.monotonic()
-    coord._scheduler_backoff_until = now + 60  # noqa: SLF001
+    coord.evse_runtime._note_charge_mode_failure(SERIAL_ONE, TimeoutError())
     coord._charge_mode_cache[SERIAL_ONE] = ("MANUAL_CHARGING", now)
 
     result = await coord.evse_runtime.async_resolve_charge_modes(["", SERIAL_ONE])

@@ -7699,7 +7699,7 @@ async def test_update_data_normal_ignores_optional_refresh_failures(
     coord._async_refresh_heatpump_power = AsyncMock(  # noqa: SLF001
         side_effect=aiohttp.ClientError("heatpump")
     )
-    coord._get_charge_mode = AsyncMock(return_value="MANUAL_CHARGING")  # type: ignore[assignment]  # noqa: SLF001
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")  # type: ignore[assignment]  # noqa: SLF001
     coord.evse_runtime.async_resolve_green_battery_settings = AsyncMock(  # type: ignore[method-assign]
         return_value={}
     )  # noqa: SLF001
@@ -7719,7 +7719,7 @@ async def test_update_data_normal_ignores_optional_refresh_failures(
     assert "site_energy_s" in coord.phase_timings
     assert "inverters_s" in coord.phase_timings
     assert "heatpump_power_s" in coord.phase_timings
-    coord._get_charge_mode.assert_awaited_once_with(RANDOM_SERIAL)
+    coord.client.charge_mode.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,16 @@ reused during refresh bursts. Poll intervals approaching or exceeding five
 minutes can still leave a gap between confirmed readings. Control checks use
 the original expiry and require successful readback.
 
+Each charger tracks Charge Mode preference failures separately from Green
+Charging settings and schedule reads. A transient failure blocks selection
+and automatic resume until the preference endpoint confirms a mode. The
+Charge Mode sensor exposes `preference_readback_stale` and
+`last_confirmed_mode` during recovery. The latter can be null and never
+authorizes a write. Regular polls retry after one slow interval (at least
+60 seconds), then two intervals for subsequent failures. Longer provider
+Retry-After deadlines take precedence. Reload preserves the retry deadline.
+Removing the charger clears it.
+
 Charger Status and Electrical Phase allow up to 15 seconds for the next
 Summary response, capped at ten minutes from receipt. Regular polls renew Summary early when
 the next poll would miss that deadline. Amp bounds and outage fallback keep their

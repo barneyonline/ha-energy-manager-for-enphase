@@ -858,7 +858,7 @@ class ChargeModeSelect(EnphaseBaseEntity, SelectEntity):  # type: ignore[misc]
         return None
 
     async def async_select_option(self, option: str) -> None:
-        if not self._coord.scheduler_available:
+        if not self._coord.evse_charge_mode_control_available(self._sn):
             raise_translated_service_validation(
                 translation_domain=DOMAIN,
                 translation_key="scheduler_service_unavailable",
