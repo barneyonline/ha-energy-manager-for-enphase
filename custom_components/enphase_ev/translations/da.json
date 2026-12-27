@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Kunne ikke tilmelde {count} stormvarsler."
+    },
+    "report_dates": {
+      "message": "Angiv datoer i rækkefølge som ÅÅÅÅ-MM-DD, højst 366 dage."
+    },
+    "report_target": {
+      "message": "Vælg én oplader."
+    },
+    "report_failed": {
+      "message": "Historikken er optaget, utilgængelig eller ufuldstændig. Prøv igen senere."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Enheder",
           "description": "Enheder"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Hent opladninger",
+      "description": "Vis hele opladninger og omkostninger efter lokal startdato på stedet.",
+      "fields": {
+        "start_date": {
+          "name": "Første dag",
+          "description": "Angiv datoer i rækkefølge som ÅÅÅÅ-MM-DD, højst 366 dage."
+        },
+        "end_date": {
+          "name": "Sidste dag inklusive",
+          "description": "Angiv datoer i rækkefølge som ÅÅÅÅ-MM-DD, højst 366 dage."
         }
       }
     }

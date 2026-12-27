@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 import aiohttp
 import voluptuous as vol
 
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from homeassistant.const import CONF_EXCLUDE
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers import config_validation as cv
@@ -923,6 +925,41 @@ def async_setup_services(
                 sn, requested_amps=level, connector_id=connector_id
             )
 
+    async def _svc_report(call: ServiceCall) -> dict[str, Any]:
+        try:
+            start = date.fromisoformat(call.data["start_date"])
+            end = date.fromisoformat(call.data["end_date"])
+        except ValueError:
+            _raise_service_validation("report_dates")
+        if (
+            start.isoformat() != call.data["start_date"]
+            or end.isoformat() != call.data["end_date"]
+            or not 0 <= (end - start).days < 366
+        ):
+            _raise_service_validation("report_dates")
+        targets = await _resolve_charger_targets(call)
+        if len(targets) != 1:
+            _raise_service_validation("report_target")
+        _, sn, coord = targets[0]
+        try:
+            # A Home Assistant fallback zone could shift a session into another month.
+            name = coord.battery_timezone or coord.inventory_state.cloud_metadata.get(
+                "timezone"
+            )
+            zone = (
+                await dt_util.async_get_time_zone(name)
+                if isinstance(name, str)
+                else None
+            )
+            if zone is None:
+                raise ValueError
+            return await coord.session_history.async_report(sn, start, end, zone)
+        except Exception:
+            # Provider exceptions may contain credentials or identifiers.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="report_failed"
+            ) from None
+
     async def _svc_stop(call: ServiceCall) -> None:
         for _device_id, sn, coord in await _resolve_charger_targets(call):
             await coord.async_stop_charging(sn)
@@ -1548,6 +1585,20 @@ def async_setup_services(
     )
     async_register_admin_service(
         hass, DOMAIN, "start_charging", _svc_start, START_SCHEMA
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "get_charging_sessions",
+        _svc_report,
+        _target_schema(
+            {
+                vol.Optional("device_id"): DEVICE_ID_LIST,
+                vol.Required("start_date"): str,
+                vol.Required("end_date"): str,
+            }
+        ),
+        supports_response=supports_response.ONLY,
     )
     async_register_admin_service(hass, DOMAIN, "stop_charging", _svc_stop, STOP_SCHEMA)
     async_register_admin_service(

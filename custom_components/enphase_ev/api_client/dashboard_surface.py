@@ -2128,7 +2128,15 @@ async def session_history(
     headers = partial(self._session_history_headers, request_id, username)
     try:
         return cast(
-            JsonDict, await self._json("POST", url, json=payload, headers=headers)
+            JsonDict,
+            await self._json(
+                "POST",
+                url,
+                json=payload,
+                headers=headers,
+                sensitive_response=True,
+                retry_after_from_headers=True,
+            ),
         )
     except aiohttp.ClientResponseError as err:
         if is_session_history_unavailable_error(err.message, err.status, url):

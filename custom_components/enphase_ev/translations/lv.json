@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Neizdevās atkal ieslēgt {count} vētras brīdinājumus."
+    },
+    "report_dates": {
+      "message": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām."
+    },
+    "report_target": {
+      "message": "Atlasiet vienu lādētāju."
+    },
+    "report_failed": {
+      "message": "Vēsture ir aizņemta, nepieejama vai nepilnīga. Mēģiniet vēlāk."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Ierīces",
           "description": "Ierīces"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Iegūt uzlādes sesijas",
+      "description": "Atgriež pilnas sesijas un izmaksas pēc vietējā sākuma datuma.",
+      "fields": {
+        "start_date": {
+          "name": "Pirmā diena",
+          "description": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām."
+        },
+        "end_date": {
+          "name": "Pēdējā diena ieskaitot",
+          "description": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām."
         }
       }
     }

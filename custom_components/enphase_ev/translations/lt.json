@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Nepavyko vėl įjungti {count} audros įspėjimų."
+    },
+    "report_dates": {
+      "message": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų."
+    },
+    "report_target": {
+      "message": "Pasirinkite vieną įkroviklį."
+    },
+    "report_failed": {
+      "message": "Istorija užimta, nepasiekiama arba neišsami. Bandykite vėliau."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Įrenginiai",
           "description": "Įrenginiai"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Gauti įkrovimo seansus",
+      "description": "Grąžina visus seansus ir išlaidas pagal vietos pradžios datą.",
+      "fields": {
+        "start_date": {
+          "name": "Pirmoji diena",
+          "description": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų."
+        },
+        "end_date": {
+          "name": "Paskutinė diena imtinai",
+          "description": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų."
         }
       }
     }

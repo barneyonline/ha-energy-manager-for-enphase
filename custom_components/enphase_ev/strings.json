@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Could not opt in to {count} Storm Alert(s)."
+    },
+    "report_dates": {
+      "message": "Use YYYY-MM-DD in order, up to 366 days."
+    },
+    "report_target": {
+      "message": "Select one charger."
+    },
+    "report_failed": {
+      "message": "History is busy, unavailable or incomplete. Try again later."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Devices",
           "description": "Devices"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Get charging sessions",
+      "description": "Return full sessions and reported costs by site-local start date.",
+      "fields": {
+        "start_date": {
+          "name": "First day",
+          "description": "Use YYYY-MM-DD in order, up to 366 days."
+        },
+        "end_date": {
+          "name": "Last day (inclusive)",
+          "description": "Use YYYY-MM-DD in order, up to 366 days."
         }
       }
     }

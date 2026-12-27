@@ -975,6 +975,20 @@ Fields of interest:
 - `authType`/`authIdentifier`/`authToken` — authentication metadata recorded by Enlighten (often `null` for residential accounts).
 - `sessionCostState` — cost calculation status such as `COST_CALCULATED`.
 
+The [charging report action](../charging-reports.md) passes the inclusive
+site-local date range and timezone directly to this POST. It advances offset
+by the raw row count before deduplication and requires an explicit final
+`hasMore: false`. It checks optional echoed dates, offset and limit. The daily
+reader retains its five-page budget. Reports allow 40 sequential pages of 50.
+A repeated page or missing termination fails the report.
+
+For reports, `sessionId` identifies each session. A true `costCalculated` or
+`COST_CALCULATED` confirms calculation unless contradicted by the other field.
+The example above has no currency. Only an explicit session `currency` code
+can qualify an amount for aggregation if supplied by the provider. Availability
+of that field, historical tariff stability and retention are unverified.
+Response bodies are sensitive and excluded from transport error previews.
+
 ### 2.7.1 EVSE Timeseries (Daily + Lifetime Energy)
 ```
 GET /service/timeseries/evse/timeseries/daily_energy?site_id=<site_id>&source=evse&requestId=<uuid>&start_date=<YYYY-MM-DD>[&username=<user_id>]

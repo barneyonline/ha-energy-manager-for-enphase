@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Kon {count} stormwaarschuwingen niet opnieuw inschakelen."
+    },
+    "report_dates": {
+      "message": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen."
+    },
+    "report_target": {
+      "message": "Selecteer één lader."
+    },
+    "report_failed": {
+      "message": "De geschiedenis is bezet, niet beschikbaar of onvolledig. Probeer het later opnieuw."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Apparaten",
           "description": "Apparaten"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Laadsessies ophalen",
+      "description": "Geeft volledige sessies en gemelde kosten op basis van de lokale startdatum van de locatie.",
+      "fields": {
+        "start_date": {
+          "name": "Eerste dag",
+          "description": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen."
+        },
+        "end_date": {
+          "name": "Laatste dag (inclusief)",
+          "description": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen."
         }
       }
     }

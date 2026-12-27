@@ -2720,6 +2720,8 @@ def test_advertised_entity_targets_pass_registered_schemas(
     registered = _register_service_metadata(hass, monkeypatch)
     descriptions = yaml.safe_load(SERVICES_YAML.read_text())
     fields = {
+        "start_date": "2024-04-01",
+        "end_date": "2024-04-30",
         "requested_message": "Heartbeat",
         "profile_id": "agf:test",
         "limit_watts": 5000,
@@ -2759,6 +2761,7 @@ def test_charger_actions_target_the_charging_switch() -> None:
     for action in (
         "start_charging",
         "stop_charging",
+        "get_charging_sessions",
         "trigger_message",
         "sync_schedules",
     ):

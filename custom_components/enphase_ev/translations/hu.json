@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Nem sikerült újra feliratkozni {count} viharriasztásra."
+    },
+    "report_dates": {
+      "message": "Adja meg a dátumokat sorrendben, ÉÉÉÉ-HH-NN formátumban, legfeljebb 366 napra."
+    },
+    "report_target": {
+      "message": "Válasszon egy töltőt."
+    },
+    "report_failed": {
+      "message": "Az előzmények foglaltak, hiányosak vagy nem érhetők el. Próbálja később."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Eszközök",
           "description": "Eszközök"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Töltési munkamenetek lekérése",
+      "description": "Teljes töltések és költségek a helyszín szerinti kezdőnap alapján.",
+      "fields": {
+        "start_date": {
+          "name": "Első nap",
+          "description": "Adja meg a dátumokat sorrendben, ÉÉÉÉ-HH-NN formátumban, legfeljebb 366 napra."
+        },
+        "end_date": {
+          "name": "Utolsó nap (beleértve)",
+          "description": "Adja meg a dátumokat sorrendben, ÉÉÉÉ-HH-NN formátumban, legfeljebb 366 napra."
         }
       }
     }

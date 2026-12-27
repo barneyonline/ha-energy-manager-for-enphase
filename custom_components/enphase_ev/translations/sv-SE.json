@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Kunde inte aktivera {count} stormvarningar igen."
+    },
+    "report_dates": {
+      "message": "Ange datum i ordning som ÅÅÅÅ-MM-DD, högst 366 dagar."
+    },
+    "report_target": {
+      "message": "Välj en laddare."
+    },
+    "report_failed": {
+      "message": "Historiken är upptagen, otillgänglig eller ofullständig. Försök igen senare."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Enheter",
           "description": "Enheter"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Hämta laddningssessioner",
+      "description": "Returnerar hela sessioner och rapporterade kostnader efter lokal startdag på platsen.",
+      "fields": {
+        "start_date": {
+          "name": "Första dagen",
+          "description": "Ange datum i ordning som ÅÅÅÅ-MM-DD, högst 366 dagar."
+        },
+        "end_date": {
+          "name": "Sista dagen (inklusive)",
+          "description": "Ange datum i ordning som ÅÅÅÅ-MM-DD, högst 366 dagar."
         }
       }
     }

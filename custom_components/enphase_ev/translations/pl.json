@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Nie udało się ponownie włączyć {count} ostrzeżeń o burzy."
+    },
+    "report_dates": {
+      "message": "Podaj daty w kolejności w formacie RRRR-MM-DD, maksymalnie 366 dni."
+    },
+    "report_target": {
+      "message": "Wybierz jedną ładowarkę."
+    },
+    "report_failed": {
+      "message": "Historia jest zajęta, niedostępna lub niepełna. Spróbuj później."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Urządzenia",
           "description": "Urządzenia"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Pobierz sesje ładowania",
+      "description": "Zwraca pełne sesje i zgłoszone koszty według lokalnej daty rozpoczęcia.",
+      "fields": {
+        "start_date": {
+          "name": "Pierwszy dzień",
+          "description": "Podaj daty w kolejności w formacie RRRR-MM-DD, maksymalnie 366 dni."
+        },
+        "end_date": {
+          "name": "Ostatni dzień włącznie",
+          "description": "Podaj daty w kolejności w formacie RRRR-MM-DD, maksymalnie 366 dni."
         }
       }
     }

@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Nepodařilo se přihlásit k {count} výstrahám před bouří."
+    },
+    "report_dates": {
+      "message": "Zadejte data ve formátu RRRR-MM-DD ve správném pořadí, nejvýše 366 dní."
+    },
+    "report_target": {
+      "message": "Vyberte jednu nabíječku."
+    },
+    "report_failed": {
+      "message": "Historie je vytížená, nedostupná nebo neúplná. Zkuste to později."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Zařízení",
           "description": "Zařízení"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Načíst relace nabíjení",
+      "description": "Vrátí celé relace a náklady podle místního data zahájení.",
+      "fields": {
+        "start_date": {
+          "name": "První den",
+          "description": "Zadejte data ve formátu RRRR-MM-DD ve správném pořadí, nejvýše 366 dní."
+        },
+        "end_date": {
+          "name": "Poslední den včetně",
+          "description": "Zadejte data ve formátu RRRR-MM-DD ve správném pořadí, nejvýše 366 dní."
         }
       }
     }

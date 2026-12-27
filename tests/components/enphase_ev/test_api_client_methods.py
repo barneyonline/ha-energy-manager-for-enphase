@@ -10371,6 +10371,8 @@ async def test_session_history_adds_bearer_from_cookie() -> None:
         username="2999",
     )
     args, kwargs = client._json.await_args
+    assert kwargs["sensitive_response"] is True
+    assert kwargs["retry_after_from_headers"] is True
     assert kwargs["headers"]["Authorization"] == "Bearer BEAR"
     assert kwargs["headers"]["requestid"] == "req-1"
     assert kwargs["headers"]["username"] == "2999"

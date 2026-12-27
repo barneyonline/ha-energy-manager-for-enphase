@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Impossible de réactiver {count} alerte(s) de tempête."
+    },
+    "report_dates": {
+      "message": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum."
+    },
+    "report_target": {
+      "message": "Sélectionnez une seule borne."
+    },
+    "report_failed": {
+      "message": "Historique occupé, indisponible ou incomplet. Réessayez plus tard."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Appareils",
           "description": "Appareils"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Obtenir les sessions de recharge",
+      "description": "Renvoie les sessions entières et les coûts déclarés selon la date de début locale du site.",
+      "fields": {
+        "start_date": {
+          "name": "Premier jour",
+          "description": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum."
+        },
+        "end_date": {
+          "name": "Dernier jour inclus",
+          "description": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum."
         }
       }
     }

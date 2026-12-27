@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Nu s-au putut reactiva {count} alerte de furtună."
+    },
+    "report_dates": {
+      "message": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile."
+    },
+    "report_target": {
+      "message": "Selectați un singur încărcător."
+    },
+    "report_failed": {
+      "message": "Istoricul este ocupat, indisponibil sau incomplet. Încercați mai târziu."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Dispozitive",
           "description": "Dispozitive"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Obține sesiunile de încărcare",
+      "description": "Returnează sesiunile complete și costurile raportate după data locală de început.",
+      "fields": {
+        "start_date": {
+          "name": "Prima zi",
+          "description": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile."
+        },
+        "end_date": {
+          "name": "Ultima zi inclusiv",
+          "description": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile."
         }
       }
     }

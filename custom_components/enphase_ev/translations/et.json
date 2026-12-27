@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "{count} tormihoiatusega ei saanud uuesti liituda."
+    },
+    "report_dates": {
+      "message": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
+    },
+    "report_target": {
+      "message": "Vali üks laadija."
+    },
+    "report_failed": {
+      "message": "Ajalugu on hõivatud, kättesaamatu või puudulik. Proovi hiljem uuesti."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Seadmed",
           "description": "Seadmed"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Laadimisseansside päring",
+      "description": "Tagastab täielikud seansid ja kulud asukoha kohaliku alguskuupäeva järgi.",
+      "fields": {
+        "start_date": {
+          "name": "Esimene päev",
+          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
+        },
+        "end_date": {
+          "name": "Viimane päev (kaasa arvatud)",
+          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
         }
       }
     }

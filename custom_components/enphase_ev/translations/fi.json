@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "{count} myrskyvaroitusta ei voitu ottaa uudelleen käyttöön."
+    },
+    "report_dates": {
+      "message": "Anna päivät järjestyksessä muodossa VVVV-KK-PP, enintään 366 päivää."
+    },
+    "report_target": {
+      "message": "Valitse yksi laturi."
+    },
+    "report_failed": {
+      "message": "Historia on varattu, puutteellinen tai saavuttamattomissa. Yritä myöhemmin uudelleen."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Laitteet",
           "description": "Laitteet"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Hae latauskerrat",
+      "description": "Palauttaa kokonaiset latauskerrat ja ilmoitetut kulut kohteen paikallisen aloituspäivän mukaan.",
+      "fields": {
+        "start_date": {
+          "name": "Ensimmäinen päivä",
+          "description": "Anna päivät järjestyksessä muodossa VVVV-KK-PP, enintään 366 päivää."
+        },
+        "end_date": {
+          "name": "Viimeinen päivä mukaan lukien",
+          "description": "Anna päivät järjestyksessä muodossa VVVV-KK-PP, enintään 366 päivää."
         }
       }
     }

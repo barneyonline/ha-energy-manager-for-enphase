@@ -8,7 +8,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone as _tz
+from datetime import date, datetime, timedelta, timezone as _tz, tzinfo
 from typing import Any, Awaitable, Callable, Iterable, Iterator, Protocol, cast
 
 import aiohttp
@@ -28,6 +28,7 @@ from .const import EVSE_SESSION_HISTORY_DAY, EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
 from .log_redaction import redact_identifier, redact_text
 from .runtime_helpers import current_local_time
 from .request_metrics import request_metrics_scope
+from .session_report import MAX_PAGES, PAGE_SIZE, SessionReport
 from .session_history_pages import SessionHistoryPages, parse_session_timestamp
 
 _LOGGER = logging.getLogger(__name__)
@@ -81,6 +82,13 @@ class _SerialReadScope:
     retired: bool = False
 
 
+@dataclass(slots=True)
+class _ReportRead:
+    key: tuple[str, date, date, str]
+    task: asyncio.Task[dict[str, Any]]
+    callers: int = 0
+
+
 class _HistoryReadDeferred(Exception):
     """The site cooldown started before transport could send this read."""
 
@@ -109,6 +117,7 @@ class SessionHistoryManager:
     ) -> None:
         self._hass = hass
         self._client_getter = client_getter
+        self._report: _ReportRead | None = None
         self._cache_ttl = max(MIN_SESSION_HISTORY_CACHE_TTL, float(cache_ttl or 0))
         self._failure_backoff = max(
             MIN_SESSION_HISTORY_CACHE_TTL, float(failure_backoff)
@@ -125,7 +134,7 @@ class SessionHistoryManager:
         self._serial_read_scopes: dict[str, _SerialReadScope] = {}
         self._runtime_epoch = object()
         self._runtime_active = runtime_active
-        self._enrichment_tasks: set[asyncio.Task[None]] = set()
+        self._enrichment_tasks: set[asyncio.Task[Any]] = set()
         self._data_supplier = data_supplier
         self._publish_callback = publish_callback
         self._publication_day = publication_day
@@ -271,8 +280,9 @@ class SessionHistoryManager:
         err: Exception | str | None,
         *,
         using_stale: bool = False,
+        report: bool = False,
     ) -> None:
-        reason = self._redact_error(err) if err else ""
+        reason = self._redact_error(err) if err and not report else ""
         if not reason:
             reason = "Session history unavailable"
         self._service_available = False
@@ -1052,6 +1062,71 @@ class SessionHistoryManager:
         )
         return sessions
 
+    async def async_report(
+        self, sn: str, start: date, end: date, zone: tzinfo
+    ) -> dict[str, Any]:
+        """Share identical reads and allow only one report at a time per entry."""
+        key = (sn, start, end, str(zone))
+        read = self._report
+        if read is None:
+            task = self._hass.async_create_task(
+                self._read_report(sn, SessionReport(start, end, zone)),
+                eager_start=False,
+            )
+            # Coordinator cleanup and reload drain this set before closing the client.
+            self._enrichment_tasks.add(task)
+            task.add_done_callback(self._enrichment_tasks.discard)
+            read = self._report = _ReportRead(key, task)
+        elif read.key != key:
+            raise SessionHistoryUnavailable
+        read.callers += 1
+        try:
+            return await asyncio.shield(read.task)
+        finally:
+            read.callers -= 1
+            if not read.callers and self._report is read:
+                self._report = None
+                read.task.cancel()
+
+    async def _read_report(self, sn: str, report: SessionReport) -> dict[str, Any]:
+        """Use the daily reader's transport guards without publishing daily data."""
+        with self._track_session_read(sn) as scope, request_metrics_scope(
+            "session_history"
+        ), enlighten_optional_read_scope():
+            for _ in range(MAX_PAGES):
+                if (
+                    self._service_backoff_active()
+                    or self._block_until.get(sn, 0) > time.monotonic()
+                ):
+                    raise SessionHistoryUnavailable
+                try:
+                    with self._guard_session_transport(scope):
+                        payload = await self._client_getter().session_history(
+                            sn,
+                            start_date=report.first,
+                            end_date=report.last,
+                            timezone=str(report.zone),
+                            offset=report.offset,
+                            limit=PAGE_SIZE,
+                            request_id=str(uuid.uuid4()),
+                        )
+                except SessionHistoryUnavailable as err:
+                    self._note_service_unavailable(err, report=True)
+                    raise
+                except Unauthorized as err:
+                    if retry_after_delay(err) is not None:
+                        self._note_service_unavailable(err, report=True)
+                    raise
+                except aiohttp.ClientResponseError as err:
+                    if err.status == 429 or retry_after_delay(err) is not None:
+                        self._note_service_unavailable(err, report=True)
+                    elif err.status in (500, 502, 503, 504, 550):
+                        self._block_until[sn] = time.monotonic() + self._failure_backoff
+                    raise
+                if not report.add(payload):
+                    break
+            return report.result()
+
     async def _async_read_session_pages(
         self,
         fetch_page: Callable[[int, int], Awaitable[object]],
@@ -1171,6 +1246,7 @@ class SessionHistoryManager:
     def clear(self) -> None:
         """Drop cached state and cancel in-flight background enrichment tasks."""
         self._runtime_epoch = object()
+        self._report = None
         self._retire_session_reads(set())
         for task in list(self._enrichment_tasks):
             task.cancel()

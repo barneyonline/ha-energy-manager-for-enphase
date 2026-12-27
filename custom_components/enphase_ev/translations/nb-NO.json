@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "Kunne ikke aktivere {count} stormvarsler igjen."
+    },
+    "report_dates": {
+      "message": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager."
+    },
+    "report_target": {
+      "message": "Velg én lader."
+    },
+    "report_failed": {
+      "message": "Historikken er opptatt, utilgjengelig eller ufullstendig. Prøv igjen senere."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Enheter",
           "description": "Enheter"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Hent ladeøkter",
+      "description": "Returnerer hele økter og rapporterte kostnader etter lokal startdato på stedet.",
+      "fields": {
+        "start_date": {
+          "name": "Første dag",
+          "description": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager."
+        },
+        "end_date": {
+          "name": "Siste dag inkludert",
+          "description": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager."
         }
       }
     }

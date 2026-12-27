@@ -576,6 +576,15 @@
     },
     "storm_alert_opt_in_failed": {
       "message": "No se pudieron reactivar {count} alertas de tormenta."
+    },
+    "report_dates": {
+      "message": "Introduce las fechas en orden con el formato AAAA-MM-DD, hasta 366 días."
+    },
+    "report_target": {
+      "message": "Selecciona un solo cargador."
+    },
+    "report_failed": {
+      "message": "El historial está ocupado, no disponible o incompleto. Inténtalo más tarde."
     }
   },
   "options": {
@@ -3990,6 +3999,20 @@
         "device_id": {
           "name": "Dispositivos",
           "description": "Dispositivos"
+        }
+      }
+    },
+    "get_charging_sessions": {
+      "name": "Obtener sesiones de carga",
+      "description": "Devuelve sesiones completas y costes registrados por fecha de inicio local del sitio.",
+      "fields": {
+        "start_date": {
+          "name": "Primer día",
+          "description": "Introduce las fechas en orden con el formato AAAA-MM-DD, hasta 366 días."
+        },
+        "end_date": {
+          "name": "Último día (incluido)",
+          "description": "Introduce las fechas en orden con el formato AAAA-MM-DD, hasta 366 días."
         }
       }
     }
