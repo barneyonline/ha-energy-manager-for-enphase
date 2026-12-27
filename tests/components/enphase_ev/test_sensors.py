@@ -897,6 +897,28 @@ def test_battery_storage_detail_sensors_state_and_attributes():
     )
 
 
+async def test_battery_summary_sensors_use_coordinator_receipt(coordinator_factory):
+    from custom_components.enphase_ev.sensor import (
+        EnphaseBatteryAvailableEnergySensor,
+        EnphaseBatteryAvailablePowerSensor,
+    )
+
+    coord = coordinator_factory()
+    sensors = (
+        EnphaseBatteryAvailableEnergySensor(coord),
+        EnphaseBatteryAvailablePowerSensor(coord),
+    )
+    for sensor in sensors:
+        assert sensor.extra_state_attributes["sampled_at_utc"] is None
+    coord.battery_runtime.parse_battery_status_payload(
+        {"available_energy": 4.75, "available_power": 7.68, "storages": []}
+    )
+    received = coord.battery_charge_poll_received_at
+    assert received is not None
+    for sensor in sensors:
+        assert sensor.extra_state_attributes["sampled_at_utc"] == received.isoformat()
+
+
 def test_battery_site_summary_sensors_state_and_attributes():
     from types import SimpleNamespace
     from datetime import datetime, timezone
@@ -938,7 +960,9 @@ def test_battery_site_summary_sensors_state_and_attributes():
         backoff_ends_utc=None,
         latency_ms=None,
         last_update_success=True,
-        battery_summary_sample_utc=datetime(2026, 3, 11, 5, 40, tzinfo=timezone.utc),
+        battery_charge_poll_received_at=datetime(
+            2026, 3, 11, 5, 40, tzinfo=timezone.utc
+        ),
     )
 
     energy = EnphaseBatteryAvailableEnergySensor(coord)

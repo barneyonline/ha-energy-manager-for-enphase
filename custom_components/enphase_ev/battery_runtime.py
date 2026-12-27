@@ -1694,10 +1694,9 @@ class BatteryRuntime:
 
     @property
     def reserve_refresh_grace(self) -> bool:
-        """Bridge only healthy intermediate publications during a core poll."""
+        """Allow display grace only while reserve sources remain healthy."""
         return (
-            self._poll_rechecks is not None
-            and not self.coordinator.endpoint_family_has_failures("storm_guard")
+            not self.coordinator.endpoint_family_has_failures("storm_guard")
             and not self.coordinator.endpoint_family_has_failures(
                 "battery_site_settings"
             )
@@ -2144,14 +2143,11 @@ class BatteryRuntime:
         ttl = self._battery_profile_refresh_cache_ttl_seconds(
             BATTERY_SETTINGS_CACHE_TTL
         )
-        # A coordinator refresh publishes intermediate results. Allow for
-        # request latency only while rendering, never during write validation.
-        grace = _RESERVE_DISPLAY_GRACE_S if allow_display_grace else 0.0
-        # Site settings expire independently between core polls. A valid
-        # publication from the preceding poll can straddle that deadline.
-        capability_ttl = BATTERY_SITE_SETTINGS_CACHE_TTL
-        if allow_display_grace:
-            capability_ttl += ttl + grace
+        # Independent publications can land after a deadline but before the
+        # next refresh completes. Bound display grace to one extra interval
+        # plus request latency, measured from the reads, never a publication.
+        grace = ttl + _RESERVE_DISPLAY_GRACE_S if allow_display_grace else 0.0
+        capability_ttl = BATTERY_SITE_SETTINGS_CACHE_TTL + grace
         ttl += grace
         if not (
             state._battery_reserve_explicitly_exposed

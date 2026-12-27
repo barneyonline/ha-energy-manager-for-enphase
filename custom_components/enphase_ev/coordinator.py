@@ -4845,8 +4845,6 @@ class EnphaseCoordinator(
             )
             outcome = "success"
             try:
-                # Only intermediate publications may bridge expiring reads.
-                # HA dispatches the final snapshot after the poll has finished.
                 with self.battery_runtime.core_poll():
                     data = await self._async_update_data_impl(context)
                 if data is context.fallback_data:
@@ -8245,7 +8243,7 @@ class EnphaseCoordinator(
 
     @property
     def _reserve_refresh_grace(self) -> bool:
-        """Bridge only healthy in-progress refreshes for the displayed range."""
+        """Bridge refresh gaps only for a previously published reserve range."""
         previous = self._last_listener_snapshot
         return (
             previous is not None
