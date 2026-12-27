@@ -4590,6 +4590,7 @@ class EnphaseCoordinator(
             apply_summary_read_fields(
                 current,
                 item,
+                observed_at=self.summary.observed_at,
                 cached_reload=self.cached_reload,
                 using_stale=using_stale,
                 valid_until=summary_until,
@@ -5975,6 +5976,7 @@ class EnphaseCoordinator(
                 apply_summary_read_fields(
                     cur,
                     item,
+                    observed_at=self.summary.observed_at,
                     cached_reload=self.cached_reload,
                     using_stale=summary_using_stale,
                     valid_until=summary_until,

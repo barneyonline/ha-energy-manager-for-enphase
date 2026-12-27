@@ -27,6 +27,7 @@ from .log_redaction import redact_text
 _LOGGER = logging.getLogger(__name__)
 
 SUMMARY_IDLE_TTL = 600.0
+SUMMARY_POLL_LATENCY_S = 15.0
 SUMMARY_ACTIVE_MIN_TTL = 5.0
 SUMMARY_FAILURE_BACKOFF_S = 60.0
 SUMMARY_FAILURE_MAX_BACKOFF_S = 900.0
@@ -230,6 +231,11 @@ def _mark_summary_last_reported(
         payload.pop(EVSE_LAST_REPORT_FALLBACK, None)
 
 
+def _diagnostic_ttl(cache_ttl: float) -> float:
+    """Limit status and phase to ten minutes from Summary receipt."""
+    return min(cache_ttl + SUMMARY_POLL_LATENCY_S, SUMMARY_IDLE_TTL)
+
+
 def apply_summary_read_fields(
     payload: dict[str, object],
     item: Mapping[str, object],
@@ -238,8 +244,15 @@ def apply_summary_read_fields(
     using_stale: bool,
     valid_until: datetime | None,
     preserve_missing: bool = False,
+    observed_at: datetime | None = None,
 ) -> None:
     """Apply normalized Summary fields with their publication provenance."""
+    # Only status and phase can bridge request latency. Anchor the cap
+    # to receipt so cache hits cannot move the deadline.
+    diagnostic_until = valid_until
+    if observed_at is not None and valid_until is not None and not using_stale:
+        ttl = (valid_until - observed_at).total_seconds()
+        diagnostic_until = observed_at + timedelta(seconds=_diagnostic_ttl(ttl))
     for source, field in (("status", "status"), ("phaseMode", "phase_mode")):
         value = item.get(source)
         if value is not None or not preserve_missing:
@@ -249,7 +262,7 @@ def apply_summary_read_fields(
                 value,
                 cached_reload=cached_reload,
                 using_stale=using_stale,
-                valid_until=valid_until,
+                valid_until=diagnostic_until,
             )
     if (commissioning := item.get("commissioningStatus")) is not None:
         _apply_summary_value(
@@ -510,8 +523,26 @@ class SummaryStore:
         else:
             cache_ts, cache_data, cache_ttl = cache_info
             age = time.monotonic() - cache_ts
-            # A slower poll cadence cannot extend a previously accepted sample.
-            if cache_ttl > summary_ttl or age >= cache_ttl:
+            # An early coordinator refresh also reschedules the next poll.
+            # Coalesce bursts and leave outage recovery (no target) alone.
+            if (
+                cache_ttl > summary_ttl
+                or age >= cache_ttl
+                or (
+                    target_interval
+                    and (age >= SUMMARY_ACTIVE_MIN_TTL or summary_ttl > cache_ttl)
+                    and age + target_interval + SUMMARY_POLL_LATENCY_S
+                    >= _diagnostic_ttl(cache_ttl)
+                    and any(
+                        isinstance(row, dict)
+                        and (
+                            row.get("status") is not None
+                            or row.get("phaseMode") is not None
+                        )
+                        for row in cache_data
+                    )
+                )
+            ):
                 force = True
             elif cache_ttl != summary_ttl and self._read_valid_until is None:
                 self._cache = (cache_ts, cache_data, summary_ttl)

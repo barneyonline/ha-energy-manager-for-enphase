@@ -6,6 +6,19 @@ This document is a contributor map for the Energy Manager for Enphase integratio
 
 The device dashboard can omit microinverters. The separate inverter refresh
 owns their inventory and can remove them when it confirms an empty list.
+Regular polls renew authentication settings and scheduler charge mode when
+the next poll could miss the five-minute cache deadline. The renewal window
+allows one slow interval plus 15 seconds for latency, including when
+charging stops during a fast poll. Readings younger than 15 seconds are
+reused during refresh bursts. Poll intervals approaching or exceeding five
+minutes can still leave a gap between confirmed readings. Control checks use
+the original expiry and require successful readback.
+
+Charger Status and Electrical Phase allow up to 15 seconds for the next
+Summary response, capped at ten minutes from receipt. Regular polls renew Summary early when
+the next poll would miss that deadline. Amp bounds and outage fallback keep their
+existing deadlines.
+
 Charger Authentication tracks failed reads per charger. During a transient
 failure its sensor can display the last settings with `readback_stale` for
 up to ten minutes from acquisition. The App and RFID Authentication switches each require

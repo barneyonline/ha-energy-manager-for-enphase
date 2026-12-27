@@ -127,6 +127,7 @@ _callback = cast(Callable[[_Callback], _Callback], ha_callback)
 
 # Enphase scheduler/config endpoints are relatively slow and may rate-limit bursts.
 GREEN_BATTERY_CACHE_TTL = 300.0
+SETTINGS_POLL_LATENCY_S = 15.0
 AUTH_SETTINGS_CACHE_TTL = 300.0
 CHARGE_MODE_CACHE_TTL = 300.0
 CHARGE_MODE_CONFIRMATION_FAST_S = 600.0
@@ -2628,7 +2629,7 @@ class EvseRuntime:
             return None if force_read else cached
         if (
             not force_read
-            and cached is not None
+            and not self._charge_mode_refresh_due(sn, time.monotonic())
             and not self.charge_mode_confirmation_active(sn)
         ):
             return cached
@@ -2741,7 +2742,7 @@ class EvseRuntime:
     ) -> tuple[bool | None, bool | None, bool, bool] | None:
         coord = self.coordinator
         now = time.monotonic()
-        cached = self._fresh_auth_settings(sn, now)
+        cached = self._reusable_auth_settings(sn, now)
         if cached and not self._auth_confirmation_pending(sn):
             return cached
         if coord._auth_settings_backoff_active():
@@ -3113,7 +3114,7 @@ class EvseRuntime:
         """Track unconfirmed scheduler capability across optional read failures."""
         return self.charge_mode_confirmation_active(serial) or (
             getattr(self.coordinator, "cached_reload", False) is True
-            and self.cached_charge_mode_preference(serial) is None
+            and self._charge_mode_refresh_due(serial, time.monotonic())
         )
 
     def charge_mode_control_ready(self, serial: str) -> bool:
@@ -3629,6 +3630,33 @@ class EvseRuntime:
                 results[sn] = ChargeModeResolution(cached, source)
         return results
 
+    def _settings_renewal_horizon(self, now: float, ttl: float) -> float:
+        """Look ahead one poll, without renewing new settings on every manual refresh."""
+        # This cycle may leave fast polling after the settings lookups.
+        seconds = getattr(
+            self.coordinator,
+            "_configured_slow_poll_interval",
+            DEFAULT_SLOW_POLL_INTERVAL,
+        )
+        # Even a slow interval longer than the cache must reuse a just-
+        # completed read during a burst of coordinator refreshes.
+        return now + min(
+            seconds + SETTINGS_POLL_LATENCY_S, ttl - SETTINGS_POLL_LATENCY_S
+        )
+
+    def _reusable_auth_settings(self, serial: str, now: float) -> AuthSettings | None:
+        return self._fresh_auth_settings(
+            serial, self._settings_renewal_horizon(now, AUTH_SETTINGS_CACHE_TTL)
+        )
+
+    def _charge_mode_refresh_due(self, serial: str, now: float) -> bool:
+        return (
+            self.cached_charge_mode_preference(
+                serial, now=self._settings_renewal_horizon(now, CHARGE_MODE_CACHE_TTL)
+            )
+            is None
+        )
+
     def charge_mode_lookup_candidates(
         self,
         serials: Iterable[str],
@@ -3643,7 +3671,7 @@ class EvseRuntime:
             sn
             for sn in self._unique_serials(serials)
             if self.charge_mode_confirmation_active(sn)
-            or self.cached_charge_mode_preference(sn, now=now) is None
+            or self._charge_mode_refresh_due(sn, now)
         ]
 
     def resolve_cached_green_battery_settings(
@@ -3759,7 +3787,7 @@ class EvseRuntime:
             sn
             for sn in self._unique_serials(serials)
             if self._auth_confirmation_pending(sn)
-            or sn not in self.resolve_cached_auth_settings((sn,), now=now)
+            or self._reusable_auth_settings(sn, now) is None
         ]
 
     def resolve_cached_charger_config(
