@@ -2570,3 +2570,24 @@ async def test_live_power_rechecks_requirements_after_inventory_change(hass):
     assert not trial.sensors_ready
     assert trial.snapshot is None
     await trial.async_stop()
+
+
+async def test_gateway_profile_observer_shares_live_session(hass, trial_listeners):
+    trial, _, _ = trial_listeners
+    calls = []
+    started = asyncio.Event()
+    observed = asyncio.Event()
+
+    async def stream(serial, receive, ended, set_deadline):
+        started.set()
+        await observed.wait()
+        receive(_frame())
+        receive(_frame())
+
+    assert trial.start_live_power(hass, stream, RANDOM_SERIAL)
+    await started.wait()
+    await trial.observe_live_power("other", calls.append)
+    observed.set()
+    await trial.observe_live_power(RANDOM_SERIAL, calls.append)
+    assert len(calls) == 2
+    assert not trial.live_power_active

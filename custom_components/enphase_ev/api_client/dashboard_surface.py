@@ -29,6 +29,11 @@ from ..const import (
     BASE_URL,
     HEMS_API_BASE_URL,
 )
+from ..live_status_observer import (
+    FrameObserver,
+    LIVE_STATUS_MAX_SESSION_S as _LIVE_STATUS_MAX_SESSION_S,
+    observe_frames,
+)
 from ..log_redaction import (
     redact_site_id,
     redact_text,
@@ -66,7 +71,6 @@ from .common import (
     is_site_energy_unavailable_error,
 )
 
-_LIVE_STATUS_MAX_SESSION_S = 60
 LIVE_POWER_MAX_SESSION_S = 15 * 60
 _LIVE_POWER_SAMPLE_TIMEOUT_S = 15
 _CHARGER_START_TIMEOUT_S = 3
@@ -103,6 +107,7 @@ class _SiteSampleWindow:
     def __init__(self, gateway: str, interval_s: float) -> None:
         self.task: asyncio.Task[None]
         self.gateway = gateway
+        self.observers: set[FrameObserver] = set()
         self.interval_s = interval_s
         self.deadline = 0.0
         self.limit: asyncio.Timeout | None = None
@@ -111,8 +116,13 @@ class _SiteSampleWindow:
         )
 
     def __call__(self, observation: LiveStatusObservation) -> None:
-        if isinstance(observation, LiveStatusFrame):
+        for observer in tuple(self.observers):
+            observer(observation)
+        if not self.idle() and isinstance(observation, LiveStatusFrame):
             self.request.set_result(observation)
+
+    def skip_site(self) -> bool:
+        return not self.observers and self.idle()
 
     def idle(self) -> bool:
         return self.request.done()
@@ -174,6 +184,7 @@ class SiteLiveStatusSessions:
 
     def __init__(self) -> None:
         self.trial: asyncio.Task[Any] | None = None
+        self.profile_capture: asyncio.Task[Any] | None = None
         self.readbacks = 0
         self.charger_retry_at = 0.0
         self.charger_topic_lease: tuple[float, dict[str, str]] = (0.0, {})
@@ -633,6 +644,7 @@ async def capture_live_status(
     stream_ended: Callable[[], None],
     *,
     window: _SiteSampleWindow | None = None,
+    profile_observation: bool = False,
     set_deadline: Callable[[float], None] | None = None,
     first_frame_only: bool = False,
     charger_serials: tuple[str, ...] = (),
@@ -641,11 +653,25 @@ async def capture_live_status(
 ) -> None:
     """Read complete Live Status frames in one bounded, optional session."""
     sessions = self._live_status_sessions
-    if window is None:
-        await sessions.stop_site_stream()
+    if profile_observation:
+        # Tap an existing scheduled socket without consuming its next sample.
+        if (scheduled := sessions.site_stream) is not None:
+            if scheduled.gateway == serial_num:
+                await observe_frames(scheduled.task, scheduled.observers, receive)
+            return
+    else:
+        # A profile-only subscription yields to all display and sampling work.
+        if (observer := sessions.profile_capture) is not None:
+            if not observer.cancelling():
+                observer.cancel()
+            await asyncio.wait((observer,))
+        if window is None:
+            await sessions.stop_site_stream()
     if sessions.readbacks or sessions.trial is not None:
         return
     sessions.trial = asyncio.current_task()
+    if profile_observation:
+        sessions.profile_capture = sessions.trial
     loop = asyncio.get_running_loop()
     route = (
         sessions.scheduled_route(serial_num, charger_serials)
@@ -804,7 +830,7 @@ async def capture_live_status(
                 *parameters,
                 connect_deadline=min(deadline, loop.time() + 10),
                 receive=receive_site_only,
-                skip_site=window.idle if window is not None else None,
+                skip_site=window.skip_site if window is not None else None,
                 stream_ended=stream_ended,
                 first_frame_only=first_frame_only,
             )
@@ -812,6 +838,7 @@ async def capture_live_status(
         if not limit.expired():
             raise
     finally:
+        sessions.profile_capture = None
         sessions.trial = None
 
 
