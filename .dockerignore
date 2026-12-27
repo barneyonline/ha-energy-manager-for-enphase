@@ -4,5 +4,10 @@
 venv
 __pycache__
 .DS_Store
-pytest_cache
+.pytest_cache
 .ruff_cache
+.mypy_cache
+.tmp-venv-*
+.hooks-*
+.tmp-ha-verify
+.ha-config
