@@ -3068,6 +3068,7 @@ class EnphaseCoordinator(
             ),
             timeseries=timeseries.capture_cooldowns() if timeseries is not None else (),
             charger_config=self.evse_runtime.capture_config_cooldowns(),
+            charge_mode=self.evse_runtime.capture_charge_mode_cooldowns(),
         )
 
     def restore_reload_cooldowns(self, cooldowns: ReloadCooldowns) -> None:
@@ -3104,6 +3105,7 @@ class EnphaseCoordinator(
         if cooldowns.timeseries:
             self.evse_timeseries.restore_cooldowns(cooldowns.timeseries)
         self.evse_runtime.restore_config_cooldowns(cooldowns.charger_config)
+        self.evse_runtime.restore_charge_mode_cooldowns(cooldowns.charge_mode)
 
     @property
     def cloud_retry_delay(self) -> float:
@@ -5461,17 +5463,6 @@ class EnphaseCoordinator(
             ):
                 charge_mode_candidates.append(sn)
 
-        if (
-            not context.first_refresh
-            and not charge_mode_candidates
-            and records
-            and not self.scheduler_available
-            and not self._scheduler_backoff_active()
-        ):
-            try:
-                await self._get_charge_mode(records[0][0])
-            except Exception:
-                pass
         (
             charge_modes,
             green_settings,

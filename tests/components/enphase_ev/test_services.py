@@ -778,6 +778,20 @@ def test_update_tariff_schema_validates_billing_and_rates(
     registered = _register_service_metadata(hass, monkeypatch)
     schema = registered[(DOMAIN, "update_tariff")]["schema"]
 
+    # Top-level price fields coerce to float before the runtime checks finiteness.
+    for invalid in (None, "bad", -0.01, float("nan"), float("-inf")):
+        with pytest.raises(vol.Invalid):
+            schema({"rate_entity": "number.import_peak", "rate": invalid})
+    for value, expected in (
+        ("0.00", 0.0),
+        ("0.1234567891", 0.1234567891),
+        (True, 1.0),
+        (False, 0.0),
+    ):
+        price = schema({"rate_entity": "number.import_peak", "rate": value})["rate"]
+        assert isinstance(price, float)
+        assert price == expected
+
     assert (DOMAIN, "set_tariff_rate") not in registered
     assert schema(
         {
@@ -2001,6 +2015,26 @@ async def test_update_tariff_accepts_friendly_rate_fields(
     hass.states.async_set(
         export_entity.entity_id, 0.04, {"tariff_locator": export_locator}
     )
+
+    billing = {
+        "billing_start_date": "2026-05-01",
+        "billing_frequency": "MONTH",
+        "billing_interval_value": 1,
+    }
+    await handlers[(DOMAIN, "update_tariff")](
+        SimpleNamespace(
+            data={
+                **billing,
+                "import_rate_entity": import_entity.entity_id,
+                "import_rate": 0.0,
+            }
+        )
+    )
+    coord.tariff_runtime.async_update_tariff.assert_awaited_once_with(
+        billing=billing,
+        rate_updates=[{"locator": import_locator, "rate": 0.0}],
+    )
+    coord.tariff_runtime.async_update_tariff.reset_mock()
 
     await handlers[(DOMAIN, "update_tariff")](
         SimpleNamespace(data={"entity_id": [import_entity.entity_id], "rate": 0.25})

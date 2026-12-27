@@ -3769,18 +3769,29 @@ async def test_normalized_benign_start_never_changes_current(
     assert coord.async_start_streaming.called is (status == "ALREADY_CHARGING")
 
 
+async def test_profile_charge_mode_refresh_without_chargers(coordinator_factory):
+    coord = coordinator_factory(serials=[])
+    coord.client.charge_mode = AsyncMock()
+    coord.evse_runtime.schedule_profile_charge_mode_refresh()
+    await coord.hass.async_block_till_done()
+    coord.client.charge_mode.assert_not_awaited()
+
+
 @pytest.mark.asyncio
-async def test_profile_charge_mode_refresh_respects_scheduler_backoff(
+async def test_profile_charge_mode_refresh_respects_per_charger_backoff(
     coordinator_factory,
 ):
     coord = coordinator_factory(serials=["first", "second"])
     coord.client.charge_mode = AsyncMock(side_effect=SchedulerUnavailable("down"))
     coord.evse_runtime.schedule_profile_charge_mode_refresh()
     await coord.hass.async_block_till_done()
-    assert coord.scheduler_backoff_active()
+    assert not coord.scheduler_backoff_active()
     coord.evse_runtime.schedule_profile_charge_mode_refresh()
     await coord.hass.async_block_till_done()
-    coord.client.charge_mode.assert_awaited_once()
+    assert coord.client.charge_mode.await_count == 2
+    coord.client.charge_mode.assert_has_awaits(
+        [call("first"), call("second")], any_order=True
+    )
 
 
 async def test_profile_refresh_supersedes_older_scheduler_read(coordinator_factory):
@@ -5102,3 +5113,116 @@ async def test_auto_resume_publishes_changed_goals_without_starting(
         "smart_charging_goals"
     ] == (0, False)
     coord.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize("green_last", [False, True])
+@pytest.mark.parametrize("mode_fails", [False, True])
+async def test_charge_mode_independent_of_green_response_order(
+    coordinator_factory, monkeypatch, green_last, mode_fails
+):
+    from custom_components.enphase_ev.select import ChargeModeSelect
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    runtime = coord.evse_runtime
+    gate = asyncio.Event()
+
+    async def mode(sn):
+        if not green_last:
+            await gate.wait()
+        gate.set()
+        if mode_fails:
+            raise SchedulerUnavailable("preference HTTP 500")
+        return "MANUAL_CHARGING"
+
+    async def green(sn):
+        if green_last:
+            await gate.wait()
+        gate.set()
+        if not mode_fails:
+            raise SchedulerUnavailable("green settings HTTP 500")
+        return []
+
+    coord.client.charge_mode = mode
+    coord.client.green_charging_settings = green
+    monkeypatch.setattr(runtime, "auth_settings_lookup_candidates", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        runtime, "charger_config_lookup_candidates", lambda *a, **kw: []
+    )
+    await coord._async_resolve_post_status_evse_enrichments(
+        {}, records=[(serial, {})], charge_mode_candidates=[serial], first_refresh=False
+    )
+    selector = ChargeModeSelect(coord, serial)
+    assert selector.available is not mode_fails
+    assert coord.scheduler_backoff_active() is not mode_fails
+    coord.client.set_charge_mode = AsyncMock()
+    if mode_fails:
+        with pytest.raises(ServiceValidationError):
+            await selector.async_select_option("Scheduled")
+        coord.client.set_charge_mode.assert_not_awaited()
+    else:
+        await selector.async_select_option("Manual")
+
+
+async def test_charge_mode_retry_and_recovery(coordinator_factory, monkeypatch):
+    from custom_components.enphase_ev import evse_runtime
+    from custom_components.enphase_ev.sensor import EnphaseChargeModeSensor
+
+    coord = coordinator_factory(serials=["EV1", "EV2"])
+    runtime = coord.evse_runtime
+    now = time.monotonic()
+    monkeypatch.setattr(evse_runtime, "time", SimpleNamespace(monotonic=lambda: now))
+    runtime.set_charge_mode_cache("EV1", "MANUAL_CHARGING")
+    sensor = EnphaseChargeModeSensor(coord, "EV1")
+    coord.client.charge_mode = AsyncMock(
+        side_effect=[
+            SchedulerUnavailable("HTTP 500"),
+            "GREEN_CHARGING",
+            TimeoutError(),
+            _client_response_error(429, headers={"Retry-After": "420"}),
+            "SCHEDULED_CHARGING",
+        ]
+    )
+    coord.client.set_charge_mode = AsyncMock()
+    assert await runtime.async_get_charge_mode("EV1", force_read=True) is None
+    assert runtime.charge_mode_lookup_candidates(["EV1", "EV2"]) == ["EV2"]
+    assert await runtime.async_get_charge_mode("EV2") == "GREEN_CHARGING"
+    assert runtime.charge_mode_control_ready("EV2")
+    assert not runtime.charge_mode_control_ready("EV1")
+    assert runtime._auto_resume_blocked("EV1")
+    assert not coord.scheduler_backoff_active()
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_set_charge_mode("EV1", "SCHEDULED_CHARGING")
+    coord.client.set_charge_mode.assert_not_awaited()
+    for delay in (60, 120, 420):
+        now += delay - 1
+        assert not runtime.charge_mode_lookup_candidates(["EV1"])
+        assert await runtime.async_get_charge_mode("EV1", force_read=True) is None
+        assert not runtime.charge_mode_control_ready("EV1")
+        assert sensor.extra_state_attributes["preference_readback_stale"]
+        assert sensor.extra_state_attributes["last_confirmed_mode"] == "MANUAL_CHARGING"
+        now += 1
+        assert runtime.charge_mode_lookup_candidates(["EV1"]) == ["EV1"]
+        await runtime.async_resolve_charge_modes(["EV1"])
+    assert coord.client.charge_mode.await_count == 5
+    assert runtime.charge_mode_control_ready("EV1")
+    assert sensor.native_value == "SCHEDULED_CHARGING"
+    assert "preference_readback_stale" not in sensor.extra_state_attributes
+
+
+async def test_charge_mode_write_outage_survives_reload_and_prunes(coordinator_factory):
+    coord = coordinator_factory()
+    sn = coord.iter_serials()[0]
+    coord.client.set_charge_mode = AsyncMock(
+        side_effect=SchedulerUnavailable("HTTP 500")
+    )
+    with pytest.raises(SchedulerUnavailable):
+        await coord.evse_runtime.async_set_charge_mode(sn, "MANUAL_CHARGING")
+    restored = coordinator_factory()
+    restored.restore_reload_cooldowns(coord.capture_reload_cooldowns())
+    runtime = restored.evse_runtime
+    assert not runtime.charge_mode_control_ready(sn)
+    assert runtime.charge_mode_failure_attributes(sn)["last_confirmed_mode"] is None
+    assert not runtime.charge_mode_lookup_candidates([sn])
+    runtime.prune_serial_runtime_state([])
+    assert runtime.charge_mode_control_ready(sn)

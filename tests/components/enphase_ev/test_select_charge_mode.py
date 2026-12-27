@@ -1209,7 +1209,7 @@ def test_charge_mode_select_unavailable_when_scheduler_down(coordinator_factory)
     from custom_components.enphase_ev.select import ChargeModeSelect
 
     coord = coordinator_factory()
-    coord._scheduler_available = False  # noqa: SLF001
+    coord.evse_runtime._note_charge_mode_failure(RANDOM_SERIAL, TimeoutError())
     sel = ChargeModeSelect(coord, RANDOM_SERIAL)
     assert sel.available is False
 
@@ -1230,7 +1230,7 @@ async def test_charge_mode_select_blocks_when_scheduler_down(coordinator_factory
     from custom_components.enphase_ev.select import ChargeModeSelect
 
     coord = coordinator_factory()
-    coord._scheduler_available = False  # noqa: SLF001
+    coord.evse_runtime._note_charge_mode_failure(RANDOM_SERIAL, TimeoutError())
     sel = ChargeModeSelect(coord, RANDOM_SERIAL)
 
     with pytest.raises(HomeAssistantError, match="scheduler service is down"):

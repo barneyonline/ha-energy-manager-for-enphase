@@ -2,6 +2,16 @@
 
 This glossary explains project and Enphase terms used in code, diagnostics, issues, and tests.
 
+## Electricity prices
+
+**Configured rate** is a saved import (purchase) or export (buyback) price
+for a period, tier or seasonal baseline. **Current rate** is the price the
+integration can identify for the site now.
+
+A **tariff locator** identifies a value within a particular tariff structure.
+The [tariff action](electricity-prices.md) gets it from the selected entity.
+A dated fallback can supply a current export price without a locator.
+
 ## Home Assistant Terms
 
 **Config entry**  
