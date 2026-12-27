@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, time
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import aiohttp
 import voluptuous as vol
 
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 from homeassistant.const import CONF_EXCLUDE
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers import config_validation as cv
@@ -15,6 +17,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.service import async_register_admin_service
 
 from .api import (
+    SessionHistoryUnavailable,
     OCPP_TRIGGER_MESSAGES,
     OCPP_TRIGGER_MESSAGES_REQUIRING_CONFIRMATION,
     validate_ocpp_trigger_message,
@@ -36,6 +39,7 @@ from .repair_issues import legacy_issue_site_id
 from .parsing_helpers import coerce_optional_bool
 from .export_limit_runtime import ExportLimitRuntime, validate_watts, validate_slew_rate
 from .grid_profile_runtime import SUPPORT_SESSION_EXPIRED, GridProfileRuntime
+from .session_report import ReportPeriod
 from .service_routing import ServiceRouter
 from .tariff import format_tariff_write_rate, tariff_integer, tariff_integer_or_none
 from .service_validation import (
@@ -923,6 +927,38 @@ def async_setup_services(
                 sn, requested_amps=level, connector_id=connector_id
             )
 
+    async def _svc_report(call: ServiceCall) -> dict[str, Any]:
+        try:
+            start = date.fromisoformat(call.data["start_date"])
+            end = date.fromisoformat(call.data["end_date"])
+        except ValueError:
+            _raise_service_validation("report_dates")
+        if (
+            start.isoformat() != call.data["start_date"]
+            or end.isoformat() != call.data["end_date"]
+            or not 0 <= (end - start).days < 366
+        ):
+            _raise_service_validation("report_dates")
+        targets = await _resolve_charger_targets(call)
+        if len(targets) != 1:
+            _raise_service_validation("report_target")
+        _, sn, coord = targets[0]
+        name = coord.reported_site_timezone
+        zone = await dt_util.async_get_time_zone(name) if name else None
+        if zone is not None:
+            if start > datetime.now(zone).date():
+                _raise_service_validation("report_future")
+            try:
+                return await coord.session_history.async_report(
+                    sn, ReportPeriod(start, end, zone)
+                )
+            except SessionHistoryUnavailable:
+                # Surface the same sanitized failure as an unavailable site zone.
+                pass
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="report_failed"
+        )
+
     async def _svc_stop(call: ServiceCall) -> None:
         for _device_id, sn, coord in await _resolve_charger_targets(call):
             await coord.async_stop_charging(sn)
@@ -1548,6 +1584,20 @@ def async_setup_services(
     )
     async_register_admin_service(
         hass, DOMAIN, "start_charging", _svc_start, START_SCHEMA
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "get_charging_sessions",
+        _svc_report,
+        _target_schema(
+            {
+                vol.Optional("device_id"): DEVICE_ID_LIST,
+                vol.Required("start_date"): str,
+                vol.Required("end_date"): str,
+            }
+        ),
+        supports_response=supports_response.ONLY,
     )
     async_register_admin_service(hass, DOMAIN, "stop_charging", _svc_stop, STOP_SCHEMA)
     async_register_admin_service(

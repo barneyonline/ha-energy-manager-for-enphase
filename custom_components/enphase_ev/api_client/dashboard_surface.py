@@ -2090,7 +2090,16 @@ async def session_history_filter_criteria(
         f"{BASE_URL}/service/enho_historical_events_ms/{self._site}/filter_criteria"
     ).with_query(query)
     headers = partial(self._session_history_headers, request_id, username)
-    return cast(JsonDict, await self._json("GET", str(url), headers=headers))
+    return cast(
+        JsonDict,
+        await self._json(
+            "GET",
+            str(url),
+            headers=headers,
+            sensitive_response=True,
+            retry_after_from_headers=True,
+        ),
+    )
 
 
 async def session_history(
@@ -2128,7 +2137,15 @@ async def session_history(
     headers = partial(self._session_history_headers, request_id, username)
     try:
         return cast(
-            JsonDict, await self._json("POST", url, json=payload, headers=headers)
+            JsonDict,
+            await self._json(
+                "POST",
+                url,
+                json=payload,
+                headers=headers,
+                sensitive_response=True,
+                retry_after_from_headers=True,
+            ),
         )
     except aiohttp.ClientResponseError as err:
         if is_session_history_unavailable_error(err.message, err.status, url):

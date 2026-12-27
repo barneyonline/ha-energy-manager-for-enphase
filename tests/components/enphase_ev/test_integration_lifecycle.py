@@ -3151,7 +3151,9 @@ async def test_cold_setup_retries_after_enphase_rate_limit(
         (None, "GREEN_CHARGING", "unknown", "schedule_type_fallback"),
     ],
 )
+@pytest.mark.parametrize("selected_types", [["iqevse"], ["envoy", "iqevse"]])
 async def test_charge_mode_preference_refresh_reaches_both_entities(
+    selected_types,
     hass,
     config_entry,
     platform_cloud,
@@ -3166,8 +3168,10 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
     responses, calls, unexpected = platform_cloud
     hass.config_entries.async_update_entry(
         config_entry,
-        data={**config_entry.data, CONF_SELECTED_TYPE_KEYS: ["envoy", "iqevse"]},
+        data={**config_entry.data, CONF_SELECTED_TYPE_KEYS: selected_types},
     )
+    if "envoy" not in selected_types:
+        responses["devices_inventory"]["result"] = []
     charger = responses["status"]["evChargerData"][0]
     charger["mode"] = 1
     responses["get_schedules"]["slots"] = [
@@ -3186,6 +3190,8 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
         "scheduledCharging": {"enabled": False, "chargingMode": "SCHEDULED_CHARGING"},
         "manualCharging": {"enabled": False, "chargingMode": "MANUAL_CHARGING"},
     }
+
+    modes["smartCharging"].update(goalsEnabled=1, defaultGoalAdded=True)
 
     async def scheduler_response(method, url, **_kwargs):
         assert method == "GET"
@@ -3213,6 +3219,12 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
         assert hass.states.get(sensor_id).state == "SMART_CHARGING"
         assert hass.states.get(select_id).state == "Smart"
 
+        attrs = hass.states.get(sensor_id).attributes
+        assert attrs["smart_charging_default_goal_added"] is True
+        assert attrs["preferred_mode"] == "SMART_CHARGING"
+        assert attrs["effective_mode"] == "GREEN_CHARGING"
+        modes["smartCharging"].update(goalsEnabled=0, defaultGoalAdded=False)
+
         # This status window is independent of which scheduler preference is enabled.
         charger["sch_d"] = {"status": 1, "info": [{"type": "greencharging"}]}
         if enabled_mode == "greenCharging":
@@ -3234,12 +3246,26 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
             snapshot["charge_mode_pref_source"],
         ) == (sensor_state, select_state, source)
         assert preference_requests.await_count == previous_reads + 1
+        attrs = hass.states.get(sensor_id).attributes
+        assert attrs["smart_charging_goals_enabled"] == 0
+        assert attrs["smart_charging_default_goal_added"] is False
+        if enabled_mode == "smartCharging":
+            modes["smartCharging"].update(goalsEnabled=True, defaultGoalAdded="no")
+            freezer.tick(timedelta(minutes=6))
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            state = hass.states.get(sensor_id)
+            assert state.state == "SMART_CHARGING"
+            assert state.attributes["smart_charging_goals_enabled"] is None
+            assert state.attributes["smart_charging_default_goal_added"] is None
+            assert preference_requests.await_count == previous_reads + 2
         calls["set_charge_mode"].assert_not_awaited()
         calls["patch_schedules"].assert_not_awaited()
         assert unexpected == []
     finally:
         assert await hass.config_entries.async_unload(config_entry.entry_id)
         await hass.async_block_till_done()
+    assert not coordinator.evse_runtime._smart_charging_goals
 
 
 @pytest.mark.session_history_real

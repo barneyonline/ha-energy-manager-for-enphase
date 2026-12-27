@@ -975,6 +975,20 @@ Fields of interest:
 - `authType`/`authIdentifier`/`authToken` — authentication metadata recorded by Enlighten (often `null` for residential accounts).
 - `sessionCostState` — cost calculation status such as `COST_CALCULATED`.
 
+The [charging report action](../charging-reports.md) passes the inclusive
+site-local date range and timezone directly to this POST. It advances offset
+by the raw row count before deduplication and requires an explicit final
+`hasMore: false`. It checks optional echoed dates, timezone, offset and limit. The daily
+reader retains its five-page budget. Reports allow 40 sequential pages of 50.
+A repeated page or missing termination fails the report.
+
+For reports, `sessionId` identifies each session. A true `costCalculated` or
+`COST_CALCULATED` confirms calculation unless contradicted by the other field.
+The example above has no currency. Only an explicit session `currency` code
+can qualify an amount for aggregation if supplied by the provider. Availability
+of that field, historical tariff stability and retention are unverified.
+Response bodies are sensitive and excluded from transport error previews.
+
 ### 2.7.1 EVSE Timeseries (Daily + Lifetime Energy)
 ```
 GET /service/timeseries/evse/timeseries/daily_energy?site_id=<site_id>&source=evse&requestId=<uuid>&start_date=<YYYY-MM-DD>[&username=<user_id>]
@@ -6500,6 +6514,17 @@ returned the visible, enabled `SMART_CHARGING` entry alongside the other modes.
 The Enlighten portal sent the parameter on both preference reads and writes.
 The integration requests this representation and continues to derive mode
 availability from the returned entries, not from the query parameter itself.
+
+The integration reads two optional fields from `data.modes.smartCharging` on
+this same GET. It validates each field independently of `enabled` and `isHidden`.
+
+| Field | Charge Mode sensor attribute | Interpretation |
+| --- | --- | --- |
+| `goalsEnabled` | `smart_charging_goals_enabled` | Finite JSON number, preserved as reported. Captures show 0 and 1. Its precise meaning is unknown. |
+| `defaultGoalAdded` | `smart_charging_default_goal_added` | JSON boolean indicating whether Enphase reports a default goal added. |
+
+Missing, null or malformed fields become `null` independently. Neither field
+describes a schedule, departure time or energy target.
 
 ### 4.2 Set Charge Mode
 ```
