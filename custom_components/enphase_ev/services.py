@@ -19,12 +19,10 @@ from .api import (
     OCPP_TRIGGER_MESSAGES_REQUIRING_CONFIRMATION,
     validate_ocpp_trigger_message,
 )
+from .battery_schedule_actions import SCHEDULE_ID, ScheduleDraft
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
     battery_schedule_inventory,
-    battery_schedule_overlap_message,
-    battery_schedule_overlap_placeholders,
-    battery_schedule_overlap_record,
 )
 from .const import (
     CONF_SITE_ID,
@@ -73,7 +71,6 @@ def async_setup_services(
     DAYS_SCHEMA = vol.All(
         cv.ensure_list, [vol.All(vol.Coerce(int), vol.Range(min=1, max=7))]
     )
-    SCHEDULE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
     def _raise_service_validation(
         key: str,
@@ -210,6 +207,13 @@ def async_setup_services(
             vol.Required("confirm"): cv.boolean,
         }
     )
+    REFRESH_SCHEDULE_SCHEMA = _target_schema(
+        {
+            **ENTRY_SCHEMA,
+            vol.Optional("device_id"): DEVICE_ID_LIST,
+            vol.Optional("site_id"): cv.string,
+        }
+    )
     ADD_SCHEDULE_SCHEMA = _target_schema(
         {
             **ENTRY_SCHEMA,
@@ -220,6 +224,12 @@ def async_setup_services(
             vol.Required("end_time"): cv.time,
             vol.Required("limit"): vol.All(vol.Coerce(int), vol.Range(min=5, max=100)),
             vol.Required("days"): DAYS_SCHEMA,
+            vol.Inclusive("owner", "ownership"): vol.All(
+                cv.string, vol.Match(SCHEDULE_ID)
+            ),
+            vol.Inclusive("external_id", "ownership"): vol.All(
+                cv.string, vol.Match(SCHEDULE_ID)
+            ),
         }
     )
     UPDATE_SCHEDULE_SCHEMA = _target_schema(
@@ -416,31 +426,6 @@ def async_setup_services(
                 selected_schedule.enabled,
             )
         return start_time, end_time, enabled
-
-    def _validate_schedule_overlap(
-        coord: EnphaseCoordinator,
-        *,
-        start_time: str,
-        end_time: str,
-        days: list[int],
-        exclude_schedule_id: str | None = None,
-    ) -> None:
-        overlapping = battery_schedule_overlap_record(
-            coord,
-            start_time=start_time,
-            end_time=end_time,
-            days=days,
-            exclude_schedule_id=exclude_schedule_id,
-        )
-        if overlapping is not None:
-            raise_translated_service_validation(
-                translation_domain=DOMAIN,
-                translation_key="battery_schedule_overlap",
-                translation_placeholders=dict(
-                    battery_schedule_overlap_placeholders(overlapping, hass=hass)
-                ),
-                message=battery_schedule_overlap_message(overlapping, hass=hass),
-            )
 
     def _validate_cfg_schedule(data: dict[str, object]) -> dict[str, object]:
         if not any(k in data for k in ("start_time", "end_time", "limit")):
@@ -1090,7 +1075,14 @@ def async_setup_services(
             limit=call.data.get("limit"),
         )
 
-    async def _svc_add_schedule(call: ServiceCall) -> None:
+    async def _svc_refresh_battery_schedules(
+        call: ServiceCall,
+    ) -> dict[str, Any] | None:
+        coord = await _resolve_single_site_coordinator(call)
+        result = await coord.battery_runtime.schedule_actions.refresh()
+        return dict(result) if call.return_response else None
+
+    async def _svc_add_schedule(call: ServiceCall) -> dict[str, Any] | None:
         coord = await _resolve_single_site_coordinator(call)
         if not coord.battery_write_access_confirmed:
             _raise_service_validation(
@@ -1107,36 +1099,36 @@ def async_setup_services(
             days=days,
             limit=limit,
         )
-        await coord.battery_runtime.async_prepare_schedule_edit()
-        _validate_schedule_overlap(
-            coord,
+
+        async def validate_create() -> None:
+            await _validate_schedule_with_api(coord, schedule_type)
+            if not callable(getattr(coord.client, "create_battery_schedule", None)):
+                _raise_service_validation(
+                    "battery_schedule_api_unavailable",
+                    message="Battery schedule API is unavailable.",
+                )
+
+        draft = ScheduleDraft(
+            schedule_type=schedule_type,
             start_time=start_str,
             end_time=end_str,
             days=days,
+            limit=limit,
         )
-        await _validate_schedule_with_api(coord, schedule_type)
-        creator = getattr(coord.client, "create_battery_schedule", None)
-        if not callable(creator):
-            _raise_service_validation(
-                "battery_schedule_api_unavailable",
-                message="Battery schedule API is unavailable.",
-            )
         try:
-            await coord.battery_runtime.async_create_battery_schedule(
-                schedule_type=str(schedule_type).upper(),
-                start_time=start_str,
-                end_time=end_str,
-                limit=limit,
-                days=days,
-                timezone=coord.battery_runtime.schedule_creation_timezone(
-                    schedule_type
-                ),
-                is_enabled=True,
+            result = await coord.battery_runtime.schedule_actions.create(
+                draft,
+                owner=call.data.get("owner"),
+                external_id=call.data.get("external_id"),
+                return_response=call.return_response,
+                validate=validate_create,
             )
         except aiohttp.ClientResponseError as err:
             coord.battery_runtime.raise_schedule_update_validation_error(err)
             raise
-        await coord.async_request_background_refresh()
+        if coord.runtime_active and not (result and result["id_source"] == "existing"):
+            await coord.async_request_background_refresh()
+        return result if call.return_response else None
 
     async def _svc_update_schedule(call: ServiceCall) -> None:
         coord = await _resolve_single_site_coordinator(call)
@@ -1151,7 +1143,7 @@ def async_setup_services(
                 message="Confirmation required to update a schedule.",
             )
         schedule_id = str(call.data["schedule_id"]).strip()
-        if not SCHEDULE_ID_PATTERN.match(schedule_id):
+        if not SCHEDULE_ID.match(schedule_id):
             _raise_service_validation(
                 "battery_schedule_id_invalid",
                 placeholders={"schedule_id": schedule_id},
@@ -1181,8 +1173,7 @@ def async_setup_services(
             days=days,
             limit=limit,
         )
-        _validate_schedule_overlap(
-            coord,
+        coord.battery_runtime.validate_schedule_overlap(
             start_time=start_str,
             end_time=end_str,
             days=days,
@@ -1252,7 +1243,7 @@ def async_setup_services(
         invalid_ids = [
             schedule_id
             for schedule_id in schedule_ids
-            if not SCHEDULE_ID_PATTERN.match(schedule_id)
+            if not SCHEDULE_ID.match(schedule_id)
         ]
         if invalid_ids:
             ids = ", ".join(invalid_ids)
@@ -1620,7 +1611,20 @@ def async_setup_services(
         DOMAIN, "sync_schedules", _svc_sync_schedules, schema=SYNC_SCHEMA
     )
     async_register_admin_service(
-        hass, DOMAIN, "add_schedule", _svc_add_schedule, ADD_SCHEDULE_SCHEMA
+        hass,
+        DOMAIN,
+        "refresh_battery_schedules",
+        _svc_refresh_battery_schedules,
+        REFRESH_SCHEDULE_SCHEMA,
+        supports_response=supports_response.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "add_schedule",
+        _svc_add_schedule,
+        ADD_SCHEDULE_SCHEMA,
+        supports_response=supports_response.OPTIONAL,
     )
     async_register_admin_service(
         hass,

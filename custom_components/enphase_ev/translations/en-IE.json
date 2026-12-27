@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Battery schedule API is unavailable."
     },
+    "battery_schedule_request_conflict": {
+      "message": "This request ID is already in use. Check the battery schedules before retrying."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Confirmation required to update a schedule."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unique ID for this request. Reuse it when retrying the same request.",
+          "name": "External request ID"
+        },
+        "owner": {
+          "description": "Name of the automation that owns this schedule. Supply both identifiers or leave both blank.",
+          "name": "Schedule owner"
+        },
         "schedule_type": {
           "name": "Schedule Type",
           "description": "Battery schedule family: cfg, dtg, or rbd."
@@ -3808,6 +3819,25 @@
         "config_entry_id": {
           "name": "Config entry ID",
           "description": "Optional config entry identifier for the target site."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Read schedules and battery settings from Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Optional config entry identifier for a single Enphase site entry.",
+          "name": "Config Entry ID"
+        },
+        "site_id": {
+          "description": "Optional site identifier; detected automatically when a site device is selected.",
+          "name": "Site ID"
+        }
+      },
+      "name": "Refresh battery schedules",
+      "sections": {
+        "advanced": {
+          "name": "Advanced options"
         }
       }
     },

@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Akumulatora grafiku API nav pieejams."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Šis ID jau tiek izmantots. Pārbaudiet akumulatora grafikus."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Lai atjauninātu grafiku, ir nepieciešams apstiprinājums."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unikāls pieprasījuma ID. Atkārtojot pieprasījumu, izmantojiet to pašu ID.",
+          "name": "Ārējais pieprasījuma ID"
+        },
+        "owner": {
+          "description": "Automatizācijas nosaukums. Aizpildiet abus laukus vai atstājiet tos tukšus.",
+          "name": "Grafika īpašnieks"
+        },
         "schedule_type": {
           "name": "Grafika tips",
           "description": "Akumulatora grafika saime: cfg, dtg vai rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Meklēt",
           "description": "Neobligāts meklēšanas teksts vietas valsts reģioniem un profiliem."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Iegūt grafikus un akumulatora iestatījumus no Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Neobligāts konfigurācijas ieraksta identifikators vienam Enphase vietas ierakstam.",
+          "name": "Konfigurācijas ieraksta ID"
+        },
+        "site_id": {
+          "description": "Neobligāts vietas identifikators; tiek noteikts automātiski, ja ir izvēlēta vietas ierīce.",
+          "name": "Vietas ID"
+        }
+      },
+      "name": "Atsvaidzināt akumulatora grafikus",
+      "sections": {
+        "advanced": {
+          "name": "Papildu opcijas"
         }
       }
     },

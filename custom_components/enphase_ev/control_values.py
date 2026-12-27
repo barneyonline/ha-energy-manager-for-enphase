@@ -7,11 +7,16 @@ from copy import deepcopy
 from datetime import time as dt_time
 from typing import Any
 
+from .battery_schedule_editor import (
+    SCHEDULE_TYPE_KEYS,
+    battery_schedule_timezone,
+    battery_schedule_time,
+)
 from .const import DEFAULT_CHARGE_LEVEL_SETTING, SAVINGS_OPERATION_MODE_SUBTYPE
 from .schedule import normalize_slot_payload
 from .schedule_editor_helpers import normalize_days
 from .runtime_helpers import coerce_optional_int
-from .scalar_helpers import coerce_optional_bool
+from .scalar_helpers import coerce_binary_bool, coerce_optional_bool
 
 # Attribute names deliberately use configured/readback values, not selected or
 # optimistic projections. Several controls share the profile transaction.
@@ -237,6 +242,11 @@ def _time_value(value: object) -> object:
     return value.strftime("%H:%M") if isinstance(value, dt_time) else value
 
 
+def _requires_direct_schedule_id(schedule: object) -> bool:
+    """Tracked creates explicitly request an ID, even if Enphase returned none."""
+    return isinstance(schedule, dict) and "schedule_id" in schedule
+
+
 def requested_control_values(
     control: str, arguments: dict[str, Any], coord: Any
 ) -> dict[str, object]:
@@ -282,9 +292,14 @@ def requested_control_values(
             result["schedule_type"] = str(result["schedule_type"]).lower()
         if "schedule_id" in result:
             result["schedule_id"] = str(result["schedule_id"])
+        elif control == "battery_schedule_create" and _requires_direct_schedule_id(
+            arguments
+        ):
+            # Inventory candidates cannot acknowledge a create with no direct ID.
+            result["schedule_id"] = None
         for field in ("start_time", "end_time"):
             if field in result:
-                result[field] = str(result[field])[:5]
+                result[field] = battery_schedule_time(result[field])
         if "days" in result:
             result["days"] = normalize_days(result["days"])
         result["schedule_ready"] = True
@@ -562,6 +577,27 @@ def _profile_feedback(
     return {}
 
 
+def schedule_summary_settled(report: dict[str, Any]) -> bool:
+    """Only a complete, explicitly settled summary acknowledges the report."""
+    return coerce_binary_bool(report.get("anySchedulePending")) is False and all(
+        key in report for key in SCHEDULE_TYPE_KEYS
+    )
+
+
+def _schedule_ready(
+    schedule_type: str,
+    status: object,
+    pending_deletions: frozenset[str],
+    report: dict[str, Any],
+) -> bool:
+    """Require settlement when the gateway supplies a global pending flag."""
+    return (
+        schedule_type not in pending_deletions
+        and ("anySchedulePending" not in report or schedule_summary_settled(report))
+        and str(status).strip().lower() != "pending"
+    )
+
+
 def _schedule_feedback(
     coord: Any, control: str, family: str, data: dict[str, Any]
 ) -> dict[str, object]:
@@ -571,32 +607,26 @@ def _schedule_feedback(
         payload = data.get(prefix)
         if not isinstance(payload, dict):
             return {}
-        details = payload.get("details")
-        if "details" not in payload and payload.get("count") == 0:
-            details = []
-        if not isinstance(details, list):
+        details = schedule_details(payload)
+        if details is None:
             return {}
         schedule_id = getattr(coord, f"_battery_{prefix}_schedule_id", None)
         detail = next(
             (
                 item
                 for item in details
-                if isinstance(item, dict) and str(item.get("scheduleId")) == schedule_id
+                if str(item["scheduleId"]).strip() == schedule_id
             ),
             {},
         )
-        for source, field in (
-            ("startTime", "start_time"),
-            ("endTime", "end_time"),
-            ("limit", "limit"),
-        ):
-            if source in detail:
-                value = detail[source]
-                result[field] = (
-                    coerce_optional_int(value) if field == "limit" else str(value)[:5]
-                )
+        fields = schedule_fields(detail, family=payload, report=data)
+        for key in ("start_time", "end_time", "limit"):
+            if key in fields:
+                result[key] = fields[key]
         status = detail.get("scheduleStatus") or payload.get("scheduleStatus")
-        result["schedule_ready"] = str(status).lower() != "pending"
+        result["schedule_ready"] = _schedule_ready(
+            prefix, status, coord.battery_runtime.pending_deletion_families, data
+        )
         return result
     # Settings carries control windows and enable flags, but no schedule limits
     # or schedule synchronization status. Those require the schedules endpoint.
@@ -620,7 +650,7 @@ def _schedule_feedback(
         if source in data:
             value = data[source]
             result[field] = (
-                coerce_optional_bool(value)
+                coerce_binary_bool(value)
                 if field == "enabled"
                 else _time_value(
                     coord._minutes_of_day_to_time(coord.normalize_minutes_of_day(value))
@@ -629,9 +659,23 @@ def _schedule_feedback(
     return result
 
 
+def schedule_family_enabled(
+    settings: Mapping[str, object], schedule_type: str
+) -> bool | None:
+    """Read the family control independently of the schedule entry's flag."""
+    if schedule_type == "cfg":
+        return coerce_binary_bool(settings.get("chargeFromGridScheduleEnabled"))
+    control = settings.get(schedule_type + "Control")
+    return (
+        coerce_binary_bool(control.get("enabled"))
+        if isinstance(control, dict)
+        else None
+    )
+
+
 def schedule_details(family: dict[str, Any]) -> list[dict[str, Any]] | None:
     """Return an explicit inventory, including a zero count, or reject invalid rows."""
-    if "details" not in family and family.get("count") == 0:
+    if "details" not in family and coerce_optional_int(family.get("count")) == 0:
         return []
     details = family.get("details")
     if not isinstance(details, list) or not all(
@@ -639,15 +683,42 @@ def schedule_details(family: dict[str, Any]) -> list[dict[str, Any]] | None:
         for item in details
     ):
         return None
+    if coerce_optional_int(family.get("count", len(details))) != len(details):
+        return None
     return details
 
 
-def _schedule_inventory_feedback(data: dict[str, Any]) -> dict[str, object]:
+def schedule_fields(
+    detail: dict[str, Any],
+    *,
+    family: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Normalize only fields explicitly reported by BatteryConfig."""
+    fields: dict[str, Any] = {}
+    for raw, key in (("startTime", "start_time"), ("endTime", "end_time")):
+        if raw in detail:
+            fields[key] = battery_schedule_time(detail[raw])
+    if "limit" in detail:
+        fields["limit"] = coerce_optional_int(detail["limit"])
+    if "days" in detail:
+        fields["days"] = normalize_days(detail["days"])
+    if "isEnabled" in detail:
+        fields["enabled"] = coerce_binary_bool(detail["isEnabled"])
+    zone = battery_schedule_timezone(family, report, record=detail)
+    if zone or "timezone" in detail:
+        fields["timezone"] = zone
+    return fields
+
+
+def _schedule_inventory_feedback(
+    data: dict[str, Any], pending_deletions: frozenset[str]
+) -> dict[str, object]:
     """Read only explicit family inventories and fields in this response."""
     records: list[dict[str, object]] = []
     families: list[str] = []
     valid_inventory = False
-    for schedule_type in ("cfg", "dtg", "rbd"):
+    for schedule_type in SCHEDULE_TYPE_KEYS:
         family = data.get(schedule_type)
         if not isinstance(family, dict):
             continue
@@ -656,37 +727,21 @@ def _schedule_inventory_feedback(data: dict[str, Any]) -> dict[str, object]:
             continue
         valid_inventory = True
         family_status = str(family.get("scheduleStatus", "")).strip().lower()
-        if family_status != "pending":
+        family_ready = _schedule_ready(
+            schedule_type, family_status, pending_deletions, data
+        )
+        if family_ready:
             families.append(schedule_type)
         for detail in details:
             record: dict[str, object] = {
-                "schedule_id": str(detail["scheduleId"]),
+                "schedule_id": str(detail["scheduleId"]).strip(),
                 "schedule_type": schedule_type,
-                "schedule_ready": str(detail.get("scheduleStatus") or family_status)
-                .strip()
-                .lower()
-                != "pending",
+                "schedule_ready": family_ready
+                and str(detail.get("scheduleStatus")).strip().lower() != "pending",
             }
-            for source, field in (
-                ("startTime", "start_time"),
-                ("endTime", "end_time"),
-                ("limit", "limit"),
-                ("days", "days"),
-                ("timezone", "timezone"),
-                ("isEnabled", "enabled"),
-            ):
-                if source not in detail:
-                    continue
-                value = detail[source]
-                if field in {"start_time", "end_time"}:
-                    value = str(value)[:5]
-                elif field == "limit":
-                    value = coerce_optional_int(value)
-                elif field == "days":
-                    value = normalize_days(value)
-                elif field == "enabled":
-                    value = coerce_optional_bool(value)
-                record[field] = value
+            if isinstance(detail.get("scheduleStatus"), str):
+                record["schedule_status"] = detail["scheduleStatus"].strip().lower()
+            record.update(schedule_fields(detail, family=family, report=data))
             records.append(record)
     return (
         {"schedules": records, "schedule_families": families} if valid_inventory else {}
@@ -722,19 +777,14 @@ def fresh_control_values(
     if control.startswith("battery_schedule_"):
         if family == "battery_settings":
             enabled = {}
-            for schedule_type in ("cfg", "dtg", "rbd"):
-                raw = (
-                    data.get("chargeFromGridScheduleEnabled")
-                    if schedule_type == "cfg"
-                    else data.get(schedule_type + "Control", {})
-                )
-                if isinstance(raw, dict):
-                    raw = raw.get("enabled")
-                value = coerce_optional_bool(raw)
+            for schedule_type in SCHEDULE_TYPE_KEYS:
+                value = schedule_family_enabled(data, schedule_type)
                 if value is not None:
                     enabled[schedule_type] = value
             return {"family_enabled": enabled} if enabled else {}
-        return _schedule_inventory_feedback(data)
+        return _schedule_inventory_feedback(
+            data, coord.battery_runtime.pending_deletion_families
+        )
     if control.endswith("_schedule"):
         return _schedule_feedback(coord, control, family, data)
     raw_fields = {
@@ -792,9 +842,19 @@ def observe_control_family(
             family,
             previous_configured_profile=previous_configured_profile,
         )
-        if not values:
-            continue
         request_values = None
+        if family == "battery_settings" and control == "battery_schedule_create":
+            update = updates.updates.get((control, None))
+            schedule = update.requested.get("schedule") if update else None
+            if _requires_direct_schedule_id(schedule):
+                # A tracked create needs an active row observed after the latest
+                # family settings. Unknown flags must supersede older evidence.
+                request_values = {
+                    "family_enabled": values.get("family_enabled", {}),
+                    "schedules": [],
+                }
+        if not values and request_values is None:
+            continue
         if control == "system_profile":
             battery = coord.battery_runtime
             if battery.system_profile_waits_for_profile_readback and not (

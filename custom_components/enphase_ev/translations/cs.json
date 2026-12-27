@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Rozhraní API rozvrhu baterie není k dispozici."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Toto ID požadavku se již používá. Zkontrolujte plány baterie."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "K aktualizaci plánu je vyžadováno potvrzení."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Jedinečné ID požadavku. Při opakování použijte stejné ID.",
+          "name": "Externí ID požadavku"
+        },
+        "owner": {
+          "description": "Název automatizace. Vyplňte obě pole, nebo je nechte prázdná.",
+          "name": "Vlastník plánu"
+        },
         "schedule_type": {
           "name": "Typ plánu",
           "description": "Rodina rozvrhu baterií: cfg, dtg nebo rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Hledat",
           "description": "Volitelný text hledaný v regionech a profilech země místa."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Načíst plány a nastavení baterie z Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Volitelný identifikátor položky konfigurace pro jednu položku systému Enphase.",
+          "name": "ID vstupu konfigurace"
+        },
+        "site_id": {
+          "description": "Volitelný identifikátor pracoviště; detekován automaticky, když je vybráno zařízení pracoviště.",
+          "name": "ID systému"
+        }
+      },
+      "name": "Obnovit plány baterie",
+      "sections": {
+        "advanced": {
+          "name": "Pokročilé možnosti"
         }
       }
     },

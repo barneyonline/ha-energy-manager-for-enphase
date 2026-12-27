@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "API:et för batterischeman är inte tillgängligt."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Detta ID används redan. Kontrollera batterischemana."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Bekräftelse krävs för att uppdatera ett schema."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unikt ID för begäran. Använd samma ID om du försöker igen.",
+          "name": "Externt begärande-ID"
+        },
+        "owner": {
+          "description": "Automatiseringens namn. Fyll i båda fälten eller lämna båda tomma.",
+          "name": "Schemats ägare"
+        },
         "schedule_type": {
           "name": "Schematyp",
           "description": "Batterischemafamilj: cfg, dtg eller rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Sök",
           "description": "Valfri söktext för regioner och profiler i systemets land."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Hämta scheman och batteriinställningar från Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Valfri identifierare för konfigurationsposten för en enskild Enphase-plats.",
+          "name": "Konfigurationspost-ID"
+        },
+        "site_id": {
+          "description": "Valfri platsidentifierare; upptäcks automatiskt när en platsenhet väljs.",
+          "name": "Plats-ID"
+        }
+      },
+      "name": "Uppdatera batterischeman",
+      "sections": {
+        "advanced": {
+          "name": "Avancerade alternativ"
         }
       }
     },

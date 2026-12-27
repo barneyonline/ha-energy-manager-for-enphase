@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Az akkumulátor ütemezési API nem érhető el."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Az azonosító már használatban van. Ellenőrizze az ütemezéseket."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Az ütemterv frissítéséhez megerősítés szükséges."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "A kérés egyedi azonosítója. Újrapróbálkozáskor használja ugyanazt az azonosítót.",
+          "name": "Külső kérésazonosító"
+        },
+        "owner": {
+          "description": "Az automatizálás neve. Töltse ki mindkét mezőt, vagy hagyja mindkettőt üresen.",
+          "name": "Ütemezés tulajdonosa"
+        },
         "schedule_type": {
           "name": "Ütemezés típusa",
           "description": "Az akkumulátor-ütemezés családja: cfg, dtg vagy rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Keresés",
           "description": "Opcionális keresési szöveg a helyszín országának régióihoz és profiljaihoz."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Ütemezések és akkumulátorbeállítások lekérése az Enphase rendszerből.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Nem kötelező konfigurációsbejegyzés-azonosító egyetlen Enphase-helyszínbejegyzéshez.",
+          "name": "Konfigurációs bejegyzés azonosítója"
+        },
+        "site_id": {
+          "description": "Nem kötelező helyszínazonosító; a rendszer automatikusan felismeri, ha helyszíneszköz van kiválasztva.",
+          "name": "Helyszínazonosító"
+        }
+      },
+      "name": "Akkumulátor-ütemezések frissítése",
+      "sections": {
+        "advanced": {
+          "name": "Speciális beállítások"
         }
       }
     },

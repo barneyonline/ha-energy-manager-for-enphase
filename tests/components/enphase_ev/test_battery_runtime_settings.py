@@ -4818,8 +4818,9 @@ async def test_verify_schedule_family_toggle_applied_returns_on_matched_states(
     _seed_cfg_schedule(coord)
     runtime = coord.battery_runtime
 
-    async def _cfg_refresh(*, force: bool = False) -> None:
+    async def _cfg_refresh(*, force: bool = False) -> bool:
         coord._battery_cfg_schedule_enabled = True  # noqa: SLF001
+        return True
 
     runtime.async_refresh_battery_settings = AsyncMock(
         side_effect=_cfg_refresh
@@ -4828,8 +4829,9 @@ async def test_verify_schedule_family_toggle_applied_returns_on_matched_states(
         "cfg", enabled=True
     )  # noqa: SLF001
 
-    async def _cfg_refresh_off(*, force: bool = False) -> None:
+    async def _cfg_refresh_off(*, force: bool = False) -> bool:
         coord._battery_cfg_schedule_enabled = False  # noqa: SLF001
+        return True
 
     runtime.async_refresh_battery_settings = AsyncMock(
         side_effect=_cfg_refresh_off

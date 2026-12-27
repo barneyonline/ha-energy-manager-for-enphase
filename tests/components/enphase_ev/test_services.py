@@ -95,6 +95,7 @@ async def test_grid_mode_services_require_admin(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize(
     ("service", "data"),
     (
+        ("refresh_battery_schedules", {}),
         ("set_grid_profile", {"profile_id": "agf:test", "confirm": True}),
         ("start_charging", {}),
         ("stop_charging", {}),
@@ -3490,6 +3491,7 @@ async def test_schedule_uses_report_then_site_timezone(
     ]
     await service(
         SimpleNamespace(
+            return_response=False,
             data={
                 "config_entry_id": config_entry.entry_id,
                 **({} if create else {"schedule_id": "abc123"}),
@@ -3499,7 +3501,7 @@ async def test_schedule_uses_report_then_site_timezone(
                 "days": [1, 2, 3, 4, 5, 6, 7],
                 "limit": 95,
                 "confirm": True,
-            }
+            },
         )
     )
     coord.async_request_background_refresh.assert_awaited_once_with()

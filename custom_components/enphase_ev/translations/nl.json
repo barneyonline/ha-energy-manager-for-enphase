@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "API voor batterijschema is niet beschikbaar."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Deze aanvraag-ID is al in gebruik. Controleer de batterijschema’s."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Bevestiging vereist om een ​​planning bij te werken."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unieke ID voor deze aanvraag. Gebruik dezelfde ID als je het opnieuw probeert.",
+          "name": "Externe aanvraag-ID"
+        },
+        "owner": {
+          "description": "Naam van de automatisering. Vul beide velden in of laat ze allebei leeg.",
+          "name": "Eigenaar van het schema"
+        },
         "schedule_type": {
           "name": "Schematype",
           "description": "Familie van het batterijschema: cfg, dtg of rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Zoeken",
           "description": "Optionele zoektekst voor regio's en profielen in het land van de locatie."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Haal schema’s en batterijinstellingen op bij Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Optionele identificatie van het configuratie-item voor één Enphase-site-item.",
+          "name": "Configuratie-item-ID"
+        },
+        "site_id": {
+          "description": "Optionele site-identificatie; wordt automatisch gedetecteerd wanneer een site-apparaat is geselecteerd.",
+          "name": "Site-ID"
+        }
+      },
+      "name": "Batterijschema’s vernieuwen",
+      "sections": {
+        "advanced": {
+          "name": "Geavanceerde opties"
         }
       }
     },

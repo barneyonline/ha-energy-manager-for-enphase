@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Aku ajakavade API pole saadaval."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Päringu ID on juba kasutusel. Kontrolli aku ajakavasid."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Ajakava uuendamiseks on vaja kinnitust."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Päringu kordumatu ID. Kasuta uuesti proovides sama ID-d.",
+          "name": "Väline päringu ID"
+        },
+        "owner": {
+          "description": "Automaatika nimi. Täida mõlemad väljad või jäta mõlemad tühjaks.",
+          "name": "Ajakava omanik"
+        },
         "schedule_type": {
           "name": "Ajakava tüüp",
           "description": "Aku ajakavapere: cfg, dtg või rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Otsi",
           "description": "Valikuline otsingutekst asukoha riigi piirkondade ja profiilide jaoks."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Loe Enphase’ist aku ajakavad ja seaded.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Valikuline konfiguratsioonikirje identifikaator ühe Enphase'i asukohakirje jaoks.",
+          "name": "Konfiguratsioonikirje ID"
+        },
+        "site_id": {
+          "description": "Valikuline asukoha identifikaator; tuvastatakse automaatselt, kui valitakse asukoha seade.",
+          "name": "Asukoha ID"
+        }
+      },
+      "name": "Värskenda aku ajakavasid",
+      "sections": {
+        "advanced": {
+          "name": "Lisavalikud"
         }
       }
     },

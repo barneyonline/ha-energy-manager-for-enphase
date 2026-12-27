@@ -1865,6 +1865,7 @@ async def test_battery_schedule_services_support_crud_and_validation(
     )
     await add_schedule(
         SimpleNamespace(
+            return_response=False,
             data={
                 "config_entry_id": config_entry.entry_id,
                 "schedule_type": "cfg",
@@ -1872,7 +1873,7 @@ async def test_battery_schedule_services_support_crud_and_validation(
                 "end_time": dt_time(7, 0),
                 "limit": 88,
                 "days": [1, 2, 3],
-            }
+            },
         )
     )
     await update_schedule(
@@ -1960,6 +1961,7 @@ async def test_battery_schedule_services_support_crud_and_validation(
     with pytest.raises(ServiceValidationError, match="Select at least one day"):
         await add_schedule(
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "cfg",
@@ -1967,7 +1969,7 @@ async def test_battery_schedule_services_support_crud_and_validation(
                     "end_time": dt_time(2, 0),
                     "limit": 50,
                     "days": [],
-                }
+                },
             )
         )
 
@@ -2460,6 +2462,7 @@ async def test_battery_schedule_services_reject_local_overlaps_before_client_cal
     ):
         await add_schedule(
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "rbd",
@@ -2467,7 +2470,7 @@ async def test_battery_schedule_services_reject_local_overlaps_before_client_cal
                     "end_time": dt_time(4, 0),
                     "limit": 100,
                     "days": [1],
-                }
+                },
             )
         )
 
@@ -2561,6 +2564,7 @@ async def test_battery_schedule_services_cover_failure_paths(
     with pytest.raises(ServiceValidationError, match="must be different"):
         await add_schedule(
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "cfg",
@@ -2568,13 +2572,14 @@ async def test_battery_schedule_services_cover_failure_paths(
                     "end_time": dt_time(1, 0),
                     "limit": 50,
                     "days": [1],
-                }
+                },
             )
         )
 
     with pytest.raises(ServiceValidationError, match="between 5 and 100"):
         await add_schedule(
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "cfg",
@@ -2582,7 +2587,7 @@ async def test_battery_schedule_services_cover_failure_paths(
                     "end_time": dt_time(2, 0),
                     "limit": 101,
                     "days": [1],
-                }
+                },
             )
         )
 
@@ -2592,6 +2597,7 @@ async def test_battery_schedule_services_cover_failure_paths(
     with pytest.raises(ServiceValidationError, match="editing is unavailable"):
         await add_schedule(
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "cfg",
@@ -2599,7 +2605,7 @@ async def test_battery_schedule_services_cover_failure_paths(
                     "end_time": dt_time(2, 0),
                     "limit": 50,
                     "days": [1],
-                }
+                },
             )
         )
     coord._battery_write_access_confirmed = True  # noqa: SLF001
@@ -2610,6 +2616,7 @@ async def test_battery_schedule_services_cover_failure_paths(
     with pytest.raises(ServiceValidationError, match="API is unavailable"):
         await add_schedule(
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "cfg",
@@ -2617,7 +2624,7 @@ async def test_battery_schedule_services_cover_failure_paths(
                     "end_time": dt_time(5, 0),
                     "limit": 50,
                     "days": [1],
-                }
+                },
             )
         )
     coord.client.create_battery_schedule = AsyncMock(return_value={"status": "ok"})
@@ -2947,6 +2954,7 @@ async def test_battery_schedule_service_handlers_reraise_client_errors_when_help
     with pytest.raises(aiohttp.ClientResponseError):
         await registered[(DOMAIN, "add_schedule")]["handler"](
             SimpleNamespace(
+                return_response=False,
                 data={
                     "config_entry_id": config_entry.entry_id,
                     "schedule_type": "cfg",
@@ -2954,7 +2962,7 @@ async def test_battery_schedule_service_handlers_reraise_client_errors_when_help
                     "end_time": dt_time(7, 0),
                     "limit": 88,
                     "days": [1, 2, 3],
-                }
+                },
             )
         )
 

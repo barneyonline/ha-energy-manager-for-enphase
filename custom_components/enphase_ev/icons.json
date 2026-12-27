@@ -45,6 +45,9 @@
     "stop_live_stream": {
       "service": "mdi:cloud-off-outline"
     },
+    "refresh_battery_schedules": {
+      "service": "mdi:calendar-refresh"
+    },
     "sync_schedules": {
       "service": "mdi:calendar-sync"
     },

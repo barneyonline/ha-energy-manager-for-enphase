@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Akun aikataulujen API ei ole käytettävissä."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Tunnus on jo käytössä. Tarkista akun aikataulut."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Aikataulun päivittämiseen vaaditaan vahvistus."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Pyynnön yksilöllinen tunnus. Käytä samaa tunnusta yrittäessäsi uudelleen.",
+          "name": "Ulkoinen pyynnön tunnus"
+        },
+        "owner": {
+          "description": "Automaation nimi. Täytä molemmat kentät tai jätä ne tyhjiksi.",
+          "name": "Aikataulun omistaja"
+        },
         "schedule_type": {
           "name": "Aikataulun tyyppi",
           "description": "Akun aikatauluperhe: cfg, dtg tai rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Haku",
           "description": "Valinnainen hakuteksti kohteen maan alueille ja profiileille."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Hae aikataulut ja akun asetukset Enphasesta.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Valinnainen asetuskirjauksen tunniste yhdelle Enphase-kohdemerkinnälle.",
+          "name": "Asetusmerkinnän tunnus"
+        },
+        "site_id": {
+          "description": "Valinnainen kohteen tunniste; havaitaan automaattisesti, kun kohteen laite on valittu.",
+          "name": "Kohteen tunnus"
+        }
+      },
+      "name": "Päivitä akun aikataulut",
+      "sections": {
+        "advanced": {
+          "name": "Lisäasetukset"
         }
       }
     },

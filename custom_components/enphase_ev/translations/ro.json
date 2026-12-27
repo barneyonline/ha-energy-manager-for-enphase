@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "API-ul de planificare a bateriei nu este disponibil."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Acest ID este deja folosit. Verifică programele bateriei."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Este necesară confirmarea pentru a actualiza o planificare."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "ID unic al cererii. Folosește același ID dacă încerci din nou.",
+          "name": "ID extern al cererii"
+        },
+        "owner": {
+          "description": "Numele automatizării. Completează ambele câmpuri sau lasă-le necompletate.",
+          "name": "Proprietarul programului"
+        },
         "schedule_type": {
           "name": "Tip planificare",
           "description": "Familia planificării bateriei: cfg, dtg sau rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Căutare",
           "description": "Text de căutare opțional pentru regiunile și profilurile din țara locației."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Citește programele și setările bateriei din Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Identificator opțional al intrării de configurare pentru o singură intrare de locație Enphase.",
+          "name": "ID intrare de configurare"
+        },
+        "site_id": {
+          "description": "Identificator opțional al locației; detectat automat când este selectat un dispozitiv al locației.",
+          "name": "ID locație"
+        }
+      },
+      "name": "Reîmprospătează programele bateriei",
+      "sections": {
+        "advanced": {
+          "name": "Opțiuni avansate"
         }
       }
     },
