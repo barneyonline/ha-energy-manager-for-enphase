@@ -3982,7 +3982,7 @@ class EnphaseBatteryAvailableEnergySensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> Any:
-        sampled_at = getattr(self._coord, "battery_summary_sample_utc", None)
+        sampled_at = self._coord.battery_charge_poll_received_at
         return {
             "sampled_at_utc": (
                 sampled_at.isoformat() if sampled_at is not None else None
@@ -4024,7 +4024,7 @@ class EnphaseBatteryAvailablePowerSensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> Any:
-        sampled_at = getattr(self._coord, "battery_summary_sample_utc", None)
+        sampled_at = self._coord.battery_charge_poll_received_at
         return {
             "sampled_at_utc": (
                 sampled_at.isoformat() if sampled_at is not None else None

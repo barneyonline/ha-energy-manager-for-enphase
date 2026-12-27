@@ -1869,10 +1869,10 @@ async def test_reserve_refresh_gap_keeps_display_but_blocks_writes(
     initial_bounds = number.native_min_value, number.native_max_value
     coord.async_set_updated_data({})
     now += 63
-    assert not number.available
-    # Inverter publications use the same serialization lock as a core poll.
-    async with coord._refresh_lock:
-        assert not number.available
+    # An independent publication can land between expiry and the next poll.
+    coord.publish_enrichment({})
+    assert number.available
+    assert not coord.battery_reserve_editable
 
     async def refresh(_context):
         coord.publish_enrichment({})
@@ -1903,7 +1903,10 @@ async def test_reserve_refresh_gap_keeps_display_but_blocks_writes(
     try:
         await coord.async_refresh()
         assert coord.last_update_success
-        assert published[:-1] and all(published[:-1])
+        assert published and all(published)
+        # Repeated publications cannot renew the original evidence.
+        now += 68
+        coord.async_set_updated_data({})
         assert published[-1] is False
         assert coord.integration_snapshot.locked_ai_reserve_edit_range is None
     finally:
@@ -2024,7 +2027,9 @@ async def test_profile_change_during_poll_does_not_cancel_live_recheck(
     write.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("elapsed", "during_poll"), [(63, True), (73, False)])
+@pytest.mark.parametrize(
+    ("elapsed", "during_poll"), [(63, True), (90, True), (133, False)]
+)
 async def test_reserve_availability_through_scheduled_poll(
     ai_reserve, monkeypatch, elapsed, during_poll
 ):
