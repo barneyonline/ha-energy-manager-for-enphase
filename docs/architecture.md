@@ -817,6 +817,15 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Scheduler preference reads retain each charger's visible Smart/Green choices
   separately from its enabled mode. Charge Mode selects use those choices during
   Manual/Scheduled intervals, preserving the distinct scheduler write values.
+  The EVSE runtime owns each charger's Smart Charging goal observation.
+  The client fills it from the existing preference response. Each successful
+  preference GET replaces both fields, including omissions. Failed reads leave
+  the previous observation usable for the rest of the five-minute preference
+  lifetime. Status and writes cannot renew it. Serial pruning and unload detach
+  the observation even when a GET is in flight. The Charge Mode sensor and
+  redacted device diagnostics read the same immutable pair from the published
+  charger snapshot. Acquisition times stay out of equality. Refresh timing and
+  mode confirmation do not depend on goals.
   An explicit mode field in status can substitute for a preference read. Schedule
   window status and type alone leave the normal scheduler refresh eligible.
   Missing/malformed solar metadata retains prior choices. A newer explicit
@@ -1667,6 +1676,19 @@ reads recheck eligibility after transport queueing, and blocked callers can reus
 stale results during cooldown. A sent read's HTTP 429 still applies to the active
 site after inventory prunes its charger. Retired acquisitions cannot update
 charger caches or publish their results.
+
+For [on-demand charging reports](charging-reports.md), the response-only admin
+action resolves one charger via ServiceRouter. SessionHistoryManager shares one
+in-flight range per entry, cancels it when the last caller leaves and tracks it
+for coordinator shutdown. Sequential optional reads share the transport budget,
+dispatch guards and retry deadlines. A simultaneous daily read and one-day
+report can share the same in-flight page when charger, dates, timezone, offset
+and limit match. They validate and normalize the response independently.
+Range-specific errors leave daily data
+alone. SessionReport uses SessionHistoryPages with a separate 40-page budget,
+checks echoed criteria and conflicting duplicates, then aggregates allowlisted
+fields by site-local start date. Report rows never enter the sensor cache,
+discovery snapshots or diagnostics. No polling or per-session tariff reads occur.
 
 System Events builds one serial redactor per payload, one issue-registry snapshot
 per alarm reconciliation, and at most 20 projected rows per sensor display read.

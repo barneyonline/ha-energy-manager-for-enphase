@@ -1796,9 +1796,21 @@ async def test_config_entry_diagnostics_cache_age_failure(hass, config_entry) ->
 
 
 @pytest.mark.asyncio
-async def test_device_diagnostics_returns_snapshot(hass, config_entry) -> None:
-    """Device diagnostics should resolve a serial and return cached data."""
-    coord = DummyCoordinator()
+async def test_device_diagnostics_returns_snapshot(
+    hass, config_entry, coordinator_factory
+) -> None:
+    """Only published operational fields belong in the redacted device snapshot."""
+    coord = coordinator_factory(
+        data={RANDOM_SERIAL: {"sn": RANDOM_SERIAL, "status": "idle"}}
+    )
+    smart = {"goalsEnabled": 0, "defaultGoalAdded": False, "privateSchedule": "private"}
+    coord.client._json = AsyncMock(
+        return_value={"data": {"modes": {"smartCharging": smart}}}
+    )
+    await coord.evse_runtime.async_get_charge_mode(RANDOM_SERIAL)
+    coord.publish_enrichment(coord.data)
+    smart.update(goalsEnabled=1, defaultGoalAdded=True)
+    await coord.evse_runtime.async_get_charge_mode(RANDOM_SERIAL, force_read=True)
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
 
     dev_reg = dr.async_get(hass)
@@ -1811,7 +1823,12 @@ async def test_device_diagnostics_returns_snapshot(hass, config_entry) -> None:
 
     result = await diagnostics.async_get_device_diagnostics(hass, config_entry, device)
     assert result["serial"] == "**REDACTED**"
-    assert result["snapshot"] == {"sn": "**REDACTED**", "status": "idle"}
+    assert result["snapshot"] == {
+        "sn": "**REDACTED**",
+        "status": "idle",
+        "smart_charging_goals_enabled": 0,
+        "smart_charging_default_goal_added": False,
+    }
 
 
 @pytest.mark.asyncio

@@ -4439,8 +4439,9 @@ async def test_retired_history_response_cannot_apply_cookies_or_reauthenticate(
         )
 
 
+@pytest.mark.parametrize("retry_headers", [{}, {"Retry-After": "1800"}])
 async def test_history_429_headers_defer_queued_read_without_waiting_for_body(
-    coordinator_factory, monkeypatch, loopback_sockets
+    coordinator_factory, monkeypatch, loopback_sockets, retry_headers
 ):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
@@ -4462,7 +4463,7 @@ async def test_history_429_headers_defer_queued_read_without_waiting_for_body(
 
     async def respond(request):
         dispatched.append(request.path)
-        response = web.StreamResponse(status=429, headers={"Retry-After": "1800"})
+        response = web.StreamResponse(status=429, headers=retry_headers)
         await response.prepare(request)
         headers_sent.set()
         await finish_body.wait()
@@ -4491,7 +4492,7 @@ async def test_history_429_headers_defer_queued_read_without_waiting_for_body(
     assert len(dispatched) == 1
     assert manager.service_failures == 1
     assert manager._service_backoff_until - time.monotonic() == pytest.approx(
-        1800, abs=3
+        1800 if retry_headers else manager._failure_backoff, abs=3
     )
 
 

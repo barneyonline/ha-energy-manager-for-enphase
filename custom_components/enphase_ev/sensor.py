@@ -153,7 +153,7 @@ from .serial_entity_metadata import (
     HISTORICAL_CHARGER_SENSOR_UNIQUE_SUFFIXES as HISTORICAL_CHARGER_SENSOR_UNIQUE_SUFFIXES,
 )
 from . import sensor_battery_helpers as _battery_helpers
-from .evse_runtime import evse_power_is_actively_charging
+from .evse_runtime import evse_power_is_actively_charging, smart_charging_attributes
 from .api_models import LiveChargerPower
 
 
@@ -2799,6 +2799,7 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
     def extra_state_attributes(self) -> Any:
         return {
             "requested_mode": self._requested_mode,
+            **smart_charging_attributes(self._coord, self._sn),
             "preferred_mode": self.data.get("charge_mode_pref"),
             "effective_mode": self.data.get("charge_mode"),
             "charge_mode_supported": coerce_snapshot_bool(

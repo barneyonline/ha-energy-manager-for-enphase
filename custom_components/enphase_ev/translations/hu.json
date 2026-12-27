@@ -574,6 +574,18 @@
     "ev_battery_update_unconfirmed": {
       "message": "Az elektromos autó töltéséhez használt akkumulátor beállításának módosítását nem sikerült megerősíteni. Frissítse a beállításokat, majd próbálja újra."
     },
+    "report_dates": {
+      "message": "Adja meg a dátumokat sorrendben, ÉÉÉÉ-HH-NN formátumban, legfeljebb 366 napra."
+    },
+    "report_failed": {
+      "message": "Az előzmények foglaltak, hiányosak vagy nem érhetők el. Próbálja később."
+    },
+    "report_future": {
+      "message": "A kezdőnap a töltő helyi ideje szerint nem lehet jövőbeli dátum."
+    },
+    "report_target": {
+      "message": "Válasszon egy töltőt."
+    },
     "storm_alert_opt_in_failed": {
       "message": "Nem sikerült újra feliratkozni {count} viharriasztásra."
     }
@@ -3821,6 +3833,20 @@
           "description": "Opcionális keresési szöveg a helyszín országának régióihoz és profiljaihoz."
         }
       }
+    },
+    "get_charging_sessions": {
+      "description": "Teljes töltések és költségek a helyszín szerinti kezdőnap alapján.",
+      "fields": {
+        "end_date": {
+          "description": "Adja meg a dátumokat sorrendben, ÉÉÉÉ-HH-NN formátumban, legfeljebb 366 napra.",
+          "name": "Utolsó nap (beleértve)"
+        },
+        "start_date": {
+          "description": "Adja meg a dátumokat sorrendben, ÉÉÉÉ-HH-NN formátumban, legfeljebb 366 napra.",
+          "name": "Első nap"
+        }
+      },
+      "name": "Töltési munkamenetek lekérése"
     },
     "refresh_battery_schedules": {
       "description": "Ütemezések és akkumulátorbeállítások lekérése az Enphase rendszerből.",

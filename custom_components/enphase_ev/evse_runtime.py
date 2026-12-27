@@ -43,6 +43,7 @@ from .api_client.evse_surface import (
     PHASE_SWITCH_APPLIED,
     PHASE_THREE,
     STATUS_CHARGE_MODE_PREFERENCE_FIELDS,
+    SmartChargingGoals,
     VerifiedChargeModeResult,
     phase_switch_accepted,
 )
@@ -391,10 +392,24 @@ class AuthDisplayFallback:
     remaining: float
 
 
+def smart_charging_attributes(
+    coordinator: EnphaseCoordinator, serial: str
+) -> dict[str, int | float | bool | None]:
+    """Read only the immutable values captured for this publication."""
+    snapshot = getattr(coordinator, "integration_snapshot", None)
+    row = snapshot.chargers.get(serial, {}) if snapshot else {}
+    enabled, added = row.get("smart_charging_goals", (None, None))
+    return {
+        "smart_charging_goals_enabled": enabled,
+        "smart_charging_default_goal_added": added,
+    }
+
+
 class EvseRuntime:
     def __init__(self, coordinator: EnphaseCoordinator) -> None:
         self.coordinator = coordinator
         self.state = EVSEState()
+        self._smart_charging_goals: dict[str, SmartChargingGoals] = {}
         self._lookup_semaphore = asyncio.Semaphore(EVSE_LOOKUP_CONCURRENCY)
         self._shared_lookups: dict[tuple[str, str, frozenset[str]], _SharedLookup] = {}
         self._amp_restart_intents: dict[str, _AmpRestartIntent] = {}
@@ -963,6 +978,22 @@ class EvseRuntime:
             keep_day_keys={day_key},
         )
 
+    def goal_observation(self, serial: str) -> SmartChargingGoals:
+        """Bind a preference read to this charger's current cache entry."""
+        return self._smart_charging_goals.setdefault(serial, SmartChargingGoals())
+
+    def goal_values(self, serial: str) -> tuple[int | float | None, bool | None]:
+        """Capture fresh values without timestamps for snapshot equality."""
+        goals = self._smart_charging_goals.get(serial)
+        if goals is None or time.monotonic() - goals.observed >= CHARGE_MODE_CACHE_TTL:
+            return None, None
+        return goals.enabled, goals.default_added
+
+    def prune_smart_charging_goals(self, keep: set[str]) -> None:
+        cache = self._smart_charging_goals
+        for serial in cache.keys() - keep:
+            del cache[serial]
+
     def prune_serial_runtime_state(self, active_serials: Iterable[str]) -> set[str]:
         coord = self.coordinator
         keep_serials = self.normalize_serials(active_serials)
@@ -986,6 +1017,7 @@ class EvseRuntime:
         else:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
+        self.prune_smart_charging_goals(keep_serials)
         self._native_default_charge_serials.intersection_update(keep_serials)
         for readbacks in (
             self._auto_resume_evidence,
@@ -1385,6 +1417,9 @@ class EvseRuntime:
             # The optional cloud read must not hold up an explicit Start or Stop.
             with narrow_read_scope(is_current=is_current):
                 mode = await self.async_get_charge_mode(sn_str, force_read=True)
+            # Expiry may have published while the preference read was in flight.
+            if isinstance(coord.data, dict) and sn_str in coord.data:
+                coord.publish_enrichment(dict(coord.data), only_when_changed=True)
             if mode != "MANUAL_CHARGING":
                 return
             async with lock:
@@ -3445,6 +3480,11 @@ class EvseRuntime:
         deadlines.extend(
             cached[1] + CHARGE_MODE_CACHE_TTL
             for cached in self.state._charge_mode_cache.values()
+        )
+        deadlines.extend(
+            goals.observed + CHARGE_MODE_CACHE_TTL
+            for goals in self._smart_charging_goals.values()
+            if goals.enabled is not None or goals.default_added is not None
         )
         return min((deadline for deadline in deadlines if deadline > now), default=None)
 
