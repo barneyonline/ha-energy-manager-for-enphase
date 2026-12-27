@@ -254,3 +254,30 @@ async def test_site_manager_changes_notify_with_unchanged_chargers(
         assert len(published) == 1
     finally:
         remove()
+
+
+@pytest.mark.parametrize("intermediate", [0, 200])
+async def test_poll_restores_pre_poll_state_after_enrichment(
+    coordinator_factory, intermediate
+):
+    coord = coordinator_factory(serials=["EVSE"])
+    coord.heatpump_state._heatpump_power_w = 0
+    coord.async_set_updated_data({})
+
+    async def refresh(_context):
+        coord.heatpump_state._heatpump_power_w = intermediate
+        coord.publish_enrichment({})
+        coord.heatpump_state._heatpump_power_w = 0
+        return {}
+
+    coord._async_update_data_impl = refresh
+    published = []
+    remove = coord.async_add_listener(
+        lambda: published.append(coord.heatpump_state._heatpump_power_w)
+    )
+    try:
+        await coord.async_refresh()
+    finally:
+        remove()
+    assert coord.last_update_success
+    assert published == ([200, 0] if intermediate else [0])

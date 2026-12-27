@@ -34,6 +34,7 @@ from .coordinator_refresh_metrics import (
     refresh_performance_summary,
 )
 from .log_redaction import redact_text
+from .runtime_helpers import grid_control_available
 from .tariff import TARIFF_ENDPOINT_FAMILY
 from .repair_issues import entry_issue_kwargs, legacy_issue_site_id
 
@@ -483,9 +484,11 @@ class CoordinatorDiagnostics:
         ) -> bool:
             if not _coordinator_available() or not battery_type_available:
                 return False
-            if _safe_attr("battery_ai_optimisation_active") is True:
-                return coord.battery_ai_managed_grid_control_state(family) is not None
-            return battery_write_access and manual_available
+            return grid_control_available(
+                coord,
+                family,
+                manual_available=battery_write_access and manual_available,
+            )
 
         battery_sensor_base_available = _site_sensor_base_available("encharge")
         battery_status_summary = coord.battery_status_summary
@@ -801,7 +804,8 @@ class CoordinatorDiagnostics:
                 _coordinator_available()
                 and battery_type_available
                 and battery_write_access
-                and bool(_safe_attr("battery_reserve_editable", False))
+                and not coord.battery_settings_read_failed
+                and bool(_safe_attr("battery_reserve_available", False))
             ),
             "battery_shutdown_level_number_available": (
                 _coordinator_available()

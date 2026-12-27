@@ -46,6 +46,7 @@ from .evse_schedule_editor import (
 from .evse_runtime import FAST_TOGGLE_POLL_HOLD_S
 from .log_redaction import redact_identifier
 from .runtime_helpers import (
+    grid_control_available,
     inventory_type_available as _type_available,
     inventory_type_device_info as _type_device_info,
 )
@@ -214,13 +215,21 @@ def _power_match_retained(coord: EnphaseCoordinator) -> bool:
 
 
 def _grid_switch_available(
-    coord: EnphaseCoordinator, family: AIGridControl, manual_available: bool
+    coord: EnphaseCoordinator,
+    family: AIGridControl,
+    manual_available: bool,
+    *,
+    for_retention: bool = False,
 ) -> bool:
     if not _type_available(coord, "encharge"):
         return False
-    if getattr(coord, "battery_ai_optimisation_active", False) is True:
-        return coord.battery_ai_managed_grid_control_state(family) is not None
-    return manual_available and not _battery_write_access_explicitly_denied(coord)
+    return grid_control_available(
+        coord,
+        family,
+        for_retention=for_retention,
+        manual_available=manual_available
+        and not _battery_write_access_explicitly_denied(coord),
+    )
 
 
 def _add_grid_switch_read_only(
@@ -234,7 +243,7 @@ def _add_grid_switch_read_only(
 def _grid_schedule_switch_attributes(
     coord: EnphaseCoordinator, control: AIGridControl, attrs: dict[str, object]
 ) -> dict[str, object]:
-    if coord.battery_ai_optimisation_active:
+    if coord.battery_ai_grid_controls_managed:
         attrs = battery_schedule_extra_state_attributes(
             coord, schedule_enabled=coord.battery_ai_managed_grid_control_state(control)
         )
@@ -261,7 +270,9 @@ def _retained_site_switch_keys(
         if _power_match_retained(coord):
             retained.add("power_match")
     for key, spec in _GRID_SWITCHES.items():
-        if _grid_switch_available(coord, spec.control, spec.retain_manual(coord)):
+        if _grid_switch_available(
+            coord, spec.control, spec.retain_manual(coord), for_retention=True
+        ):
             retained.add(key)
     if (
         battery_scheduler_enabled(entry)
@@ -831,7 +842,6 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
     def available(self) -> bool:
         return bool(
             super().available
-            and not self._coord.battery_settings_read_failed
             and _grid_switch_available(
                 self._coord, "cfg", self._coord.charge_from_grid_control_available
             )
@@ -944,7 +954,6 @@ class ChargeFromGridScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: ig
     def available(self) -> bool:
         return bool(
             super().available
-            and not self._coord.battery_schedule_read_failed
             and _grid_switch_available(
                 self._coord,
                 "cfg_schedule",
@@ -1029,7 +1038,6 @@ class _BaseBatteryScheduleSwitch(CoordinatorEntity, SwitchEntity):  # type: igno
     def available(self) -> bool:
         return bool(
             super().available
-            and not self._coord.battery_schedule_read_failed
             and _grid_switch_available(
                 self._coord,
                 self._schedule_family,

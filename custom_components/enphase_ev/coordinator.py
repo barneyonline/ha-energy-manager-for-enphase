@@ -1493,7 +1493,7 @@ class EnphaseCoordinator(
             runtime_revisions=tuple(
                 sorted(self._runtime_publication_revisions.items())
             ),
-            locked_ai_reserve_edit_range=self.battery_runtime.locked_ai_reserve_edit_range(),
+            locked_ai_reserve_edit_range=self._displayed_ai_reserve_range,
             battery_configuration_profile=self.battery_configuration_profile,
             enrichment_state=EnrichmentState(
                 tariff_billing_utc=getattr(self, "tariff_last_refresh_utc", None),
@@ -2241,7 +2241,7 @@ class EnphaseCoordinator(
             return len(limited) == 1 and self.endpoint_manual_bypass_active()
         if len(limited) >= 2:
             return False
-        if family == "battery_settings" and self.battery_runtime.locked_settings_due():
+        if self.battery_runtime.plan_profile_recheck_if_due(family):
             return self.endpoint_family_can_refresh_readback(family)
         return None
 
@@ -4772,8 +4772,8 @@ class EnphaseCoordinator(
             if not self.runtime_active:
                 raise asyncio.CancelledError
             dispatched = self._last_listener_snapshot
-            # Home Assistant compares against data from before the await. If
-            # warmup already sent this result, skip that one repeated dispatch.
+            # Home Assistant compares against data from before the await.
+            # Account for intermediate publications during the poll.
             if (
                 isinstance(data, CoordinatorData)
                 and not self.always_update
@@ -4781,10 +4781,15 @@ class EnphaseCoordinator(
                 and self.last_update_success
                 and dispatched is not None
                 and dispatched is not previous_dispatch
-                and dispatched.matches_enrichment(data.snapshot)
-                and previous_data != data
             ):
-                self._already_dispatched_core_result = data
+                if dispatched.matches_enrichment(data.snapshot):
+                    if previous_data != data:
+                        self._already_dispatched_core_result = data
+                elif previous_data == data:
+                    # HA would skip the return to the pre-poll state, leaving
+                    # listeners with the intermediate observation instead.
+                    self.data = data
+                    self._dispatch_snapshot(data.snapshot)
             return data
 
     async def _async_update_data_locked(self) -> dict[str, dict[str, object]]:
@@ -4799,7 +4804,10 @@ class EnphaseCoordinator(
             )
             outcome = "success"
             try:
-                data = await self._async_update_data_impl(context)
+                # Only intermediate publications may bridge expiring reads.
+                # HA dispatches the final snapshot after the poll has finished.
+                with self.battery_runtime.core_poll():
+                    data = await self._async_update_data_impl(context)
                 if data is context.fallback_data:
                     # A fallback has no new charger rows. Use the latest
                     # publication, including enrichment accepted while waiting.
@@ -7707,6 +7715,10 @@ class EnphaseCoordinator(
     def assert_ai_managed_battery_settings_writable(self) -> None:
         self.battery_runtime.assert_ai_managed_settings_writable()
 
+    @property
+    def battery_ai_grid_controls_managed(self) -> bool:
+        return self.battery_runtime.ai_grid_controls_managed
+
     def battery_ai_managed_grid_control_state(
         self, family: AIGridControl
     ) -> bool | None:
@@ -8075,7 +8087,32 @@ class EnphaseCoordinator(
         )
 
     @property
+    def _reserve_refresh_grace(self) -> bool:
+        """Bridge only healthy in-progress refreshes for the displayed range."""
+        previous = self._last_listener_snapshot
+        return (
+            previous is not None
+            and previous.locked_ai_reserve_edit_range is not None
+            and self.battery_runtime.reserve_refresh_grace
+        )
+
+    @property
+    def _displayed_ai_reserve_range(self) -> tuple[int, int] | None:
+        return self.battery_runtime.locked_ai_reserve_edit_range(
+            allow_display_grace=self._reserve_refresh_grace
+        )
+
+    @property
     def battery_reserve_editable(self) -> bool:
+        return self._battery_reserve_editable(allow_display_grace=False)
+
+    @property
+    def battery_reserve_available(self) -> bool:
+        return self._battery_reserve_editable(
+            allow_display_grace=self._reserve_refresh_grace
+        )
+
+    def _battery_reserve_editable(self, *, allow_display_grace: bool) -> bool:
         if not self.battery_profile_selection_available:
             return False
         reserve_show = getattr(self, "_battery_show_battery_backup_percentage", None)
@@ -8091,7 +8128,12 @@ class EnphaseCoordinator(
             self._battery_control_field(rbd_control, "locked") is True
             or self.battery_runtime.ai_reserve_schedule_locked()
         ):
-            if self.battery_runtime.locked_ai_reserve_edit_range() is None:
+            if (
+                self.battery_runtime.locked_ai_reserve_edit_range(
+                    allow_display_grace=allow_display_grace
+                )
+                is None
+            ):
                 return False
         elif is_emea is True:
             if cfg_show is False:
@@ -8116,7 +8158,7 @@ class EnphaseCoordinator(
         profile = self.battery_configuration_profile
         if profile == "backup_only":
             return 100
-        locked_range = self.battery_runtime.locked_ai_reserve_edit_range()
+        locked_range = self._displayed_ai_reserve_range
         if locked_range is not None:
             return locked_range[0]
         value = self._coerce_optional_int(
@@ -8131,7 +8173,7 @@ class EnphaseCoordinator(
         profile = self.battery_configuration_profile
         if profile == "backup_only":
             return 100
-        locked_range = self.battery_runtime.locked_ai_reserve_edit_range()
+        locked_range = self._displayed_ai_reserve_range
         if locked_range is not None:
             return locked_range[1]
         value = self._coerce_optional_int(

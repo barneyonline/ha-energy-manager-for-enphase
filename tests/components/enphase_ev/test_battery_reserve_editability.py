@@ -12,11 +12,16 @@ from homeassistant.exceptions import ServiceValidationError
 import pytest
 from yarl import URL
 
-from custom_components.enphase_ev import battery_runtime
+from custom_components.enphase_ev import battery_runtime, coordinator
 from custom_components.enphase_ev.const import BATTERY_SETTINGS_CACHE_TTL
 from custom_components.enphase_ev.number import (
     BatteryReserveNumber,
     EVBatteryLimitNumber,
+)
+from custom_components.enphase_ev.refresh_plan import (
+    RefreshPlan,
+    RefreshStage,
+    build_followup_plan,
 )
 from custom_components.enphase_ev.switch import RestrictBatteryDischargeScheduleSwitch
 
@@ -1849,3 +1854,227 @@ async def test_ai_reserve_write_failure_does_not_create_pending_intent(ai_reserv
     assert number.extra_state_attributes["requested_reserve_percentage"] is None
     assert not coord.battery_profile_pending
     write.assert_awaited_once()
+
+
+async def test_reserve_refresh_gap_keeps_display_but_blocks_writes(
+    ai_reserve, monkeypatch
+):
+    coord, number, profile, read, write = ai_reserve
+    runtime = coord.battery_runtime
+    coord.battery_state._battery_polling_interval_s = 60
+    now = monotonic()
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(battery_runtime, "time", clock)
+    assert number.available
+    initial_bounds = number.native_min_value, number.native_max_value
+    coord.async_set_updated_data({})
+    now += 63
+    assert not number.available
+    # Inverter publications use the same serialization lock as a core poll.
+    async with coord._refresh_lock:
+        assert not number.available
+
+    async def refresh(_context):
+        coord.publish_enrichment({})
+        assert number.available
+        assert number.native_value == 20
+        assert (
+            number.native_min_value,
+            number.native_max_value,
+        ) == initial_bounds
+        for family in ("storm_guard", "battery_site_settings", "battery_settings"):
+            health = coord._endpoint_family_state(family)
+            health.consecutive_failures = 1
+            assert not number.available
+            health.consecutive_failures = 0
+        metrics = coord.collect_site_metrics()
+        assert metrics["battery_reserve_number_available"] is True
+        assert metrics["battery_reserve_editable"] is False
+        assert not coord.battery_reserve_editable
+        with pytest.raises(ServiceValidationError) as error:
+            await number.async_set_native_value(21)
+        assert error.value.translation_key == "battery_reserve_unavailable"
+        write.assert_not_awaited()
+        return {}
+
+    published = []
+    coord._async_update_data_impl = refresh
+    remove = coord.async_add_listener(lambda: published.append(number.available))
+    try:
+        await coord.async_refresh()
+        assert coord.last_update_success
+        assert published[:-1] and all(published[:-1])
+        assert published[-1] is False
+        assert coord.integration_snapshot.locked_ai_reserve_edit_range is None
+    finally:
+        remove()
+
+    async def delayed_refresh(_context):
+        nonlocal now
+        # The last poll published an expired range. An intermediate
+        # publication cannot restore it before the reads complete.
+        coord.publish_enrichment({})
+        assert not number.available
+        now += 10
+        assert not number.available
+        read.return_value = {"data": profile}
+        assert await runtime.async_refresh_battery_settings(force=True)
+        assert await runtime.async_refresh_storm_guard_profile(force=True)
+        return {}
+
+    coord._async_update_data_impl = delayed_refresh
+    await coord.async_refresh()
+    assert coord.last_update_success
+    assert number.available
+
+
+def _age_profile_reads(coord, *families: str) -> None:
+    previous_poll = monotonic() - 63
+    for family in families:
+        coord._endpoint_family_state(family).last_success_mono = previous_poll
+
+
+async def test_split_profile_refresh_rechecks_live_mode(ai_reserve, monkeypatch):
+    coord, number, profile, read, write = ai_reserve
+    runtime = coord.battery_runtime
+    storage = {"id": "a", "battery_mode": "Self-Consumption"}
+    status = AsyncMock(return_value={"storages": [storage]})
+    monkeypatch.setattr(coord.client, "battery_status", status)
+    assert await runtime.async_refresh_battery_status(force=True)
+    assert coord.battery_live_profile == "self-consumption"
+    assert coord.battery_profile == "ai_optimisation"
+    assert not runtime.battery_status_refresh_due()
+    health = coord._endpoint_family_state("battery_status")
+    _age_profile_reads(coord, "battery_status")
+    assert runtime.battery_status_refresh_due()
+    health.cooldown_active = True
+    assert not runtime.battery_status_refresh_due()
+    health.cooldown_active = False
+    read.return_value = {"data": profile}
+    for family, due, refresh in (
+        (
+            "storm_guard",
+            runtime.storm_guard_refresh_due,
+            runtime.async_refresh_storm_guard_profile,
+        ),
+        (
+            "battery_settings",
+            runtime.battery_settings_refresh_due,
+            runtime.async_refresh_battery_settings,
+        ),
+    ):
+        assert not due()
+        _age_profile_reads(coord, family)
+        assert due()
+        assert await refresh()
+        assert not due()
+    storage["battery_mode"] = "AI Optimisation"
+    assert await runtime.async_refresh_battery_status()
+    assert coord.battery_live_profile == "ai_optimisation"
+    _age_profile_reads(coord, "battery_status")
+    assert not runtime.battery_status_refresh_due()
+    assert number.available
+    write.assert_not_awaited()
+
+
+async def test_profile_change_during_poll_does_not_cancel_live_recheck(
+    ai_reserve, monkeypatch
+):
+    coord, number, profile, read, write = ai_reserve
+    runtime = coord.battery_runtime
+    status = AsyncMock(
+        side_effect=[
+            {"storages": [{"id": "a", "battery_mode": mode}]}
+            for mode in ("Self-Consumption", "AI Optimisation", "Self-Consumption")
+        ]
+    )
+    monkeypatch.setattr(coord.client, "battery_status", status)
+    assert await runtime.async_refresh_battery_status(force=True)
+    assert number.available
+    _age_profile_reads(coord, "battery_status", "storm_guard")
+    read.return_value = {"data": {**profile, "profile": "self-consumption"}}
+
+    async def refresh(_context):
+        assert runtime.battery_status_refresh_due()
+        assert await runtime.async_refresh_storm_guard_profile()
+        assert coord.battery_profile == coord.battery_live_profile == "self-consumption"
+        assert await runtime.async_refresh_battery_status()
+        assert not runtime.battery_status_refresh_due()
+        return {}
+
+    coord._async_update_data_impl = refresh
+    await coord.async_refresh()
+    assert coord.last_update_success
+    assert coord.battery_live_profile == "ai_optimisation"
+    assert coord.battery_profile == "self-consumption"
+    assert not number.available
+
+    read.return_value["data"]["rbdControl"] = {"show": True, "locked": False}
+    _age_profile_reads(coord, "battery_settings", "storm_guard", "battery_status")
+    assert await runtime.async_refresh_battery_settings()
+    assert await runtime.async_refresh_storm_guard_profile()
+    assert await runtime.async_refresh_battery_status()
+    assert (
+        coord.battery_live_profile
+        == coord.battery_configuration_profile
+        == "self-consumption"
+    )
+    assert number.available
+    assert number.native_value == 20
+    write.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("elapsed", "during_poll"), [(63, True), (73, False)])
+async def test_reserve_availability_through_scheduled_poll(
+    ai_reserve, monkeypatch, elapsed, during_poll
+):
+    coord, number, profile, read, write = ai_reserve
+    coord.battery_state._battery_polling_interval_s = 60
+    read.return_value = {"data": profile}
+    coord.always_update = False
+    # Establish ordinary idle cache deadlines after Profile has revealed the lock.
+    await coord._async_refresh_battery_settings(force=True)
+    await coord._async_refresh_storm_guard_profile(force=True)
+    coord.async_set_updated_data({})
+    offset = 0
+    clock = SimpleNamespace(monotonic=lambda: monotonic() + offset)
+    monkeypatch.setattr(battery_runtime, "time", clock)
+    monkeypatch.setattr(coordinator, "time", clock)
+    coord.client.battery_site_settings.reset_mock()
+
+    async def refresh(_context):
+        coord.publish_enrichment({})
+        # Run just the scheduled BatteryConfig reads, without unrelated site I/O.
+        tasks = tuple(
+            task
+            for stage in build_followup_plan(coord).stages
+            for task in stage.parallel_tasks
+            if task.endpoint_family
+            in {"battery_settings", "storm_guard", "battery_site_settings"}
+        )
+        await coord.refresh_runner.async_run_refresh_plan(
+            {}, plan=RefreshPlan((RefreshStage(parallel_tasks=tasks),))
+        )
+        return {}
+
+    coord._async_update_data_impl = refresh
+    published = []
+    remove = coord.async_add_listener(lambda: published.append(number.available))
+    try:
+        for _ in range(5):
+            offset += elapsed
+            published.clear()
+            read.reset_mock()
+            await coord.async_refresh()
+            assert coord.last_update_success
+            assert read.await_count == 2
+            assert published[0] is during_poll
+            assert published[-1] is True
+            if during_poll:
+                assert all(published)
+            assert number.available
+            assert coord.battery_reserve_editable
+    finally:
+        remove()
+    coord.client.battery_site_settings.assert_awaited_once()
+    write.assert_not_awaited()

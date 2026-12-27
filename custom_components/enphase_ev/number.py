@@ -358,7 +358,7 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
             _type_available(self._coord, "encharge")
             and not _battery_write_access_explicitly_denied(self._coord)
             and not self._coord.battery_settings_read_failed
-            and self._coord.battery_reserve_editable
+            and self._coord.battery_reserve_available
         )
 
     @property

@@ -144,7 +144,7 @@ def test_retained_site_number_unique_ids_follow_scheduler_state() -> None:
         battery_write_access_confirmed=True,
         battery_user_is_owner=False,
         battery_user_is_installer=False,
-        battery_reserve_editable=True,
+        battery_reserve_available=True,
     )
 
     assert number_mod._retained_site_number_unique_ids(
@@ -305,7 +305,7 @@ async def test_async_setup_entry_keeps_site_numbers_while_permission_unknown(
     coord._devices_inventory_ready = True  # noqa: SLF001
     coord.last_update_success = True
     coord.battery_settings_read_failed = False
-    coord.battery_reserve_editable = True
+    coord.battery_reserve_available = True
     coord.battery_shutdown_level_available = True
 
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)

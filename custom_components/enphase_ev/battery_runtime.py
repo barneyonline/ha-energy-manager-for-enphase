@@ -8,8 +8,8 @@ import logging
 import math
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
@@ -137,6 +137,8 @@ if TYPE_CHECKING:  # pragma: no cover
 _LOGGER = logging.getLogger(__name__)
 
 
+_RESERVE_DISPLAY_GRACE_S = 10.0
+_PROFILE_RECHECK_S = 60.0
 _PROFILE_SOURCES = frozenset({"storm_guard", "battery_settings"})
 _EDIT_FRESHNESS_S = 60.0
 _PROFILE_RECOVERY_RESERVE_RESTORE_DELAY_S = 75.0
@@ -302,6 +304,7 @@ class BatteryRuntime:
         self._settings_profile_seen_mono = 0.0
         self._unconfirmed_settings_profile: tuple[str, float] | None = None
         self.profile_mismatch = BatteryProfileMismatch(self)
+        self._poll_rechecks: set[str] | None = None
         self.storm_guard_stuck_profile = StormGuardStuckProfile(self)
         self._pending_reserve_readback: _PendingReserveReadback | None = None
         self._reserve_confirmation: asyncio.Task[BatteryReserveWriteOutcome] | None = (
@@ -415,20 +418,58 @@ class BatteryRuntime:
             else None
         )
 
+    @property
+    def _grid_profile_split(self) -> bool:
+        return (
+            self.coordinator.battery_profile == "ai_optimisation"
+            and self.coordinator.battery_live_profile is not None
+            and not self.ai_optimisation_active
+        )
+
+    @property
+    def ai_grid_controls_managed(self) -> bool:
+        """Keep the configured AI controls visible while live mode differs."""
+        return self.ai_optimisation_active or self._grid_profile_split
+
+    @staticmethod
+    def _visible_grid_toggle(control: BatteryControlCapability | None) -> bool | None:
+        return control.enabled if control is not None and control.show is True else None
+
     def ai_managed_grid_control_state(self, family: AIGridControl) -> bool | None:
         """Return the displayed toggle state of an AI-managed grid control."""
         if (
-            not self.ai_optimisation_active
+            not self.ai_grid_controls_managed
             or self.coordinator.battery_has_encharge is False
         ):
             return None
-        settings = self._ai_optimisation_settings
-        return {
-            "cfg": settings.cfg,
-            "cfg_schedule": settings.cfg_schedule,
-            "dtg": settings.dtg,
-            "rbd": settings.rbd,
-        }[family]
+        if (
+            self._grid_profile_split
+            and not self._pending_requires_authoritative_confirmation()
+        ):
+            # Settings may already follow the live mode. Only use these
+            # controls while the disagreement persists.
+            state = self.battery_state
+            return {
+                "cfg": self._visible_grid_toggle(state._battery_cfg_control),
+                "cfg_schedule": state.reported_cfg_schedule,
+                "dtg": self._visible_grid_toggle(state._battery_dtg_control),
+                "rbd": self._visible_grid_toggle(state._battery_rbd_control),
+            }[family]
+        return cast(bool | None, getattr(self._ai_optimisation_settings, family))
+
+    def _reported_cfg_schedule(
+        self, control: BatteryControlCapability | None, data: Mapping[str, object]
+    ) -> bool | None:
+        """Require schedule support and a state from the same response."""
+        if (
+            control is None
+            or control.show is not True
+            or control.force_schedule_supported is not True
+        ):
+            return None
+        if control.force_schedule_opted is not None:
+            return control.force_schedule_opted
+        return self._coerce_optional_bool(data.get("chargeFromGridScheduleEnabled"))
 
     def _observe_ai_optimisation_settings(
         self,
@@ -444,29 +485,17 @@ class BatteryRuntime:
         previous = self._ai_optimisation_settings
         cfg_control = self._parse_battery_control_capability(data.get("cfgControl"))
         cfg_schedule = (
-            previous.cfg_schedule if not complete and "cfgControl" not in data else None
+            previous.cfg_schedule
+            if not complete and "cfgControl" not in data
+            else self._reported_cfg_schedule(cfg_control, data)
         )
-        if (
-            cfg_control is not None
-            and cfg_control.show is True
-            and cfg_control.force_schedule_supported is True
-        ):
-            cfg_schedule = cfg_control.force_schedule_opted
-            if cfg_schedule is None:
-                cfg_schedule = self._coerce_optional_bool(
-                    data.get("chargeFromGridScheduleEnabled")
-                )
 
         def displayed_toggle(
             key: str, control: BatteryControlCapability | None, fallback: bool | None
         ) -> bool | None:
             if not complete and key not in data:
                 return fallback
-            return (
-                control.enabled
-                if control is not None and control.show is True
-                else None
-            )
+            return self._visible_grid_toggle(control)
 
         self._ai_optimisation_settings = AIOptimisationSettings(
             reserve=(
@@ -1590,6 +1619,7 @@ class BatteryRuntime:
             and until
             and now < until
             and not self.coordinator.control_updates.needs_readback("battery_status")
+            and not self.plan_profile_recheck_if_due("battery_status")
         )
 
     def battery_status_refresh_due(self, *, force: bool = False) -> bool:
@@ -1624,13 +1654,48 @@ class BatteryRuntime:
             or self.control_readback_fast(family)
         )
 
-    def locked_settings_due(self) -> bool:
-        """Settings may have completed before Profile revealed the AI lock."""
-        seen = self.coordinator.endpoint_family_last_success_mono("battery_settings")
+    @contextmanager
+    def core_poll(self) -> Iterator[None]:
+        """Scope intermediate display and planned reads to the serialized poll."""
+        self._poll_rechecks = set()
+        try:
+            yield
+        finally:
+            self._poll_rechecks = None
+
+    @property
+    def reserve_refresh_grace(self) -> bool:
+        """Bridge only healthy intermediate publications during a core poll."""
         return (
-            seen is not None
+            self._poll_rechecks is not None
+            and not self.coordinator.endpoint_family_has_failures("storm_guard")
+            and not self.coordinator.endpoint_family_has_failures(
+                "battery_site_settings"
+            )
+            and not self.coordinator.battery_settings_read_failed
+        )
+
+    def plan_profile_recheck_if_due(self, family: str) -> bool:
+        """Keep a planned recheck when Profile finishes before live status."""
+        if family != "battery_status" and family not in _PROFILE_SOURCES:
+            return False
+        seen = self.coordinator.endpoint_family_last_success_mono(family)
+        if seen is None:
+            return False
+        age = time.monotonic() - seen
+        planned = self._poll_rechecks
+        if age >= _PROFILE_RECHECK_S:
+            if planned is not None and family in planned:
+                return True
+            if self.profile_mismatch.observations_disagree:
+                if planned is not None:
+                    planned.add(family)
+                return True
+        # Settings may have completed before Profile revealed the AI lock.
+        return (
+            family == "battery_settings"
             and self._locked_ai_profile
-            and time.monotonic() - seen
+            and age
             >= self._battery_profile_refresh_cache_ttl_seconds(
                 BATTERY_SETTINGS_CACHE_TTL
             )
@@ -1645,7 +1710,7 @@ class BatteryRuntime:
             and until
             and now < until
             and not self.profile_source_due(family)
-            and not (family == "battery_settings" and self.locked_settings_due())
+            and not self.plan_profile_recheck_if_due(family)
         )
 
     def control_readback_fast(self, group: str) -> bool:
@@ -2041,19 +2106,29 @@ class BatteryRuntime:
     def _expected_reserve_subtype(profile: str, observed: str | None) -> str | None:
         return observed if profile in {"cost_savings", "ai_optimisation"} else None
 
-    def locked_ai_reserve_edit_range(self) -> tuple[int, int] | None:
+    def locked_ai_reserve_edit_range(
+        self, *, allow_display_grace: bool = False
+    ) -> tuple[int, int] | None:
         """Return the allowed reserve range when the locked exception applies."""
         state = self.battery_state
         now = time.monotonic()
         ttl = self._battery_profile_refresh_cache_ttl_seconds(
             BATTERY_SETTINGS_CACHE_TTL
         )
+        # A coordinator refresh publishes intermediate results. Allow for
+        # request latency only while rendering, never during write validation.
+        grace = _RESERVE_DISPLAY_GRACE_S if allow_display_grace else 0.0
+        # Site settings expire independently between core polls. A valid
+        # publication from the preceding poll can straddle that deadline.
+        capability_ttl = BATTERY_SITE_SETTINGS_CACHE_TTL
+        if allow_display_grace:
+            capability_ttl += ttl + grace
+        ttl += grace
         if not (
             state._battery_reserve_explicitly_exposed
             and state._battery_profile == "ai_optimisation"
             and now - self._reserve_profile_configured_read_mono <= ttl
-            and now - self._reserve_capability_read_mono
-            <= BATTERY_SITE_SETTINGS_CACHE_TTL
+            and now - self._reserve_capability_read_mono <= capability_ttl
             and self._reserve_system_task is False
             and now - self._reserve_system_task_read_mono <= ttl
             and self._reserve_profile_lock is True
@@ -2409,9 +2484,10 @@ class BatteryRuntime:
                 "_battery_dtg_control", data.get("dtgControl")
             )
         if "cfgControl" in data or clear_missing_controls:
-            self._apply_battery_control_state(
+            cfg = self._apply_battery_control_state(
                 "_battery_cfg_control", data.get("cfgControl")
             )
+            state.reported_cfg_schedule = self._reported_cfg_schedule(cfg, data)
         if "rbdControl" in data or clear_missing_controls:
             self._apply_battery_control_state(
                 "_battery_rbd_control",
@@ -5718,6 +5794,20 @@ class BatteryRuntime:
             return
         reported_profile = self._configured_profile_key(data.get("profile"))
         profile = self._corroborated_readback_profile(reported_profile)
+        if (
+            not pending_profile
+            and profile != "ai_optimisation"
+            and self._grid_profile_split
+        ):
+            # Non-AI Settings supersede the old grid controls but cannot
+            # establish which schedules will be supported on return to AI.
+            self._ai_optimisation_settings = replace(
+                self._ai_optimisation_settings,
+                cfg=None,
+                cfg_schedule=None,
+                dtg=None,
+                rbd=None,
+            )
         if profile is None:
             if (
                 reported_profile is not None

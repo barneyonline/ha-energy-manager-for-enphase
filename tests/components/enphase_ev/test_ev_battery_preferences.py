@@ -683,12 +683,20 @@ def test_manual_readbacks_keep_ai_values_while_tracked_profile_is_ai(
     assert coord.battery_ai_optimisation_blocks_writes
 
 
-def test_pending_ai_profile_cannot_replace_confirmed_settings(coordinator_factory):
+@pytest.mark.parametrize("split", [False, True])
+def test_pending_ai_profile_cannot_replace_confirmed_settings(
+    coordinator_factory, split
+):
     coord = coordinator_factory()
     runtime = coord.battery_runtime
     confirmed = ai_settings_payload()
     runtime.apply_battery_settings_readback(confirmed)
     runtime.ev_preferences.observe(confirmed)
+    if split:
+        runtime.parse_battery_profile_payload(confirmed)
+        runtime.parse_battery_status_payload(
+            {"storages": [{"id": 1, "battery_mode": "Self-Consumption"}]}
+        )
     runtime.set_battery_pending(profile="ai_optimisation", reserve=30, sub_type=None)
 
     unconfirmed = ai_settings_payload()
@@ -697,7 +705,8 @@ def test_pending_ai_profile_cannot_replace_confirmed_settings(coordinator_factor
     runtime.apply_battery_settings_readback(unconfirmed)
 
     assert coord.battery_profile_pending
-    assert EVBatteryLimitNumber(coord).native_value == 20
+    assert runtime.ai_optimisation_settings.reserve == 20
+    assert EVBatteryLimitNumber(coord).native_value == (None if split else 20)
     assert ChargeFromGridSwitch(coord).is_on is True
 
 
@@ -1785,3 +1794,162 @@ async def test_pending_ai_rejects_toggle_without_publishing_intent(
         assert not coord.control_updates.attributes()
     finally:
         remove()
+
+
+@pytest.mark.parametrize("forced_schedule", [None, False, True])
+async def test_configured_ai_grid_states_survive_live_profile_disagreement(
+    coordinator_factory, forced_schedule
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    coord.battery_state._battery_user_is_owner = True
+    settings = ai_settings_payload()
+    cfg = settings["data"]["cfgControl"]
+    cfg["forceScheduleSupported"] = forced_schedule is not None
+    if forced_schedule is not None:
+        cfg["forceScheduleOpted"] = forced_schedule
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
+    coord.client.set_battery_settings = AsyncMock()
+    coord.client.update_battery_schedule = AsyncMock()
+    assert await runtime.async_refresh_battery_settings(force=True)
+    runtime.parse_battery_profile_payload(settings)
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "Self-Consumption"}]}
+    )
+    assert coord.battery_profile == "ai_optimisation"
+    assert SystemProfileSelect(coord).current_option == "Self-Consumption"
+    assert not coord.battery_ai_optimisation_active
+    metrics = coord.collect_site_metrics()
+    retained = _retained_site_switch_keys(coord)
+    for key, entity, expected in (
+        ("charge_from_grid", ChargeFromGridSwitch(coord), True),
+        (
+            "charge_from_grid_schedule",
+            ChargeFromGridScheduleSwitch(coord),
+            forced_schedule,
+        ),
+        ("discharge_to_grid_schedule", DischargeToGridScheduleSwitch(coord), True),
+        (
+            "restrict_battery_discharge_schedule",
+            RestrictBatteryDischargeScheduleSwitch(coord),
+            False,
+        ),
+    ):
+        assert entity.available is (expected is not None)
+        assert metrics[f"{key}_switch_available"] is entity.available
+        assert (key in retained) is entity.available
+        if expected is None:
+            continue
+        assert entity.is_on is expected
+        attrs = entity.extra_state_attributes
+        assert attrs["read_only"] is True
+        if key.endswith("_schedule"):
+            assert attrs["schedule_enabled"] is expected
+            assert "start_time" not in attrs
+        with pytest.raises(ServiceValidationError):
+            await (entity.async_turn_off() if expected else entity.async_turn_on())
+    coord.client.set_battery_settings.assert_not_awaited()
+    coord.client.update_battery_schedule.assert_not_awaited()
+
+    discharge = DischargeToGridScheduleSwitch(coord)
+    runtime.schedules_read_failed = True
+    assert not discharge.available
+    assert "discharge_to_grid_schedule" in _retained_site_switch_keys(coord)
+    assert not coord.collect_site_metrics()[
+        "discharge_to_grid_schedule_switch_available"
+    ]
+    assert ChargeFromGridSwitch(coord).available
+    runtime.schedules_read_failed = False
+    assert discharge.available
+    del settings["data"]["dtgControl"]
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert not discharge.available
+    manual = {
+        "data": {
+            "profile": "self-consumption",
+            "chargeFromGrid": False,
+            "cfgControl": {"show": True, "enabled": False, "locked": False},
+        }
+    }
+    grid = ChargeFromGridSwitch(coord)
+    runtime.apply_battery_settings_readback(manual)
+    # Settings and live status agree before Profile catches up.
+    assert grid.available
+    assert grid.is_on is False
+    assert grid.extra_state_attributes["read_only"] is True
+    with pytest.raises(ServiceValidationError):
+        await grid.async_turn_on()
+    coord.client.set_battery_settings.assert_not_awaited()
+    runtime.parse_battery_profile_payload(manual)
+    assert grid.available
+    assert grid.is_on is False
+    assert "read_only" not in grid.extra_state_attributes
+
+
+@pytest.mark.parametrize("withdrawal", ["hidden", "omitted", "manual"])
+async def test_split_profile_uses_only_current_grid_capabilities(
+    coordinator_factory, withdrawal
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    settings = ai_settings_payload()
+    cfg = settings["data"]["cfgControl"]
+    cfg["forceScheduleSupported"] = True
+    settings["data"]["chargeFromGridScheduleEnabled"] = True
+    runtime.parse_battery_profile_payload(settings)
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "Self-Consumption"}]}
+    )
+    coord.client.battery_settings_details = AsyncMock(return_value=settings)
+    assert await runtime.async_refresh_battery_settings(force=True)
+    charge = ChargeFromGridScheduleSwitch(coord)
+    discharge = DischargeToGridScheduleSwitch(coord)
+    assert charge.available and charge.is_on
+    assert discharge.available and discharge.is_on
+
+    del settings["data"]["profile"]
+    cfg["forceScheduleSupported"] = False
+    settings["data"]["dtgControl"]["show"] = False
+    if withdrawal == "manual":
+        settings["data"]["profile"] = "self-consumption"
+    elif withdrawal == "omitted":
+        del settings["data"]["cfgControl"], settings["data"]["dtgControl"]
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert not charge.available
+    assert not discharge.available
+    assert ChargeFromGridSwitch(coord).available is (withdrawal != "omitted")
+
+    # Losing live telemetry must not revive unsupported or hidden AI toggles.
+    runtime.parse_battery_status_payload({"storages": [{"id": 1}]})
+    assert coord.battery_ai_optimisation_active
+    assert not charge.available
+    assert not discharge.available
+    assert runtime.ai_optimisation_settings.reserve == 20
+    if withdrawal != "hidden":
+        return
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "Self-Consumption"}]}
+    )
+
+    cfg["forceScheduleSupported"] = True
+    del settings["data"]["chargeFromGridScheduleEnabled"]
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert not charge.available
+    cfg["forceScheduleOpted"] = False
+    settings["data"]["profile"] = "self-consumption"
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert charge.available and charge.is_on is False
+    assert charge.extra_state_attributes["read_only"] is True
+    with pytest.raises(ServiceValidationError):
+        await charge.async_turn_on()
+
+    # Manual controls do not establish support once the live mode returns to AI.
+    runtime.parse_battery_status_payload(
+        {"storages": [{"id": 1, "battery_mode": "AI Optimisation"}]}
+    )
+    assert coord.battery_ai_optimisation_active
+    assert not charge.available
+    assert runtime.ai_optimisation_settings.reserve == 20
+    settings["data"]["profile"] = "ai_optimisation"
+    assert await runtime.async_refresh_battery_settings(force=True)
+    assert charge.available and charge.is_on is False

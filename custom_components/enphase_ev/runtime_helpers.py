@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as _tz
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
 from homeassistant.helpers.entity import DeviceInfo
@@ -19,6 +19,10 @@ from .const import (
     MIN_FAST_POLL_INTERVAL,
     MIN_SLOW_POLL_INTERVAL,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .coordinator import EnphaseCoordinator
+    from .state_models import AIGridControl
 
 
 def current_local_time() -> datetime:
@@ -164,6 +168,25 @@ def inventory_type_available(coord: object, type_key: str) -> bool:
     inventory_view = getattr(coord, "inventory_view", None)
     has_type_for_entities = getattr(inventory_view, "has_type_for_entities", None)
     return bool(callable(has_type_for_entities) and has_type_for_entities(type_key))
+
+
+def grid_control_available(
+    coord: EnphaseCoordinator,
+    family: AIGridControl,
+    *,
+    manual_available: bool,
+    for_retention: bool = False,
+) -> bool:
+    """Keep registered switches through temporary read failures."""
+    if not for_retention and (
+        coord.battery_settings_read_failed
+        if family == "cfg"
+        else coord.battery_schedule_read_failed
+    ):
+        return False
+    if coord.battery_ai_grid_controls_managed is True:
+        return coord.battery_ai_managed_grid_control_state(family) is not None
+    return manual_available
 
 
 def site_has_battery(coord: object) -> bool:
