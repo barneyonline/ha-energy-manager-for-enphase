@@ -268,6 +268,7 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
 - IQ Gateway / System Controller entities and controls
 - IQ Battery telemetry and BatteryConfig controls (where supported)
 - IQ EV Charger controls and session telemetry
+  - [Query historical charging sessions and prepare reimbursement reports](docs/charging-reports.md)
 - IQ Microinverter connectivity, inventory, lifetime production, and optional installer-level parameter telemetry
 - Site and cloud energy telemetry (including supported HEMS channels such as Heat Pump and Water Heater lifetime energy)
 

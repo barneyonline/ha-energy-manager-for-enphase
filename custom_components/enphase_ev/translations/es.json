@@ -574,6 +574,18 @@
     "ev_battery_update_unconfirmed": {
       "message": "No se pudo confirmar el cambio de uso de la batería para cargar el vehículo eléctrico. Actualiza los ajustes e inténtalo de nuevo."
     },
+    "report_dates": {
+      "message": "Introduce las fechas en orden con el formato AAAA-MM-DD, hasta 366 días."
+    },
+    "report_failed": {
+      "message": "El historial está ocupado, no disponible o incompleto. Inténtalo más tarde."
+    },
+    "report_future": {
+      "message": "La fecha de inicio no puede ser futura según la hora local del cargador."
+    },
+    "report_target": {
+      "message": "Selecciona un solo cargador."
+    },
     "storm_alert_opt_in_failed": {
       "message": "No se pudieron reactivar {count} alertas de tormenta."
     }
@@ -3821,6 +3833,20 @@
           "description": "Texto de búsqueda opcional en regiones y perfiles del país del sitio."
         }
       }
+    },
+    "get_charging_sessions": {
+      "description": "Devuelve sesiones completas y costes registrados por fecha de inicio local del sitio.",
+      "fields": {
+        "end_date": {
+          "description": "Introduce las fechas en orden con el formato AAAA-MM-DD, hasta 366 días.",
+          "name": "Último día (incluido)"
+        },
+        "start_date": {
+          "description": "Introduce las fechas en orden con el formato AAAA-MM-DD, hasta 366 días.",
+          "name": "Primer día"
+        }
+      },
+      "name": "Obtener sesiones de carga"
     },
     "refresh_battery_schedules": {
       "description": "Obtener los horarios y ajustes de la batería de Enphase.",

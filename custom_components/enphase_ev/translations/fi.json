@@ -574,6 +574,18 @@
     "ev_battery_update_unconfirmed": {
       "message": "Akun käytön muutosta sähköauton lataukseen ei voitu vahvistaa. Päivitä asetukset ja yritä uudelleen."
     },
+    "report_dates": {
+      "message": "Anna päivät järjestyksessä muodossa VVVV-KK-PP, enintään 366 päivää."
+    },
+    "report_failed": {
+      "message": "Historia on varattu, puutteellinen tai saavuttamattomissa. Yritä myöhemmin uudelleen."
+    },
+    "report_future": {
+      "message": "Aloituspäivä ei voi olla tulevaisuudessa laturin paikallisen ajan mukaan."
+    },
+    "report_target": {
+      "message": "Valitse yksi laturi."
+    },
     "storm_alert_opt_in_failed": {
       "message": "{count} myrskyvaroitusta ei voitu ottaa uudelleen käyttöön."
     }
@@ -3821,6 +3833,20 @@
           "description": "Valinnainen hakuteksti kohteen maan alueille ja profiileille."
         }
       }
+    },
+    "get_charging_sessions": {
+      "description": "Palauttaa kokonaiset latauskerrat ja ilmoitetut kulut kohteen paikallisen aloituspäivän mukaan.",
+      "fields": {
+        "end_date": {
+          "description": "Anna päivät järjestyksessä muodossa VVVV-KK-PP, enintään 366 päivää.",
+          "name": "Viimeinen päivä mukaan lukien"
+        },
+        "start_date": {
+          "description": "Anna päivät järjestyksessä muodossa VVVV-KK-PP, enintään 366 päivää.",
+          "name": "Ensimmäinen päivä"
+        }
+      },
+      "name": "Hae latauskerrat"
     },
     "refresh_battery_schedules": {
       "description": "Hae aikataulut ja akun asetukset Enphasesta.",

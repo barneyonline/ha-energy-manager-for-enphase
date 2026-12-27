@@ -1671,6 +1671,19 @@ stale results during cooldown. A sent read's HTTP 429 still applies to the activ
 site after inventory prunes its charger. Retired acquisitions cannot update
 charger caches or publish their results.
 
+For [on-demand charging reports](charging-reports.md), the response-only admin
+action resolves one charger via ServiceRouter. SessionHistoryManager shares one
+in-flight range per entry, cancels it when the last caller leaves and tracks it
+for coordinator shutdown. Sequential optional reads share the transport budget,
+dispatch guards and retry deadlines. A simultaneous daily read and one-day
+report can share the same in-flight page when charger, dates, timezone, offset
+and limit match. They validate and normalize the response independently.
+Range-specific errors leave daily data
+alone. SessionReport uses SessionHistoryPages with a separate 40-page budget,
+checks echoed criteria and conflicting duplicates, then aggregates allowlisted
+fields by site-local start date. Report rows never enter the sensor cache,
+discovery snapshots or diagnostics. No polling or per-session tariff reads occur.
+
 System Events builds one serial redactor per payload, one issue-registry snapshot
 per alarm reconciliation, and at most 20 projected rows per sensor display read.
 Calendar queries can reuse a fresh, complete containing range in the same locale.
