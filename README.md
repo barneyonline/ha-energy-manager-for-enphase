@@ -6,7 +6,6 @@
 
 <p align="center">
   <a href="https://github.com/barneyonline/ha-energy-manager-for-enphase/releases"><img src="https://img.shields.io/github/v/release/barneyonline/ha-energy-manager-for-enphase?display_name=tag&amp;sort=semver" alt="Latest release"></a>
-  <a href="https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki/Service-Status-History"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2Fbarneyonline%2Fha-energy-manager-for-enphase%40service-status%2Fstatus_badge.json&amp;cacheSeconds=60" alt="Enphase service status"></a>
 </p>
 
 <p align="center">Monitor solar, batteries and charging. Control your Enphase system from Home Assistant.</p>
