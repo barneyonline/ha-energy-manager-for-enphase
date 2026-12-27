@@ -2934,15 +2934,24 @@ async def test_automatic_poll_recovers_embedded_charge_mode_capability_for_each_
     coord.cached_reload = True
     coord._has_successful_refresh = True
     confirm_cached_reload_chargers(coord, *serials)
+    preferences = {
+        RANDOM_SERIAL: "MANUAL_CHARGING",
+        "another-charger": "SMART_CHARGING",
+    }
     coord.client.status = AsyncMock(
         return_value={
             "evChargerData": [
-                {"sn": serial, "charging": False, "chargeMode": "MANUAL_CHARGING"}
-                for serial in serials
+                {
+                    "sn": serial,
+                    "charging": False,
+                    "chargeMode": preference,
+                    "mode": index,
+                }
+                for index, (serial, preference) in enumerate(preferences.items())
             ],
         }
     )
-    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.charge_mode = AsyncMock(side_effect=preferences.__getitem__)
     monkeypatch.setattr(coord, "_async_run_post_status_refresh_pipeline", AsyncMock())
     monkeypatch.setattr(coord, "_async_run_post_session_refresh_pipeline", AsyncMock())
     monkeypatch.setattr(coord.summary, "async_fetch", AsyncMock(return_value=[]))
@@ -2961,3 +2970,10 @@ async def test_automatic_poll_recovers_embedded_charge_mode_capability_for_each_
         serials
     )
     assert all(ChargeModeSelect(coord, serial).available for serial in serials)
+    assert [
+        (coord.data[sn]["charge_mode_pref"], coord.data[sn]["charge_mode"])
+        for sn in serials
+    ] == [
+        ("MANUAL_CHARGING", "MANUAL_CHARGING"),
+        ("SMART_CHARGING", "GREEN_CHARGING"),
+    ]
