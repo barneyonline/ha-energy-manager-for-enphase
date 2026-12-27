@@ -4817,3 +4817,125 @@ async def test_cached_reload_tracks_rfid_expiry_while_app_pending(coordinator_fa
     assert not runtime.rfid_auth_control_ready(serial)
     assert runtime.next_settings_expiry(before) is None
     coord.control_updates.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("interval", "slow", "age"),
+    [(60, 60, 255), (100, 100, 208), (30, 60, 245), (30, 210, 100), (30, 300, 40)],
+)
+async def test_poll_renews_charger_controls_before_expiry(
+    coordinator_factory, monkeypatch, interval, slow, age
+):
+    from custom_components.enphase_ev.const import AUTH_RFID_SETTING
+    from custom_components.enphase_ev.select import ChargeModeSelect
+    from custom_components.enphase_ev.switch import (
+        AppAuthenticationSwitch,
+        RfidAuthenticationSwitch,
+    )
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory()
+    coord.cached_reload = True
+    coord._has_successful_refresh = True
+    confirm_cached_reload_chargers(coord, sn)
+    runtime = coord.evse_runtime
+    coord._configured_slow_poll_interval = slow
+    coord.update_interval = timedelta(seconds=interval)
+    observed = time.monotonic() - age
+    seed_charger_auth(coord, sn, app=False, rfid=False, observed_at=observed)
+    runtime.state._charge_mode_cache[sn] = ("MANUAL_CHARGING", observed)
+    coord.client.status = AsyncMock(
+        return_value={
+            "evChargerData": [
+                {"sn": sn, "charging": False, "chargeMode": "MANUAL_CHARGING"}
+            ]
+        }
+    )
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {"key": key, "value": "disabled", "status": 1}
+            for key in (AUTH_APP_SETTING, AUTH_RFID_SETTING)
+        ]
+    )
+    monkeypatch.setattr(coord, "_async_run_post_status_refresh_pipeline", AsyncMock())
+    monkeypatch.setattr(coord, "_async_run_post_session_refresh_pipeline", AsyncMock())
+    monkeypatch.setattr(coord.summary, "async_fetch", AsyncMock(return_value=[]))
+    for name in (
+        "async_resolve_green_battery_settings",
+        "async_resolve_charger_config",
+    ):
+        monkeypatch.setattr(runtime, name, AsyncMock(return_value={}))
+    await coord.async_refresh()
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "monotonic", lambda: observed + 301)
+        assert AppAuthenticationSwitch(coord, sn).available
+        assert RfidAuthenticationSwitch(coord, sn).available
+        assert ChargeModeSelect(coord, sn).available
+    await coord.async_refresh()
+    coord.client.charge_mode.assert_awaited_once_with(sn)
+    coord.client.charger_auth_settings.assert_awaited_once_with(sn)
+
+
+async def test_summary_diagnostics_bridge_normal_poll_latency(
+    coordinator_factory, monkeypatch
+):
+    from custom_components.enphase_ev.sensor import (
+        EnphaseStatusSensor,
+        EnphaseElectricalPhaseSensor,
+    )
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory()
+    coord.cached_reload = True
+    confirm_cached_reload_chargers(coord, sn)
+    coord.client.summary_v2 = AsyncMock(
+        return_value=[{"serialNumber": sn, "status": "normal", "phaseMode": "1"}]
+    )
+    coord.summary.prepare_refresh(want_fast=True, target_interval=60)
+    rows = await coord.summary.async_fetch()
+    data = {sn: dict(coord.data[sn])}
+    coord.apply_warmup_evse_summary(rows, data)
+    coord.publish_enrichment(data)
+    sensors = [EnphaseStatusSensor(coord, sn), EnphaseElectricalPhaseSensor(coord, sn)]
+    observed = coord.summary.observed_at
+    for seconds, available in ((0, True), (66, True), (76, False)):
+        monkeypatch.setattr(
+            dt_util, "utcnow", lambda: observed + timedelta(seconds=seconds)
+        )
+        assert [sensor.available for sensor in sensors] == [available, available]
+
+
+@pytest.mark.parametrize(
+    ("initial", "age", "field"),
+    [
+        (None, 540, "status"),
+        (60, 45, "phaseMode"),
+        (30, 10, "status"),
+        (30, 1, "status"),
+    ],
+)
+async def test_summary_refresh_before_next_poll(
+    coordinator_factory, monkeypatch, initial, age, field
+):
+    coord = coordinator_factory()
+    coord.client.summary_v2 = AsyncMock(
+        return_value=[
+            {
+                "serialNumber": RANDOM_SERIAL,
+                field: "1" if field == "phaseMode" else "normal",
+            }
+        ]
+    )
+    store = coord.summary
+    active = initial is not None
+    store.prepare_refresh(want_fast=active, target_interval=initial)
+    await store.async_fetch()
+    assert not store.prepare_refresh(want_fast=active, target_interval=initial)
+    now = time.monotonic()
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "monotonic", lambda: now + age)
+        assert store.prepare_refresh(want_fast=active, target_interval=60)
+        if not active:
+            assert store.read_deadline() == store.observed_at + timedelta(minutes=10)
+            assert not store.prepare_refresh(want_fast=False, target_interval=None)
