@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "La API de horarios de batería no está disponible."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Este ID ya está en uso. Revisa los horarios de la batería."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Se requiere confirmación para actualizar un horario."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "ID único de esta solicitud. Usa el mismo ID si vuelves a intentarlo.",
+          "name": "ID externo de solicitud"
+        },
+        "owner": {
+          "description": "Nombre de la automatización. Rellena ambos campos o déjalos vacíos.",
+          "name": "Propietario del horario"
+        },
         "schedule_type": {
           "name": "Tipo de horario",
           "description": "Familia de horarios de batería: cfg, dtg o rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Buscar",
           "description": "Texto de búsqueda opcional en regiones y perfiles del país del sitio."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Obtener los horarios y ajustes de la batería de Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Identificador opcional de entrada de configuración para una única entrada de sitio de Enphase.",
+          "name": "ID de entrada de configuración"
+        },
+        "site_id": {
+          "description": "Identificador de sitio opcional; se detecta automáticamente cuando se selecciona un dispositivo del sitio.",
+          "name": "ID del sitio"
+        }
+      },
+      "name": "Actualizar horarios de la batería",
+      "sections": {
+        "advanced": {
+          "name": "Opciones avanzadas"
         }
       }
     },

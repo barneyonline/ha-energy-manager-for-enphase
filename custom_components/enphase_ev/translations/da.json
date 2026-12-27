@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Batteritidsplan API er ikke tilgængelig."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Dette id er allerede i brug. Kontrollér batteriplanerne."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Bekræftelse påkrævet for at opdatere en tidsplan."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unikt id for anmodningen. Genbrug det ved nye forsøg.",
+          "name": "Eksternt anmodnings-id"
+        },
+        "owner": {
+          "description": "Automatiseringens navn. Udfyld begge felter, eller lad begge stå tomme.",
+          "name": "Planens ejer"
+        },
         "schedule_type": {
           "name": "Tidsplan type",
           "description": "Batteri tidsplan familie: cfg, dtg eller rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Søg",
           "description": "Valgfri søgetekst for regioner og profiler i sitets land."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Hent planer og batteriindstillinger fra Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Valgfri konfigurationsindtastningsidentifikator for en enkelt Enphase-anlægsregistrering.",
+          "name": "Konfigurer indtastnings-id"
+        },
+        "site_id": {
+          "description": "Valgfri anlægsidentifikator; registreres automatisk, når en anlægsenhed vælges.",
+          "name": "Side ID"
+        }
+      },
+      "name": "Opdater batteriplaner",
+      "sections": {
+        "advanced": {
+          "name": "Avancerede muligheder"
         }
       }
     },

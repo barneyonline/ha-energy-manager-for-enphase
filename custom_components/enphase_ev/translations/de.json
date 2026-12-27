@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Die Batterieplan-API ist nicht verfügbar."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Diese Anfrage-ID wird bereits verwendet. Prüfe die Batteriezeitpläne."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Zum Aktualisieren eines Zeitplans ist eine Bestätigung erforderlich."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Eindeutige ID für diese Anfrage. Verwende bei einem erneuten Versuch dieselbe ID.",
+          "name": "Externe Anfrage-ID"
+        },
+        "owner": {
+          "description": "Name der Automation. Fülle beide Felder aus oder lasse beide leer.",
+          "name": "Eigentümer des Zeitplans"
+        },
         "schedule_type": {
           "name": "Zeitplantyp",
           "description": "Batterieplanfamilie: cfg, dtg oder rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Suche",
           "description": "Optionaler Suchtext für Regionen und Profile im Land des Standorts."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Zeitpläne und Batterieeinstellungen von Enphase abrufen.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Optionaler Konfigurationseintragsbezeichner für einen einzelnen Enphase-Site-Eintrag.",
+          "name": "Konfigurationseintrags-ID"
+        },
+        "site_id": {
+          "description": "Optionale Site-ID; automatisch erkannt, wenn ein Standortgerät ausgewählt wird.",
+          "name": "Site-ID"
+        }
+      },
+      "name": "Batteriezeitpläne aktualisieren",
+      "sections": {
+        "advanced": {
+          "name": "Erweiterte Optionen"
         }
       }
     },

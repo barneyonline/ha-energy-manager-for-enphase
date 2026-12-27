@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Baterijos tvarkaraščių API nepasiekiama."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Šis ID jau naudojamas. Patikrinkite akumuliatoriaus grafikus."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Norint atnaujinti tvarkaraštį, reikia patvirtinimo."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unikalus užklausos ID. Kartodami užklausą naudokite tą patį ID.",
+          "name": "Išorinis užklausos ID"
+        },
+        "owner": {
+          "description": "Automatizavimo pavadinimas. Užpildykite abu laukus arba palikite juos tuščius.",
+          "name": "Grafiko savininkas"
+        },
         "schedule_type": {
           "name": "Tvarkaraščio tipas",
           "description": "Baterijos tvarkaraščio šeima: cfg, dtg arba rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Paieška",
           "description": "Pasirinktinis vietos šalies regionų ir profilių paieškos tekstas."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Gauti grafikus ir akumuliatoriaus nustatymus iš „Enphase“.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Pasirenkamas konfigūracijos įrašo identifikatorius vienam Enphase vietos įrašui.",
+          "name": "Konfigūracijos įrašo ID"
+        },
+        "site_id": {
+          "description": "Pasirenkamas vietos identifikatorius; aptinkamas automatiškai, kai pasirenkamas vietos įrenginys.",
+          "name": "Vietos ID"
+        }
+      },
+      "name": "Atnaujinti akumuliatoriaus grafikus",
+      "sections": {
+        "advanced": {
+          "name": "Išplėstinės parinktys"
         }
       }
     },

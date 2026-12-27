@@ -7696,7 +7696,7 @@ Observed behavior:
 - Live verification on the affected site showed that `isEnabled` should be sent explicitly on create; omitting it caused a CFG create attempt to fail with `409 CONFLICTING_SCHEDULE_CFG`.
 - Disabled temp creates (`isEnabled: false`) for CFG/DTG/RBD were still echoed back by `/schedules` as `isEnabled: true`, so create responses and follow-up `/schedules` entry flags are not sufficient to infer the effective enabled state.
 - `startTime` and `endTime` are `HH:MM` strings, while `days` uses the same numeric weekday array returned by `GET /schedules`.
-- The current integration treats the create response body as opaque JSON and reconciles authoritative state from the subsequent `GET /schedules` refresh.
+- For [battery schedule actions](../battery-schedule-actions.md), the integration checks for a new `scheduleId` at the top level or under `data`. These are defensive parsing paths. Live captures confirm the update response shape, but the create response shape remains unverified. A unique match after a fresh read is an inference and cannot establish ownership.
 
 ### 5.8.2 Delete / Soft-Delete Variants
 Two delete patterns were observed:

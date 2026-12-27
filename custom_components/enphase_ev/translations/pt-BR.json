@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "A API de agendamentos da bateria não está disponível."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Este ID já está em uso. Verifique as programações da bateria."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "É necessária confirmação para atualizar um agendamento."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "ID exclusivo da solicitação. Use o mesmo ID se tentar novamente.",
+          "name": "ID externo da solicitação"
+        },
+        "owner": {
+          "description": "Nome da automação. Preencha os dois campos ou deixe ambos em branco.",
+          "name": "Proprietário da programação"
+        },
         "schedule_type": {
           "name": "Tipo de agendamento",
           "description": "Família de programação de bateria: cfg, dtg ou rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Pesquisar",
           "description": "Texto de pesquisa opcional para regiões e perfis do país do local."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Ler programações e configurações da bateria no Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Identificador de entrada de configuração opcional para uma única entrada de site Enphase.",
+          "name": "ID de entrada de configuração"
+        },
+        "site_id": {
+          "description": "Identificador de site opcional; detectado automaticamente quando um dispositivo de site é selecionado.",
+          "name": "ID do site"
+        }
+      },
+      "name": "Atualizar programações da bateria",
+      "sections": {
+        "advanced": {
+          "name": "Opções avançadas"
         }
       }
     },

@@ -611,6 +611,26 @@ update_tariff:
             text:
               multiline: false
 
+refresh_battery_schedules:
+  target:
+    entity:
+      integration: enphase_ev
+  fields:
+    advanced:
+      collapsed: true
+      fields:
+        site_id:
+          required: false
+          selector:
+            text:
+              multiline: false
+          example: "1234567"
+        config_entry_id:
+          required: false
+          selector:
+            text:
+              multiline: false
+
 add_schedule:
   target:
     entity:
@@ -663,6 +683,14 @@ add_schedule:
     advanced:
       collapsed: true
       fields:
+        owner:
+          selector:
+            text:
+              multiline: false
+        external_id:
+          selector:
+            text:
+              multiline: false
         site_id:
           required: false
           selector:

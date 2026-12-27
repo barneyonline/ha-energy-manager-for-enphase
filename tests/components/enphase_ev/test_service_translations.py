@@ -1110,6 +1110,7 @@ def _battery_schedule_string_paths(data: Mapping) -> list[str]:
 
     for service_key in (
         "force_refresh",
+        "refresh_battery_schedules",
         "add_schedule",
         "update_schedule",
         "delete_schedule",

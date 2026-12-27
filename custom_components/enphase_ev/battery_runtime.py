@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
 import aiohttp
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from .api_client.battery_surface import (
@@ -36,7 +36,14 @@ from .api_client.errors import (
     Unauthorized,
 )
 from .battery_profile_mismatch import BatteryProfileMismatch
+from .battery_schedule_actions import (
+    BatteryScheduleActions,
+    ScheduleInventory,
+    ScheduleRequest,
+    schedule_data_unavailable,
+)
 from .battery_schedule_editor import (
+    SCHEDULE_TYPE_KEYS,
     BatteryScheduleRecord,
     battery_schedule_overlap_message,
     battery_schedule_overlap_placeholders,
@@ -68,7 +75,11 @@ from .api_client.common import (
     evse_write_readback_scope,
     runtime_read_scope,
 )
-from .control_values import schedule_details
+from .control_values import (
+    requested_control_values,
+    schedule_details,
+    schedule_family_enabled,
+)
 from .control_updates import (
     ControlUpdate,
     control_readback,
@@ -306,6 +317,7 @@ class BatteryRuntime:
         self.health = RuntimeHealthServices(coordinator)
         self._state = state
         self._grid_mode_read_deferred = False
+        self.schedule_actions = BatteryScheduleActions(self)
         self.ev_preferences = EVBatteryPreferences(self)
         self._ai_optimisation_settings = AIOptimisationSettings()
         self._last_complete_live_ai_mono = 0.0
@@ -477,7 +489,7 @@ class BatteryRuntime:
             return None
         if control.force_schedule_opted is not None:
             return control.force_schedule_opted
-        return self._coerce_optional_bool(data.get("chargeFromGridScheduleEnabled"))
+        return schedule_family_enabled(data, "cfg")
 
     def _observe_ai_optimisation_settings(
         self,
@@ -2406,6 +2418,8 @@ class BatteryRuntime:
 
         def _field(raw_key: str, field_name: str) -> bool | None:
             if raw_key in raw_control:
+                if raw_key == "enabled":
+                    return coerce_binary_bool(raw_control[raw_key])
                 return self._coerce_optional_bool(raw_control.get(raw_key))
             if fallback is None:
                 return None
@@ -3156,6 +3170,30 @@ class BatteryRuntime:
             payload["acceptedItcDisclaimer"] = self.battery_itc_disclaimer_value()
         return payload
 
+    def _schedule_control_error(self, data: object) -> bool:
+        return isinstance(data, dict) and any(
+            self._readback_error(data.get(key))
+            for key in ("cfgControl", "dtgControl", "rbdControl")
+        )
+
+    def _schedule_response_failed(self, response: object) -> bool:
+        """BatteryConfig may report rejection in a successful HTTP response."""
+        nested = response.get("data") if isinstance(response, dict) else None
+        return any(
+            self._readback_error(part)
+            or self._schedule_control_error(part)
+            or (
+                isinstance(part, dict)
+                and str(part.get("scheduleStatus")).strip().lower()
+                in {"failed", "failure", "error", "rejected"}
+            )
+            for part in (response, nested)
+        )
+
+    def _require_schedule_write_success(self, response: object) -> None:
+        if self._schedule_response_failed(response):
+            raise schedule_data_unavailable()
+
     async def _async_commit_cfg_schedule_write(
         self,
         *,
@@ -3172,14 +3210,16 @@ class BatteryRuntime:
         await self._async_validate_cfg_schedule_commit()
         self._assert_schedule_writable_for_profile("cfg")
         try:
-            await coord.client.set_battery_settings(payload, schedule_type="cfg")
+            response = await coord.client.set_battery_settings(
+                payload, schedule_type="cfg"
+            )
         except aiohttp.ClientResponseError as err:
             if err.status != HTTPStatus.FORBIDDEN:
                 self.raise_schedule_update_validation_error(err)
                 raise
             self._assert_schedule_writable_for_profile("cfg")
             try:
-                await coord.client.set_battery_settings_compat(
+                response = await coord.client.set_battery_settings_compat(
                     payload,
                     schedule_type="cfg",
                     include_source=False,
@@ -3189,6 +3229,7 @@ class BatteryRuntime:
             except aiohttp.ClientResponseError as compat_err:
                 self.raise_schedule_update_validation_error(compat_err)
                 raise
+        self._require_schedule_write_success(response)
         self.invalidate_settings_control_observations()
 
     async def async_commit_cfg_schedule_write(
@@ -3204,23 +3245,15 @@ class BatteryRuntime:
             schedule_enabled=schedule_enabled,
         )
 
-    def _schedule_overlap_record(
-        self,
-        *,
-        start_time: object,
-        end_time: object,
-        days: list[int],
-        exclude_schedule_id: str | None = None,
-    ) -> BatteryScheduleRecord | None:
-        return battery_schedule_overlap_record(
-            self.coordinator,
-            start_time=start_time,
-            end_time=end_time,
-            days=days,
-            exclude_schedule_id=exclude_schedule_id,
+    @property
+    def pending_deletion_families(self) -> frozenset[str]:
+        """Families whose missing rows cannot yet confirm a deletion."""
+        return frozenset(
+            row.schedule_type
+            for row in self.schedule_actions.reservations.pending_deletions
         )
 
-    def _raise_schedule_overlap_validation_error(
+    def validate_schedule_overlap(
         self,
         *,
         start_time: object,
@@ -3228,7 +3261,9 @@ class BatteryRuntime:
         days: list[int],
         exclude_schedule_id: str | None = None,
     ) -> None:
-        overlapping = self._schedule_overlap_record(
+        overlapping = battery_schedule_overlap_record(
+            self.coordinator,
+            pending_deletions=self.schedule_actions.reservations.pending_deletions,
             start_time=start_time,
             end_time=end_time,
             days=days,
@@ -3408,7 +3443,7 @@ class BatteryRuntime:
     ) -> None:
         normalized_schedule_type = str(schedule_type).lower()
         self._assert_schedule_writable_for_profile(normalized_schedule_type)
-        self._raise_schedule_overlap_validation_error(
+        self.validate_schedule_overlap(
             start_time=start_time,
             end_time=end_time,
             days=days,
@@ -3476,16 +3511,20 @@ class BatteryRuntime:
         days: list[int],
         timezone: str,
         is_enabled: bool | None = None,
+        request: ScheduleRequest | None = None,
     ) -> None:
         normalized_schedule_type = str(schedule_type).lower()
         self._assert_schedule_writable_for_profile(normalized_schedule_type)
-        self._raise_schedule_overlap_validation_error(
+        self.validate_schedule_overlap(
             start_time=start_time,
             end_time=end_time,
             days=days,
         )
+        if request is not None:
+            await self.schedule_actions.persist(request)
+            self._assert_schedule_writable_for_profile(normalized_schedule_type)
         try:
-            await self.coordinator.client.create_battery_schedule(
+            response = await self.coordinator.client.create_battery_schedule(
                 schedule_type=schedule_type,
                 start_time=start_time,
                 end_time=end_time,
@@ -3497,6 +3536,24 @@ class BatteryRuntime:
         except aiohttp.ClientResponseError as err:
             self.raise_schedule_update_validation_error(err)
             raise
+        self._require_schedule_write_success(response)
+        if request is not None:
+            await request.created(response)
+        if not self.coordinator.runtime_active:
+            raise schedule_data_unavailable()
+        if request is not None:
+            # A family can remain active while a newly added row awaits the gateway.
+            expected = dict(request.expected)
+            # Check both the saved entry and the separate family enable intent.
+            expected["is_enabled"] = expected["enabled"]
+            expected["schedule_id"] = request.sid
+            expected["schedule_status"] = "active"
+            self.coordinator.control_updates.set_requested(
+                "battery_schedule_create",
+                requested_control_values(
+                    "battery_schedule_create", expected, self.coordinator
+                ),
+            )
         if normalized_schedule_type in {"cfg", "dtg", "rbd"}:
             if normalized_schedule_type == "cfg":
                 await self.async_commit_cfg_schedule_write(schedule_enabled=is_enabled)
@@ -3718,7 +3775,7 @@ class BatteryRuntime:
 
         self._assert_schedule_writable_for_profile(normalized_schedule_type)
         try:
-            await coord.client.set_battery_settings(
+            response = await coord.client.set_battery_settings(
                 payload,
                 schedule_type=normalized_schedule_type,
             )
@@ -3727,13 +3784,14 @@ class BatteryRuntime:
                 self.raise_schedule_update_validation_error(err)
                 raise
             self._assert_schedule_writable_for_profile(normalized_schedule_type)
-            await coord.client.set_battery_settings_compat(
+            response = await coord.client.set_battery_settings_compat(
                 payload,
                 schedule_type=normalized_schedule_type,
                 include_source=False,
                 merged_payload=True,
                 strip_devices=True,
             )
+        self._require_schedule_write_success(response)
         self.invalidate_settings_control_observations()
 
     @asynccontextmanager
@@ -4531,7 +4589,10 @@ class BatteryRuntime:
             )
 
     def _assert_schedule_readback(self) -> None:
-        if self.coordinator.battery_schedule_read_failed:
+        if (
+            not self.coordinator.runtime_active
+            or self.coordinator.battery_schedule_read_failed
+        ):
             self._raise_validation(
                 "battery_settings_updates_unavailable",
                 message="Battery settings updates are unavailable.",
@@ -4563,11 +4624,12 @@ class BatteryRuntime:
             self._settings_refresh_lock,
             lambda: self._async_read_battery_settings(force=True),
         )
-        await self._async_prepare_edit_source(
-            "battery_schedules",
-            self._schedules_refresh_lock,
-            lambda: self._async_read_battery_schedules(force=True),
-        )
+        async with self.schedule_actions.transaction():
+            await self._async_prepare_edit_source(
+                "battery_schedules",
+                self._schedules_refresh_lock,
+                lambda: self._async_read_battery_schedules(force=True),
+            )
 
     async def _async_assert_schedule_feature_writable(
         self, label: str | None = None
@@ -5926,11 +5988,10 @@ class BatteryRuntime:
         charge_from_grid = self._coerce_optional_bool(data.get("chargeFromGrid"))
         if charge_from_grid is not None:
             state._battery_charge_from_grid = charge_from_grid
-        schedule_enabled = self._coerce_optional_bool(
-            data.get("chargeFromGridScheduleEnabled")
-        )
-        if schedule_enabled is not None:
-            state._battery_charge_from_grid_schedule_enabled = schedule_enabled
+        if clear_missing_controls or "chargeFromGridScheduleEnabled" in data:
+            state._battery_charge_from_grid_schedule_enabled = schedule_family_enabled(
+                data, "cfg"
+            )
         begin = self._normalize_minutes_of_day(data.get("chargeBeginTime"))
         if begin is not None:
             state._battery_charge_begin_time = begin
@@ -6073,22 +6134,15 @@ class BatteryRuntime:
             clear_missing_controls=clear_missing_controls,
             settings_read_started=settings_read_started,
         )
-        dtg_control = data.get("dtgControl")
-        dtg_enabled = self._coerce_optional_bool(
-            dtg_control.get("enabled") if isinstance(dtg_control, dict) else None
-        )
-        if dtg_enabled is not None:
-            state._battery_dtg_schedule_enabled = dtg_enabled
-        elif clear_missing_controls and "dtgControl" not in data:
-            state._battery_dtg_schedule_enabled = None
-        rbd_control = data.get("rbdControl")
-        rbd_enabled = self._coerce_optional_bool(
-            rbd_control.get("enabled") if isinstance(rbd_control, dict) else None
-        )
-        if rbd_enabled is not None:
-            state._battery_rbd_schedule_enabled = rbd_enabled
-        elif clear_missing_controls and "rbdControl" not in data:
-            state._battery_rbd_schedule_enabled = None
+        for family in ("dtg", "rbd"):
+            enabled = schedule_family_enabled(data, family)
+            # An explicitly null control can accompany a retained, newer lock.
+            # It supplies no replacement for the last known schedule state.
+            control_unavailable = data.get(f"{family}Control", {}) is None
+            if enabled is not None or (
+                clear_missing_controls and not control_unavailable
+            ):
+                setattr(state, self._battery_schedule_enabled_attr(family), enabled)
         raw_devices = data.get("devices")
         if isinstance(raw_devices, dict):
             iq_evse = raw_devices.get("iqEvse")
@@ -6552,7 +6606,9 @@ class BatteryRuntime:
             return await self._async_read_battery_settings(force=False)
 
     @control_readback("battery_settings")
-    async def _async_read_battery_settings(self, *, force: bool) -> bool:
+    async def _async_read_battery_settings(
+        self, *, force: bool, capture: dict[str, object] | None = None
+    ) -> bool:
         coord = self.coordinator
         state = self.battery_state
         now = time.monotonic()
@@ -6577,11 +6633,21 @@ class BatteryRuntime:
             payload = await fetcher()
             data = payload.get("data", payload) if isinstance(payload, dict) else None
             if (
-                self._readback_error(payload)
-                or self._readback_error(data)
+                self._schedule_response_failed(payload)
                 or not isinstance(data, dict)
                 or not any(
                     data.get(field) is not None for field in _BATTERY_SETTINGS_FIELDS
+                )
+                or (
+                    capture is not None
+                    and not any(
+                        key in data
+                        for key in (
+                            "chargeFromGridScheduleEnabled",
+                            "dtgControl",
+                            "rbdControl",
+                        )
+                    )
                 )
             ):
                 raise ValueError("Invalid battery settings readback")
@@ -6645,40 +6711,72 @@ class BatteryRuntime:
         self.settings_read_failed = False
         state._battery_settings_cache_until = now + success_ttl
         self.health.note_endpoint_family_success(family, success_ttl_s=success_ttl)
+        if capture is not None:
+            capture.update(data)
         return True
 
+    async def async_schedule_snapshot(self) -> ScheduleInventory:
+        """Use only these two requests, even if a concurrent forced read succeeds."""
+        async with self._settings_refresh_lock, self._schedules_refresh_lock:
+            settings: dict[str, object] = {}
+            if (
+                not self.health.endpoint_family_can_refresh_readback("battery_settings")
+                or not await self._async_read_battery_settings(
+                    force=True, capture=settings
+                )
+                or not settings
+                or not self.health.endpoint_family_can_refresh_readback(
+                    "battery_schedules"
+                )
+            ):
+                raise schedule_data_unavailable()
+            inventory = await self._async_read_battery_schedules(
+                force=True, snapshot_settings=settings
+            )
+            if inventory is None:
+                raise schedule_data_unavailable()
+            return inventory
+
     async def async_refresh_battery_schedules(self, *, force: bool = False) -> None:
-        async with self._schedules_refresh_lock:
+        async with self.schedule_actions.transaction(), self._schedules_refresh_lock:
             if self.coordinator.runtime_active:
                 await self._async_read_battery_schedules(force=force)
 
     @control_readback("battery_schedules")
-    async def _async_read_battery_schedules(self, *, force: bool) -> None:
+    async def _async_read_battery_schedules(
+        self, *, force: bool, snapshot_settings: dict[str, object] | None = None
+    ) -> ScheduleInventory | None:
         coord = self.coordinator
         state = self.battery_state
         family = "battery_schedules"
         if not self.health.endpoint_family_should_run(family, force=force):
-            return
+            return None
         fetcher = getattr(coord.client, "battery_schedules", None)
         if not callable(fetcher):
-            return
+            return None
         try:
             with runtime_read_scope(lambda: coord.runtime_active):
                 payload = await fetcher()
         except Exception as err:  # noqa: BLE001
             self.schedules_read_failed = True
             self.health.note_endpoint_family_failure(family, err)
-            return
+            return None
         families = [
             payload[key]
-            for key in ("cfg", "dtg", "rbd")
+            for key in SCHEDULE_TYPE_KEYS
             if isinstance(payload, dict) and key in payload
         ]
         if (
             not families
-            or self._readback_error(payload)
+            or self._schedule_response_failed(payload)
             or any(
-                not isinstance(family, dict) or schedule_details(family) is None
+                not isinstance(family, dict)
+                or self._schedule_response_failed(family)
+                or schedule_details(family) is None
+                or any(
+                    self._schedule_response_failed(item)
+                    for item in family.get("details", [])
+                )
                 for family in families
             )
         ):
@@ -6686,18 +6784,38 @@ class BatteryRuntime:
             self.health.note_endpoint_family_failure(
                 family, ValueError("Invalid battery schedules readback")
             )
-            return
+            return None
+        try:
+            payload, reservations, inventory = self.schedule_actions.prepare_inventory(
+                payload, snapshot_settings
+            )
+        except HomeAssistantError as err:
+            self.schedules_read_failed = True
+            self.health.note_endpoint_family_failure(family, err)
+            return None
+        if inventory is not None:
+            try:
+                await self.schedule_actions.observe_inventory(inventory, reservations)
+            except HomeAssistantError:
+                # A local storage failure blocks edits but is not a cloud cooldown.
+                if coord.runtime_active:
+                    self.schedules_read_failed = True
+                return None
+        if not coord.runtime_active:
+            return None
         redacted = coord.redact_battery_payload(payload)
         if isinstance(redacted, dict):
             state._battery_schedules_payload = redacted
         else:
             state._battery_schedules_payload = {"value": redacted}
         self.parse_battery_schedules_payload(payload)
+        self.schedule_actions.accept_reservations(reservations, payload)
         self.schedules_read_failed = False
         self.health.note_endpoint_family_success(
             family,
             success_ttl_s=0.0 if self._battery_control_state_settling() else None,
         )
+        return inventory
 
     async def async_refresh_battery_site_settings(self, *, force: bool = False) -> None:
         async with self._site_settings_refresh_lock:
@@ -7931,7 +8049,7 @@ class BatteryRuntime:
                     end_hhmm,
                     tz,
                 )
-                self._raise_schedule_overlap_validation_error(
+                self.validate_schedule_overlap(
                     start_time=start_hhmm,
                     end_time=end_hhmm,
                     days=days,
@@ -8177,26 +8295,22 @@ class BatteryRuntime:
         enabled: bool,
     ) -> None:
         normalized = str(schedule_type).lower()
-        state = self.battery_state
         attempts = 4 if normalized in {"dtg", "rbd"} else 1
         effective_enabled: bool | None = None
 
         for attempt in range(attempts):
-            await self.async_refresh_battery_settings(force=True)
+            settings_read = await self.async_refresh_battery_settings(force=True)
             if normalized in {"dtg", "rbd"}:
                 await self.async_refresh_battery_schedules(force=True)
 
             effective_enabled = self._schedule_family_toggle_effective_state(
                 schedule_type
             )
-            control_enabled = self._schedule_control_enabled_value(schedule_type)
-            schedule_enabled = getattr(
-                state, self._battery_schedule_enabled_attr(schedule_type), None
-            )
-            if enabled:
-                if schedule_enabled is True or control_enabled is True:
-                    return
-            elif schedule_enabled is False or control_enabled is False:
+            # A row can remain enabled while its family is disabled.
+            if (
+                settings_read
+                and self._schedule_control_enabled_value(schedule_type) is enabled
+            ):
                 return
 
             if attempt + 1 < attempts:
@@ -8405,7 +8519,7 @@ class BatteryRuntime:
         create_limit = limit
         if create_limit is None:
             create_limit = self._schedule_default_limit_for_create(schedule_type)
-        self._raise_schedule_overlap_validation_error(
+        self.validate_schedule_overlap(
             start_time=start_time,
             end_time=end_time,
             days=days,

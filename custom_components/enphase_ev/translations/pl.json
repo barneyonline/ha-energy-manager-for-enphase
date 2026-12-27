@@ -418,6 +418,9 @@
     "battery_schedule_api_unavailable": {
       "message": "Interfejs API harmonogramu baterii jest niedostępny."
     },
+    "battery_schedule_request_conflict": {
+      "message": "Ten identyfikator jest już używany. Sprawdź harmonogramy baterii."
+    },
     "battery_schedule_update_confirm_required": {
       "message": "Aby zaktualizować harmonogram, wymagane jest potwierdzenie."
     },
@@ -3482,6 +3485,14 @@
         }
       },
       "fields": {
+        "external_id": {
+          "description": "Unikatowy identyfikator żądania. Użyj go ponownie przy kolejnej próbie.",
+          "name": "Zewnętrzny identyfikator żądania"
+        },
+        "owner": {
+          "description": "Nazwa automatyzacji. Wypełnij oba pola lub pozostaw je puste.",
+          "name": "Właściciel harmonogramu"
+        },
         "schedule_type": {
           "name": "Typ harmonogramu",
           "description": "Rodzina harmonogramu baterii: cfg, dtg lub rbd."
@@ -3808,6 +3819,25 @@
         "query": {
           "name": "Szukaj",
           "description": "Opcjonalny tekst wyszukiwania regionów i profili w kraju lokalizacji."
+        }
+      }
+    },
+    "refresh_battery_schedules": {
+      "description": "Pobierz harmonogramy i ustawienia baterii z Enphase.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Opcjonalny identyfikator wpisu konfiguracji dla pojedynczego wpisu instalacji Enphase.",
+          "name": "Identyfikator wpisu konfiguracji"
+        },
+        "site_id": {
+          "description": "Opcjonalny identyfikator instalacji; wykrywany automatycznie po wybraniu urządzenia instalacji.",
+          "name": "Identyfikator instalacji"
+        }
+      },
+      "name": "Odśwież harmonogramy baterii",
+      "sections": {
+        "advanced": {
+          "name": "Opcje zaawansowane"
         }
       }
     },

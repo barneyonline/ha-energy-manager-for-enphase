@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import time as dt_time
 from typing import TYPE_CHECKING, Callable, TypeVar, cast
@@ -131,6 +132,7 @@ def battery_schedule_overlap_record(
     end_time: object,
     days: list[int],
     exclude_schedule_id: str | None = None,
+    pending_deletions: tuple[BatteryScheduleRecord, ...] = (),
 ) -> BatteryScheduleRecord | None:
     candidate_days = _normalize_days(days)
     candidate_start = _minutes_of_day(start_time)
@@ -144,7 +146,7 @@ def battery_schedule_overlap_record(
     )
     if not candidate_segments:
         return None
-    for schedule in battery_schedule_inventory(coord):
+    for schedule in (*battery_schedule_inventory(coord), *pending_deletions):
         if exclude_schedule_id is not None and schedule.schedule_id == str(
             exclude_schedule_id
         ):
@@ -294,6 +296,12 @@ class BatteryScheduleFormState(ScheduleTracking[BatteryScheduleRecord, set[str]]
         self.reset_tracking()
 
 
+def battery_schedule_time(value: object) -> str | None:
+    """Normalize minute-aligned BatteryConfig times for actions and the editor."""
+    match = re.fullmatch(r"((?:[01]?\d|2[0-3]):[0-5]\d)(?::00)?", str(value).strip())
+    return match.group(1).zfill(5) if match else None
+
+
 def battery_schedule_timezone(
     family: object, report: object, *, record: object = None
 ) -> str | None:
@@ -354,8 +362,10 @@ def battery_schedule_inventory(
                     BatteryScheduleRecord(
                         schedule_id=str(schedule_id),
                         schedule_type=schedule_type,
-                        start_time=_time_to_text(item.get("startTime")),
-                        end_time=_time_to_text(item.get("endTime")),
+                        start_time=battery_schedule_time(item.get("startTime"))
+                        or _time_to_text(item.get("startTime")),
+                        end_time=battery_schedule_time(item.get("endTime"))
+                        or _time_to_text(item.get("endTime")),
                         limit=limit,
                         days=_normalize_days(item.get("days")),
                         timezone=timezone,
