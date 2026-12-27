@@ -3279,6 +3279,17 @@ class EvseRuntime:
                 translation_key="auth_settings_service_unavailable",
             )
 
+    async def _async_write_auth_setting(
+        self, serial: str, write: Awaitable[object]
+    ) -> None:
+        """Track service availability for either authentication write."""
+        try:
+            await write
+        except AuthSettingsUnavailable as err:
+            self._note_auth_failure(serial, err, operation="write")
+            raise
+        self.coordinator.mark_auth_settings_available()
+
     @tracked_control(
         "app_authentication",
         arguments=("enabled",),
@@ -3288,14 +3299,10 @@ class EvseRuntime:
     async def async_set_app_authentication(self, sn: str, *, enabled: bool) -> None:
         sn_str = str(sn)
         self._require_app_auth_control(sn_str)
-        try:
-            await self.coordinator.client.set_app_authentication(
-                sn_str, enabled=enabled
-            )
-        except AuthSettingsUnavailable as err:
-            self._note_auth_failure(sn_str, err, operation="write")
-            raise
-        self.coordinator.mark_auth_settings_available()
+        await self._async_write_auth_setting(
+            sn_str,
+            self.coordinator.client.set_app_authentication(sn_str, enabled=enabled),
+        )
         self._set_evse_toggle_pending("_app_auth_pending", sn_str, enabled)
         await self.coordinator.async_request_refresh()
 
@@ -3326,14 +3333,10 @@ class EvseRuntime:
         """Write only the RFID setting and wait for tracked readback."""
         sn_str = str(sn)
         self._require_rfid_auth_control(sn_str)
-        try:
-            await self.coordinator.client.set_rfid_authentication(
-                sn_str, enabled=enabled
-            )
-        except AuthSettingsUnavailable as err:
-            self._note_auth_failure(sn_str, err, operation="write")
-            raise
-        self.coordinator.mark_auth_settings_available()
+        await self._async_write_auth_setting(
+            sn_str,
+            self.coordinator.client.set_rfid_authentication(sn_str, enabled=enabled),
+        )
         await self.coordinator.async_request_refresh()
 
     def phase_switching_supported(

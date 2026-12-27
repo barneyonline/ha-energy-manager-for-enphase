@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from collections.abc import Callable
 import logging
 import re
@@ -1356,9 +1357,40 @@ class AutomaticPhaseSwitchingSwitch(EnphaseBaseEntity, SwitchEntity):  # type: i
         )
 
 
-class AppAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[misc]
+class _AuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[misc]
+    """Share authentication writes and outage reporting across charger switches."""
+
     _requires_fresh_charger_status = True
     _attr_has_entity_name = True
+
+    @abstractmethod
+    async def _async_write_setting(self, enabled: bool) -> None:
+        """Write the setting for this authentication method."""
+
+    async def _async_set_enabled(self, enabled: bool) -> None:
+        try:
+            await self._async_write_setting(enabled)
+        except AuthSettingsUnavailable:
+            raise_translated_service_validation(
+                translation_domain=DOMAIN,
+                translation_key="auth_settings_service_unavailable",
+                message=(
+                    "Authentication settings are unavailable while the Enphase "
+                    "service is down."
+                ),
+            )
+        _write_state_if_available(self)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_set_enabled(False)
+
+
+class AppAuthenticationSwitch(_AuthenticationSwitch):
+    """Control app authentication independently."""
+
     _attr_translation_key = "app_authentication"
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
@@ -1384,44 +1416,15 @@ class AppAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[
             )
         )
 
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        try:
-            await self._coord.evse_runtime.async_set_app_authentication(
-                self._sn, enabled=True
-            )
-        except AuthSettingsUnavailable:
-            raise_translated_service_validation(
-                translation_domain=DOMAIN,
-                translation_key="auth_settings_service_unavailable",
-                message=(
-                    "Authentication settings are unavailable while the Enphase "
-                    "service is down."
-                ),
-            )
-        _write_state_if_available(self)
-
-    async def async_turn_off(self, **kwargs: Any) -> None:
-        try:
-            await self._coord.evse_runtime.async_set_app_authentication(
-                self._sn, enabled=False
-            )
-        except AuthSettingsUnavailable:
-            raise_translated_service_validation(
-                translation_domain=DOMAIN,
-                translation_key="auth_settings_service_unavailable",
-                message=(
-                    "Authentication settings are unavailable while the Enphase "
-                    "service is down."
-                ),
-            )
-        _write_state_if_available(self)
+    async def _async_write_setting(self, enabled: bool) -> None:
+        await self._coord.evse_runtime.async_set_app_authentication(
+            self._sn, enabled=enabled
+        )
 
 
-class RfidAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore[misc]
-    """Control RFID authentication without changing app authentication."""
+class RfidAuthenticationSwitch(_AuthenticationSwitch):
+    """Control RFID authentication independently."""
 
-    _requires_fresh_charger_status = True
-    _attr_has_entity_name = True
     _attr_translation_key = "rfid_authentication"
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
@@ -1445,27 +1448,10 @@ class RfidAuthenticationSwitch(ChargerAuthEntity, SwitchEntity):  # type: ignore
             self._sn,
         )
 
-    async def _async_set_enabled(self, enabled: bool) -> None:
-        try:
-            await self._coord.evse_runtime.async_set_rfid_authentication(
-                self._sn, enabled=enabled
-            )
-        except AuthSettingsUnavailable:
-            raise_translated_service_validation(
-                translation_domain=DOMAIN,
-                translation_key="auth_settings_service_unavailable",
-                message=(
-                    "Authentication settings are unavailable while the Enphase "
-                    "service is down."
-                ),
-            )
-        _write_state_if_available(self)
-
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._async_set_enabled(True)
-
-    async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._async_set_enabled(False)
+    async def _async_write_setting(self, enabled: bool) -> None:
+        await self._coord.evse_runtime.async_set_rfid_authentication(
+            self._sn, enabled=enabled
+        )
 
 
 class StormGuardEvseSwitch(EnphaseBaseEntity, SwitchEntity):  # type: ignore[misc]

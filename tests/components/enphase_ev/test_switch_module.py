@@ -1814,22 +1814,6 @@ async def test_app_auth_switch_handles_auth_settings_unavailable(
     )
 
 
-@pytest.mark.asyncio
-async def test_app_auth_switch_turn_off_handles_auth_settings_unavailable(
-    coordinator_factory,
-) -> None:
-    coord = coordinator_factory({"app_auth_supported": True, "app_auth_enabled": True})
-    coord.client.set_app_authentication = AsyncMock(
-        side_effect=AuthSettingsUnavailable("down")
-    )
-    sw = AppAuthenticationSwitch(coord, RANDOM_SERIAL)
-
-    with pytest.raises(
-        HomeAssistantError, match="Authentication settings are unavailable"
-    ):
-        await sw.async_turn_off()
-
-
 def test_battery_schedule_editor_day_switch_without_editor(
     config_entry, coordinator_factory
 ) -> None:
@@ -2889,22 +2873,33 @@ async def test_rfid_switch_discovery(
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_rfid_switch_unavailable_on_write_outage(coordinator_factory, enabled):
+@pytest.mark.parametrize(
+    ("switch_type", "method"),
+    [(AppAuthenticationSwitch, "app"), (RfidAuthenticationSwitch, "rfid")],
+)
+async def test_auth_switch_unavailable_on_write_outage(
+    coordinator_factory, switch_type, method, enabled
+):
     coord = coordinator_factory(
-        {"rfid_auth_supported": True, "rfid_auth_enabled": not enabled}
+        {f"{method}_auth_supported": True, f"{method}_auth_enabled": not enabled}
     )
     seed_charger_auth(
-        coord, RANDOM_SERIAL, app=True, rfid=not enabled, observed_at=time.monotonic()
+        coord,
+        RANDOM_SERIAL,
+        app=not enabled,
+        rfid=not enabled,
+        observed_at=time.monotonic(),
     )
-    coord.client.set_rfid_authentication = AsyncMock(
-        side_effect=AuthSettingsUnavailable("down")
-    )
-    switch = RfidAuthenticationSwitch(coord, RANDOM_SERIAL)
+    write = AsyncMock(side_effect=AuthSettingsUnavailable("down"))
+    setattr(coord.client, f"set_{method}_authentication", write)
+    switch = switch_type(coord, RANDOM_SERIAL)
     assert switch.available
     with pytest.raises(
-        HomeAssistantError, match="Authentication settings are unavailable"
-    ):
+        ServiceValidationError, match="Authentication settings are unavailable"
+    ) as exc:
         await (switch.async_turn_on() if enabled else switch.async_turn_off())
+    write.assert_awaited_once_with(RANDOM_SERIAL, enabled=enabled)
+    assert exc.value.translation_key == "auth_settings_service_unavailable"
     assert not switch.available
 
 
