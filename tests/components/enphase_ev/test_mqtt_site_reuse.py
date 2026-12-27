@@ -278,3 +278,49 @@ async def test_delayed_tick_renews_lease_even_before_idle_timeout(
     assert sample.battery_charge_pct == 74
     assert ws.closed
     await client.async_close()
+
+
+async def test_profile_observes_idle_site_socket_without_consuming_next_poll():
+    client, ws = _client()
+    ws.publish(72)
+    await client.read_live_power_sample(RANDOM_SERIAL, interval_s=30)
+    seen = []
+    await client.capture_live_status(
+        generate_serial(), seen.append, Mock(), profile_observation=True
+    )
+    observer = asyncio.create_task(
+        client.capture_live_status(
+            RANDOM_SERIAL, seen.append, Mock(), profile_observation=True
+        )
+    )
+    await asyncio.sleep(0)
+    ws.publish(73)
+    await asyncio.sleep(0)
+    ws.publish(74)
+    poll = await client.read_live_power_sample(RANDOM_SERIAL, interval_s=30)
+    assert poll.battery_charge_pct == 74
+    assert [f.battery_charge_pct for f in seen] == [73, 74]
+    client.site_livestream_authorizer.assert_awaited_once()
+    await client.async_close()
+    await observer
+
+
+@pytest.mark.parametrize("cancelling", [False, True])
+async def test_live_power_preempts_profile_observer(cancelling):
+    client, ws = _client()
+    started = asyncio.Event()
+    ws.publish(72)
+    observer = asyncio.create_task(
+        client.capture_live_status(
+            RANDOM_SERIAL, lambda _: started.set(), Mock(), profile_observation=True
+        )
+    )
+    await asyncio.wait_for(started.wait(), 2)
+    if cancelling:
+        observer.cancel()
+    client._read_live_status_frames = AsyncMock()
+    await client.stream_live_power(RANDOM_SERIAL, Mock(), Mock(), Mock())
+    client._read_live_status_frames.assert_awaited_once()
+    assert ws.closed
+    assert observer.cancelled()
+    await client.async_close()
