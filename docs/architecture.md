@@ -1607,6 +1607,14 @@ change discards the entire result. Different chargers can operate concurrently. 
 must contain an explicit slot list; malformed envelopes cannot authorize an
 empty cache or remove known helper schedules.
 
+The [tariff action](electricity-prices.md#action-reference) resolves registered
+rate entities to locators from their current state. Directional fields check
+the branch. Pricing Edits gates number creation and direct number writes,
+while the administrator action validates its own inputs. A configured number
+follows one rate key across readbacks. Current price sensors select by site
+time and can change at a boundary without a cloud write. Their configured
+rate lists are descriptive. Dated export fallback carries no write locator.
+
 Tariff writes are serialized per config-entry runtime across read, modification,
 write, and immediate reconciliation. Recently acknowledged changes are retained
 for at most 60 seconds per accepted transition while cloud reads lag. The ordered

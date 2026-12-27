@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -5433,3 +5434,78 @@ async def test_tariff_write_readback_without_notification_extension(
     coord.client.notify_tariff_change = None
     await runtime.async_update_tariff(purchase_tariff=_write_test_branch("0.3"))
     coord.client.site_tariff_bundle.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_inactive_peak_edit_preserves_seasons_tiers_and_billing(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    payload = _seasonal_tou_with_season_off_peak(days=range(1, 6))
+    payload["buyback"] = {
+        "typeId": "tiered",
+        "typeKind": "single",
+        "exportPlan": "netFit",
+        "seasons": [
+            {
+                "id": "default",
+                "offPeak": "0.04",
+                "tiers": [
+                    {"id": "base", "rate": "0.05", "startValue": "0", "endValue": -1}
+                ],
+            }
+        ],
+    }
+    expected = deepcopy(payload)
+    expected["purchase"]["seasons"][0]["days"][0]["periods"][1]["rate"] = "0.4212345679"
+    billing = {
+        "anyBillPeriodStartDate": "2026-01-01",
+        "billingFrequency": "MONTH",
+        "billingIntervalValue": 1,
+    }
+    coord.client.site_tariff = AsyncMock(return_value=payload)
+    coord.client.site_tariff_update = AsyncMock(return_value={"message": "success"})
+    coord.client.site_tariff_billing_update = AsyncMock()
+    coord.client.notify_tariff_change = AsyncMock()
+    coord.client.site_tariff_bundle = AsyncMock(
+        side_effect=[(billing, payload), (billing, expected)]
+    )
+    await coord.tariff_runtime.async_refresh(force=True)
+    winter = datetime(2026, 1, 5, 17, tzinfo=timezone.utc)
+    current = current_tariff_rate_sensor_spec(coord.tariff_import_rate, winter)
+    assert current["state"] == 0.41099
+
+    def summer_peak():
+        return next(
+            spec
+            for spec in tariff_rate_sensor_specs(coord.tariff_import_rate)
+            if spec["attributes"].get("season_id") == "summer"
+            and spec["attributes"].get("period_id") == "peak-1"
+        )
+
+    await coord.tariff_runtime.async_set_tariff_rate(
+        summer_peak()["attributes"]["tariff_locator"], 0.42123456789
+    )
+    coord.client.site_tariff_update.assert_awaited_once_with(expected)
+    coord.client.site_tariff_billing_update.assert_not_awaited()
+    assert coord.tariff_billing == parse_tariff_billing(billing)
+    assert summer_peak()["state"] == 0.4212345679
+    assert current_tariff_rate_sensor_spec(coord.tariff_import_rate, winter) == current
+    assert coord.control_updates.updates[("tariff", None)].status == "confirmed"
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), -0.01])
+async def test_invalid_numeric_rate_never_submitted(coordinator_factory, value):
+    coord = coordinator_factory()
+    payload = {"purchase": _write_test_branch("0.1")}
+    coord.client.site_tariff = AsyncMock(return_value=payload)
+    coord.client.site_tariff_update = AsyncMock()
+    with pytest.raises(ServiceValidationError) as err:
+        await coord.tariff_runtime.async_set_tariff_rate(
+            tariff_rate_sensor_specs(parse_tariff_rate(payload, "purchase"))[0][
+                "attributes"
+            ]["tariff_locator"],
+            value,
+        )
+    assert err.value.translation_key == "tariff_rate_invalid"
+    coord.client.site_tariff_update.assert_not_awaited()
