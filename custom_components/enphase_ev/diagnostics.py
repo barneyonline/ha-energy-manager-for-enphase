@@ -16,6 +16,7 @@ from .energy import SiteEnergyFlow
 from .evse_status_health import async_load_status_history
 from .log_redaction import redact_text
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
+from .evse_runtime import smart_charging_attributes
 from .scalar_helpers import coerce_snapshot_bool
 
 DIAGNOSTIC_CAPTURE_ERRORS = (RuntimeError, TypeError, ValueError, AttributeError)
@@ -957,6 +958,8 @@ async def async_get_device_diagnostics(
     except RuntimeError:
         pass
     snapshot = (coord.data or {}).get(sn) if coord else None
+    if snapshot and coord:
+        snapshot = {**snapshot, **smart_charging_attributes(coord, sn)}
     return _redact_diagnostics_payload(
         {"serial": sn, "snapshot": snapshot or {}},
         site_ids=site_ids,

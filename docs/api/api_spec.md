@@ -6515,6 +6515,17 @@ The Enlighten portal sent the parameter on both preference reads and writes.
 The integration requests this representation and continues to derive mode
 availability from the returned entries, not from the query parameter itself.
 
+The integration reads two optional fields from `data.modes.smartCharging` on
+this same GET. It validates each field independently of `enabled` and `isHidden`.
+
+| Field | Charge Mode sensor attribute | Interpretation |
+| --- | --- | --- |
+| `goalsEnabled` | `smart_charging_goals_enabled` | Finite JSON number, preserved as reported. Captures show 0 and 1. Its precise meaning is unknown. |
+| `defaultGoalAdded` | `smart_charging_default_goal_added` | JSON boolean indicating whether Enphase reports a default goal added. |
+
+Missing, null or malformed fields become `null` independently. Neither field
+describes a schedule, departure time or energy target.
+
 ### 4.2 Set Charge Mode
 ```
 PUT /service/evse_scheduler/api/v1/iqevc/charging-mode/<site_id>/<sn>/preference?goalBasedAbFlag=true

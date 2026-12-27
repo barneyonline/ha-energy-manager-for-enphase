@@ -2008,6 +2008,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
             self._topology_listeners = [Mock()]
             self.schedule_sync = schedule_sync
             self.evse_runtime = SimpleNamespace(
+                prune_smart_charging_goals=Mock(),
                 cancel_charger_read_expiry=Mock(),
                 invalidate_amp_restart_intents=Mock(),
                 prune_runtime_caches=Mock(),
@@ -2033,6 +2034,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
         asyncio.gather(auth_refresh_task, return_exceptions=True), timeout=2
     )
 
+    coord.evse_runtime.prune_smart_charging_goals.assert_called_with(set())
     coord.evse_runtime.cancel_charger_read_expiry.assert_called()
     schedule_sync.async_stop.assert_awaited_once()
     assert warmup_task.cancelled

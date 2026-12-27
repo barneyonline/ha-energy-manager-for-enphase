@@ -1077,6 +1077,7 @@ class EnphaseCoordinator(
         object.__setattr__(self, "inventory_state", InventoryState())
         object.__setattr__(self, "heatpump_state", HeatpumpState())
         self.evse_runtime = EvseRuntime(self)
+        self.client.goal_observation = self.evse_runtime.goal_observation
         # Compatibility alias; the EVSE runtime owns the mutable caches.
         object.__setattr__(self, "evse_state", self.evse_runtime.state)
         self.battery_runtime = BatteryRuntime(
@@ -1320,6 +1321,7 @@ class EnphaseCoordinator(
         """Prevent new publications from this lifecycle and release its observers."""
 
         self._runtime_stopped = True
+        self.evse_runtime.prune_smart_charging_goals(set())
         self.evse_runtime.cancel_charger_read_expiry()
         if self.startup_readiness is not None:
             self.startup_readiness.stop()
@@ -1399,6 +1401,7 @@ class EnphaseCoordinator(
         charger_data = {
             serial: {
                 **payload,
+                "smart_charging_goals": self.evse_runtime.goal_values(serial),
                 "charge_mode_solar_modes": self.evse_runtime.resolve_charge_mode_solar_choices(
                     serial, payload
                 ).effective,
