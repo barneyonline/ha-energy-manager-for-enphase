@@ -814,6 +814,19 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   polls or during transport failures. Missing and unsettled responses clear
   the reading immediately and start another five-minute interval. Pending local
   commands bypass the cache for their own key while respecting charger backoff.
+  [Charge Mode publication](charging-modes.md) separates command intent,
+  preference and operation per serial. The coordinator builds `charge_mode_pref`
+  from scheduler enrichment (including reusable cache), then Green schedule
+  type, fresh cache and finally a recent single-device battery profile.
+  A Smart window alone cannot synthesize Smart. Explicit status preferences
+  can feed the control readback directly even when the snapshot preference
+  is absent. The sensor publishes the snapshot attributes independently of
+  its readback-first state. The selector also checks solar choice evidence
+  and can have an unknown selection for an inferred mode.
+  Status owns `charge_mode` and the first window summary. Normal Summary enrichment
+  can supply current limits. The outage fallback supplies read-only observations.
+  Neither confirms a strategy.
+  Neither a different operating value nor a window transition is a command.
   Scheduler preference reads retain each charger's visible Smart/Green choices
   separately from its enabled mode. Charge Mode selects use those choices during
   Manual/Scheduled intervals, preserving the distinct scheduler write values.
@@ -861,7 +874,7 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   after its existing lookup cache expires. Automatic resume bypasses the cache
   and requires a fresh Manual Charging readback before dispatch. A newer
   charger-status response invalidates an automatic start that is still pending.
-  The System Profile and Charge Mode selects display the requested option while
+  The System Profile and Charge Mode selects normally display the requested option while
   their own control updates are pending. Their read-only sensors continue to
   show confirmed values. A failed, cancelled, or unconfirmed update returns
   the select to the confirmed value.
@@ -1572,7 +1585,7 @@ entry to another site. Platform setup uses a separate runtime accessor.
 
 ## Schedule Editing And Sync
 
-EVSE schedules use Home Assistant schedule helpers through `schedule_sync.py`. The sync layer mirrors Enphase scheduler slots into helper entities and pushes helper changes back to Enphase. It keeps server timestamps as optimistic concurrency metadata and refreshes shortly after writes because scheduler reads can lag writes.
+`schedule_sync.py` caches Enphase slots for the charger editor and removes legacy schedule helpers. This slot list is independent of the `sch_d` window summary in charger status. It keeps server timestamps as optimistic concurrency metadata and refreshes shortly after writes because scheduler reads can lag writes.
 
 Schedule sync applies accepted reads and revokes failed chargers' edit authority
 before notifying the editor once per batch. If the batch confirms pending

@@ -1,8 +1,9 @@
 # Smart Charging goals on the Charge Mode sensor
 
 The **Charge Mode** select lists available choices and can show a pending request.
-On the IQ EV Charger **Charge Mode** sensor, `requested_mode` identifies a pending
-selection, `preferred_mode` gives the resolved preference and `effective_mode`
+On the IQ EV Charger **Charge Mode** sensor, `requested_mode` records an outstanding
+[mode request](charging-modes.md) that can outlast pending status.
+`preferred_mode` gives the resolved preference and `effective_mode`
 describes operation. For example, Smart can be preferred while Green is effective.
 None of these values establishes whether a goal exists.
 
