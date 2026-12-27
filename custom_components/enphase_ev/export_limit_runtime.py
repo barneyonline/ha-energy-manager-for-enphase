@@ -38,6 +38,7 @@ from .api_client.export_limit_surface import (
     InvalidExportLimitForm,
     form_matches_configuration,
     export_limit_read_scope,
+    export_limit_read_stage,
 )
 from .cloud_retry import (
     retry_after_delay,
@@ -271,6 +272,12 @@ class ExportLimitRuntime:
         self._task: asyncio.Task[None] | None = None
         self._stopped = False
         self._read_failures = 0
+        self._read_count = 0
+        self._last_request_utc: str | None = None
+        self._last_success_utc: str | None = None
+        self._last_failure_utc: str | None = None
+        self._last_failure: dict[str, str | int] = {}
+        self._consecutive_failures = 0
         self._read_error: dict[str, str | int] | None = None
         self._retry_at = 0.0
         self._write_retry_at = 0.0
@@ -603,11 +610,36 @@ class ExportLimitRuntime:
             "gateway_identity_verified": self._gateway_verified,
         }
 
+    def read_health(self) -> dict[str, object]:
+        """Report complete readbacks independently of write and retry state."""
+        active = self._consecutive_failures > 0
+        failure = self._last_failure
+        reason = failure.get("status", failure.get("reason"))
+        return {
+            "request_count": self._read_count,
+            "last_request_utc": self._last_request_utc,
+            "last_success_utc": self._last_success_utc,
+            "last_failure_utc": self._last_failure_utc,
+            "last_failure": dict(failure) or None,
+            "consecutive_failures": self._consecutive_failures,
+            "last_error": f"{failure['stage']} ({reason})" if active else None,
+            "next_retry_utc": self._next_retry if active else None,
+            "degraded": active,
+        }
+
+    def _note_read_failure(self) -> None:
+        """Retain only the stage and status or exception class for a failed read."""
+        if export_limit_read_stage.get() is not None:
+            self._consecutive_failures += 1
+            self._last_failure_utc = datetime.now(timezone.utc).isoformat()
+            self._last_failure = dict(self._read_error or {})
+
     def diagnostics(self) -> dict[str, object]:
         """Describe the independent reads without exposing the gateway or its settings."""
         return {
             "gateway_identity_verified": self._gateway_verified,
             "portal_summary": self._portal_summary,
+            **({"read_health": self.read_health()} if self.enabled else {}),
             **(
                 {"read_error": self._read_error}
                 if self._read_error and "status" in self._read_error
@@ -952,7 +984,8 @@ class ExportLimitRuntime:
             type(err).__name__,
             getattr(err, "status", None),
         )
-        status = self._set_read_error(stage, err)
+        status = self._set_read_error(export_limit_read_stage.get() or stage, err)
+        self._note_read_failure()
         provider_delay = retry_after_delay(err) or 0.0
         self._schedule_read_retry(provider_delay, background=background)
         # The settings service can return 404 while the gateway still exists.
@@ -976,7 +1009,10 @@ class ExportLimitRuntime:
         self._require_enabled()
         previous = self.snapshot
         try:
-            await self._read_settings(require_gateway_identity, background, recheck)
+            self._read_count += 1
+            self._last_request_utc = datetime.now(timezone.utc).isoformat()
+            with export_limit_read_stage.set("settings"):
+                await self._read_settings(require_gateway_identity, background, recheck)
         finally:
             # Equal settings can still carry a newer verification time or serial.
             if self._is_active() and self.snapshot is not previous:
@@ -997,6 +1033,7 @@ class ExportLimitRuntime:
     def _identity_failure(self, reason: str, *, background: bool = False) -> None:
         """Expose an unsuccessful identity check even after a successful HTTP read."""
         self._read_error = {"stage": "gateway identity", "reason": reason}
+        self._note_read_failure()
         self._schedule_read_retry(0.0, background=background)
         self._expire_readback()
 
@@ -1015,6 +1052,7 @@ class ExportLimitRuntime:
             self._handle_read_error("settings", err, background=background)
             raise
         # A single settings row can still belong to a replaced gateway.
+        export_limit_read_stage.set("gateway identity")
         try:
             identity = await self._active_gateway(
                 serial=payload.serial if isinstance(payload, SiteLimit) else None
@@ -1064,6 +1102,10 @@ class ExportLimitRuntime:
                 fail("export_limit_unavailable")
         else:
             self.last_readback = time.time()
+            self._last_success_utc = datetime.fromtimestamp(
+                self.last_readback, timezone.utc
+            ).isoformat()
+            self._consecutive_failures = 0
             self._readback_deadline = (
                 self.coordinator.hass.loop.time() + _MAX_READBACK_AGE
             )

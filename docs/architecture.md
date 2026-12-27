@@ -245,6 +245,20 @@ A background HTTP 404 from the settings service uses the same ten-minute
 expiry. A 404 during gateway identification or an explicit refresh clears
 the reading immediately. The optional `coordinator.export_limit.read_error`
 diagnostic records only the stage and HTTP status. It clears on recovery.
+
+With controls enabled, `coordinator.export_limit.read_health` in the diagnostics
+download and the `export_limit` attribute on Service Status describe the current
+runtime. Each settings readback counts once, including verification before or
+after a write. A fallback within that readback adds no attempt. Polls skipped
+during cooldown, separate form and submission requests and the final
+gateway-only write guard are excluded. Only a verified readback records success.
+An active failure adds `export_limit` to the degraded services, endpoint details
+and applicable retry schedule without contributing to a site-wide outage.
+Recovery clears the active error and streak. The last failure and its UTC time
+survive recovery in memory until entry reload or restart. The stage distinguishes
+`settings`, `activation auth`, `oauth`, `site_config` and `gateway identity`.
+Failure details contain only a status code, exception class or fixed reason.
+No request or response content is retained in these fields.
 The Export Limit sensor, dropdown and IQ Gateway Update Status publish each
 successful readback timestamp, even when the limit stays the same. Recorder
 excludes the top-level timestamp on the sensor and dropdown. The status

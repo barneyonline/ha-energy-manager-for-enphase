@@ -749,6 +749,7 @@ async def test_unreachable_activation_does_not_block_read_prepare_or_write(runti
     assert runtime.diagnostics() == {
         "gateway_identity_verified": True,
         "portal_summary": "not_configured",
+        "read_health": ANY,
     }
     snapshot = await runtime.async_prepare()
     assert runtime.write_access_available
@@ -5430,6 +5431,7 @@ async def test_transient_poll_retains_only_verified_readback(
     assert runtime.diagnostics() == {
         "gateway_identity_verified": False,
         "portal_summary": None,
+        "read_health": ANY,
     }
     assert runtime.last_readback == stamp
     timer = runtime._readback_timer
@@ -7080,7 +7082,8 @@ def test_activation_status_rejects_invalid_gateway(bucket, change):
 
 
 @pytest.mark.parametrize(
-    "mode", ["direct", "site", "throttled", "ambiguous", "conflict"]
+    "mode",
+    ["direct", "site", "throttled", "ambiguous", "conflict", "oauth", "site_config"],
 )
 async def test_activation_status_http_fallback(
     runtime, monkeypatch, loopback_sockets, mode
@@ -7104,7 +7107,7 @@ async def test_activation_status_http_fallback(
         calls.append(request.path)
         if request.path == settings:
             assert request.method == "POST" and await request.json() == {}
-            if mode == "site":
+            if mode in ("site", "oauth", "site_config"):
                 return web.Response(status=404)
             return web.json_response(payload())
         if request.path == inventory:
@@ -7117,10 +7120,14 @@ async def test_activation_status_http_fallback(
                 == request.headers["enlm-token"]
                 == "manager"
             )
+            if mode == "oauth":
+                return web.Response(status=503)
             return web.Response(text="one.two.three")
         assert request.headers["Authorization"] == "Bearer one.two.three"
         assert "enlm-token" not in request.headers
         if request.path == config:
+            if mode == "site_config":
+                return web.Response(status=503)
             data = activation_payload()
             data["pel_settings_config"]["data"]["limit_value_W"] = 5000
             return web.json_response(data)
@@ -7162,6 +7169,18 @@ async def test_activation_status_http_fallback(
         client.async_get_export_limit_gateway.side_effect = (
             http.async_get_export_limit_gateway
         )
+        if mode in ("oauth", "site_config"):
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_refresh(background=True)
+            health = runtime.diagnostics()["read_health"]
+            assert health["request_count"] == 1
+            assert health["last_failure"] == {"stage": mode, "status": 503}
+            assert runtime.attributes()["read_error"] == health["last_failure"]
+            assert calls == [settings, exchange] + (
+                [config] if mode == "site_config" else []
+            )
+            client.async_set_export_limit.assert_not_awaited()
+            return
         if mode == "conflict":
             with pytest.raises(ServiceValidationError):
                 await runtime.async_apply(0, confirm=True)
@@ -7170,6 +7189,10 @@ async def test_activation_status_http_fallback(
             with pytest.raises(ServiceValidationError) as error:
                 await runtime.async_refresh(background=True)
             assert runtime.snapshot is None
+            assert (
+                runtime.diagnostics()["read_health"]["last_failure"]["stage"]
+                == "gateway identity"
+            )
             if mode == "throttled":
                 assert retry_after_delay(error.value) == 900
                 assert runtime._poll_delay() > 890
@@ -7432,6 +7455,9 @@ async def test_cold_activation_bootstrap_respects_display_and_cooldown(
             try:
                 await restored.async_start()
                 assert not restored.attributes()["gateway_identity_verified"]
+                assert (
+                    restored.read_health()["last_failure"]["stage"] == "activation auth"
+                )
                 if failure == "denied":
                     assert restored.snapshot is None
                     assert await restored._display_store.async_load() is None
@@ -7489,3 +7515,74 @@ async def test_activation_retry_after_survives_idle_restart(
             assert "read_retry_at_utc" not in await restored._display_store.async_load()
         finally:
             restored.stop()
+
+
+async def test_export_limit_service_status_and_recovery(
+    runtime, coordinator_factory, hass
+):
+    from custom_components.enphase_ev import diagnostics
+    from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
+
+    coord = coordinator_factory(serials=[])
+    assert "export_limit" not in coord.collect_site_metrics()["endpoint_family_health"]
+    disabled = EnphaseSiteServiceStatusSensor(coord)
+    disabled.hass = hass
+    await disabled.async_added_to_hass()
+    assert "export_limit" not in disabled.extra_state_attributes
+    await disabled.async_internal_will_remove_from_hass()
+    coord.export_limit_runtime = runtime
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    sensor.hass = hass
+    sensor.async_write_ha_state = Mock()
+    await sensor.async_added_to_hass()
+    try:
+        assert sensor.native_value == "ok"
+        await runtime.async_refresh(background=True)
+        read = runtime.coordinator.client.async_get_export_limit_settings
+        read.side_effect = TimeoutError("private-url-and-credential")
+        for count in (1, 2):
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_refresh(background=True)
+            assert sensor.native_value == "degraded"
+            attrs = sensor.extra_state_attributes
+            assert attrs["degraded_services"] == ["export_limit"]
+            assert attrs["degraded_endpoint_families"] == ["export_limit"]
+            health = attrs["export_limit"]
+            assert health["consecutive_failures"] == count
+            assert health["request_count"] == count + 1
+            assert health["last_failure"] == {
+                "stage": "settings",
+                "reason": "TimeoutError",
+            }
+            assert health["last_failure_utc"] and health["last_success_utc"]
+            assert (
+                attrs["endpoint_failure_details"]["export_limit"]["retry_utc"]
+                == attrs["retry_schedule"]["export_limit"]
+            )
+            assert "private-url" not in str(attrs)
+            await runtime.async_refresh(background=True)
+            assert runtime.diagnostics()["read_health"] == health
+            runtime._retry_at = 0
+        read.side_effect = None
+        await runtime.async_refresh(background=True)
+        assert sensor.native_value == "ok"
+        attrs = sensor.extra_state_attributes
+        assert "export_limit" not in attrs["retry_schedule"]
+        assert "export_limit" not in attrs["endpoint_failure_details"]
+        recovered = attrs["export_limit"]
+        assert recovered["consecutive_failures"] == 0
+        assert recovered["last_failure"] == health["last_failure"]
+        assert recovered["last_failure_utc"] == health["last_failure_utc"]
+        assert recovered["last_success_utc"] >= health["last_success_utc"]
+        assert recovered["request_count"] == 4
+        assert recovered["last_error"] is None
+        assert recovered["next_retry_utc"] is None
+        entry = runtime.coordinator.config_entry
+        entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+        diag = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
+        assert diag["coordinator"]["export_limit"]["read_health"] == recovered
+        assert "private-url" not in str(diag)
+        assert "test-envoy" not in str(recovered)
+        runtime.coordinator.client.async_set_export_limit.assert_not_awaited()
+    finally:
+        await sensor.async_internal_will_remove_from_hass()
