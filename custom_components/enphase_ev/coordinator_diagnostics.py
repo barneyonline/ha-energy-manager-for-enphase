@@ -203,6 +203,12 @@ class CoordinatorDiagnostics:
             filtered["degraded_services"] = [
                 service for service in degraded_services if service != "hems_auth"
             ]
+        schedule = filtered.get("retry_schedule")
+        if isinstance(schedule, dict) and "hems_auth" in schedule:
+            remaining = dict(schedule)
+            remaining.pop("hems_auth")
+            filtered["retry_schedule"] = remaining
+            filtered["next_retry_utc"] = min(remaining.values(), default=None)
         return filtered
 
     def _create_site_metrics_issue(
@@ -522,6 +528,7 @@ class CoordinatorDiagnostics:
             tariff_available = not tariff_degraded
 
         hems_auth_backoff_remaining_s = coord._hems_auth_backoff_remaining_s()
+        hems = coord.hems_service_status()
         readiness = getattr(coord, "startup_readiness", None)
         metrics: dict[str, object] = {
             "site_id": coord.site_id,
@@ -625,19 +632,15 @@ class CoordinatorDiagnostics:
             ),
             "hems_auth_backoff_remaining_s": hems_auth_backoff_remaining_s,
             "hems_auth_circuit_active": hems_auth_backoff_remaining_s is not None,
-            "hems_auth_backoff_until": _iso(
-                getattr(coord, "_hems_auth_backoff_ends_utc", None)
-            ),
-            "hems_auth_failure_count": getattr(coord, "_hems_auth_failure_count", 0),
-            "hems_auth_last_failure_utc": _iso(
-                getattr(coord, "_hems_auth_last_failure_utc", None)
-            ),
+            "hems_auth_backoff_until": _iso(hems.deadline),
+            "hems_auth_failure_count": hems.count,
+            "hems_auth_last_failure_utc": _iso(hems.failed_at),
             "hems_auth_last_success_utc": _iso(
                 getattr(coord, "_hems_auth_last_success_utc", None)
             ),
-            "hems_auth_last_endpoint": getattr(coord, "_hems_auth_last_endpoint", None),
-            "hems_auth_last_status": getattr(coord, "_hems_auth_last_status", None),
-            "hems_auth_last_reason": getattr(coord, "_hems_auth_last_reason", None),
+            "hems_auth_last_endpoint": hems.endpoint,
+            "hems_auth_last_status": hems.status,
+            "hems_auth_last_reason": hems.reason,
             "hems_inventory_polling_enabled": coord._heatpump_hems_polling_enabled(),
             "auth_blocked_active": coord._auth_block_active(),
             "auth_blocked_until": _iso(getattr(coord, "_auth_blocked_until_utc", None)),
@@ -1229,7 +1232,7 @@ class CoordinatorDiagnostics:
         ]
         if tariff_service_status == "degraded":
             degraded_services.append(TARIFF_ENDPOINT_FAMILY)
-        if metrics.get("hems_auth_circuit_active"):
+        if hems.service_retry_utc is not None:
             degraded_services.append("hems_auth")
         degraded_services.extend(
             family
@@ -1264,10 +1267,14 @@ class CoordinatorDiagnostics:
                 )
 
         if hasattr(coord, "cloud_incident"):
-            metrics.update(self.incident_metrics(degraded_services))
+            metrics.update(
+                self.incident_metrics(degraded_services, hems.service_retry_utc)
+            )
         return metrics
 
-    def incident_metrics(self, services: list[str]) -> dict[str, object]:
+    def incident_metrics(
+        self, services: list[str], hems_retry: datetime | None
+    ) -> dict[str, object]:
         """Publish the same identifier-free incident details for Repairs and Service Status."""
         coord = self.coordinator
         now = dt_util.now()
@@ -1276,6 +1283,7 @@ class CoordinatorDiagnostics:
         schedule, suppressed = coord.endpoint_retry_summary(now)
         for service, deadline in (
             ("cloud", coord.backoff_ends_utc),
+            ("hems_auth", hems_retry),
             ("charger_status", coord.evse_status_health.observation.next_retry_utc),
             ("site_energy", getattr(coord.energy, "service_backoff_ends_utc", None)),
             (
@@ -1756,7 +1764,7 @@ class CoordinatorDiagnostics:
             return
         placeholders: dict[str, str] = {}
         backoff_until = coord._format_auth_blocked_until(
-            getattr(coord, "_hems_auth_backoff_ends_utc", None)
+            coord.hems_auth_backoff_ends_utc
         )
         if backoff_until:
             placeholders["backoff_until"] = backoff_until

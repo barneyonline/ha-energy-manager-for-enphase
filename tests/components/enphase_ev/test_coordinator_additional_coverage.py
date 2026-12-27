@@ -4809,7 +4809,7 @@ def test_hems_auth_repair_context_respects_disabled_heatpump_group(
     coord.inventory_view.has_type = MagicMock(return_value=True)
     coord._heatpump_known_present = True  # noqa: SLF001
 
-    assert coord._hems_auth_repair_context_available() is False  # noqa: SLF001
+    assert coord._heatpump_selected_or_established() is False  # noqa: SLF001
     assert coord._note_hems_auth_failure(  # noqa: SLF001
         coord_mod.Unauthorized(),
         endpoint="hems_devices",
@@ -4817,7 +4817,7 @@ def test_hems_auth_repair_context_respects_disabled_heatpump_group(
     assert not mock_issue_registry.created
 
     coord._selected_type_keys = set()  # noqa: SLF001
-    assert coord._hems_auth_repair_context_available() is False  # noqa: SLF001
+    assert coord._heatpump_selected_or_established() is False  # noqa: SLF001
     assert coord._heatpump_hems_polling_enabled() is False  # noqa: SLF001
 
 
@@ -4828,7 +4828,7 @@ def test_hems_auth_repair_context_handles_defensive_fallbacks(
     coord.inventory_view.has_type = MagicMock(side_effect=RuntimeError("bad"))
     coord._heatpump_known_present = True  # noqa: SLF001
 
-    assert coord._hems_auth_repair_context_available() is True  # noqa: SLF001
+    assert coord._heatpump_selected_or_established() is True  # noqa: SLF001
 
     coord = coordinator_factory()
     coord.inventory_view.has_type = MagicMock(side_effect=RuntimeError("bad"))
@@ -4836,12 +4836,12 @@ def test_hems_auth_repair_context_handles_defensive_fallbacks(
         side_effect=RuntimeError("bad")
     )
 
-    assert coord._hems_auth_repair_context_available() is False  # noqa: SLF001
+    assert coord._heatpump_selected_or_established() is False  # noqa: SLF001
 
     coord = coordinator_factory()
     coord.heatpump_runtime.heatpump_entities_established = None
 
-    assert coord._hems_auth_repair_context_available() is False  # noqa: SLF001
+    assert coord._heatpump_selected_or_established() is False  # noqa: SLF001
 
 
 @pytest.mark.asyncio

@@ -190,7 +190,15 @@ from .device_types import (
     parse_type_identifier,
 )
 from .endpoint_policies import EndpointFamilyPolicy, build_endpoint_family_policies
-from .energy import EnergyManager
+from .energy import (
+    DEVICE_LIFETIME_CHANNELS,
+    HEMS_LIFETIME_ENDPOINT,
+    HEMS_SITE_FLOWS,
+    EnergyManager,
+    HemsLifetimeDemand,
+    HemsLifetimeSnapshot,
+    LifetimeAuthPause,
+)
 from .evse_timeseries import EVSETimeseriesManager
 from .evse_feature_flags_runtime import (
     EvseFeatureFlagsRuntime,
@@ -542,6 +550,23 @@ def _power_as_float(raw: object) -> float | None:
         return float(str(raw))
     except (TypeError, ValueError):
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class HemsAuthSnapshot:
+    """Diagnostic pause details with a separate user-facing service deadline.
+
+    The shared circuit takes precedence while active. A lifetime-only pause
+    can remain diagnostic even when it blocks no configured load.
+    """
+
+    deadline: datetime | None
+    endpoint: str | None
+    reason: str | None
+    status: int | None
+    count: int
+    failed_at: datetime | None
+    service_retry_utc: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -1163,6 +1188,7 @@ class EnphaseCoordinator(
             logger=_LOGGER,
             runtime_active=lambda: self.runtime_active,
             summary_invalidator=self.summary.invalidate,
+            hems_lifetime_demand=self._hems_lifetime_demand,
             hems_auth_skip=lambda endpoint: self._skip_hems_polling_due_to_auth_circuit(
                 endpoint=endpoint
             ),
@@ -1474,6 +1500,10 @@ class EnphaseCoordinator(
                 getattr(self.session_history, "service_available", None),
                 getattr(self.evse_timeseries, "service_available", None),
                 self._hems_auth_backoff_remaining_s(clear_expired=False) is not None,
+                getattr(self.energy, "hems_lifetime_snapshot", None),
+                getattr(self.client, "hems_site_supported", None),
+                self.hems_auth_snapshot,
+                self.lifetime_auth_pause,
                 (
                     (
                         summary.publication_health,
@@ -1682,6 +1712,7 @@ class EnphaseCoordinator(
                 summary_invalidator=getattr(
                     getattr(self, "summary", None), "invalidate", None
                 ),
+                hems_lifetime_demand=self._hems_lifetime_demand,
                 hems_auth_skip=lambda endpoint: self._skip_hems_polling_due_to_auth_circuit(
                     endpoint=endpoint
                 ),
@@ -1730,7 +1761,7 @@ class EnphaseCoordinator(
         await self.evse_status_health.async_restore()
         if not self._heatpump_hems_polling_enabled():
             self.inventory_runtime._mark_hems_inventory_polling_disabled()
-            self._clear_disabled_heatpump_hems_auth_state()
+            self._reconcile_hems_auth_selection()
         self.record_setup_phase("snapshot_restore_s", started)
         if not self.cached_reload:
             await self.refresh_runner.async_start_startup_power()
@@ -1873,6 +1904,7 @@ class EnphaseCoordinator(
             normalized_type = normalize_type_key(raw_selected)
             selected = {normalized_type} if normalized_type else set()
         self._selected_type_keys = selected
+        self._reconcile_hems_auth_selection()
         self.site_name = config.get(CONF_SITE_NAME)
 
         for serial in self._serial_order:
@@ -3696,6 +3728,11 @@ class EnphaseCoordinator(
             float | None,
             self._inverter_parameter_success_mono.get(serial, {}).get("power"),
         )
+
+    @property
+    def inverter_inventory_cache_seconds(self) -> float:
+        """Return the normal interval between complete inverter inventories."""
+        return self._endpoint_family_policies["inverter_inventory"].success_ttl_s or 0.0
 
     @property
     def inverter_power_expiry_seconds(self) -> float:
@@ -6858,8 +6895,87 @@ class EnphaseCoordinator(
             return int(err.status), "forbidden" if err.status == 403 else "unauthorized"
         return None
 
-    def _hems_auth_repair_context_available(self) -> bool:
-        """Return True when HEMS auth failures should be surfaced to the user."""
+    def _hems_lifetime_demand(self) -> HemsLifetimeDemand:
+        """Request missing selected loads and independently discovered site flows."""
+        selected = getattr(self, "_selected_type_keys", None)
+        flows = self.discovery_snapshot.known_site_energy_channels()
+        known = frozenset(
+            channel for channel, flow in HEMS_SITE_FLOWS.items() if flow in flows
+        )
+        required = set(known)
+        discovery: set[str] = set()
+        if selected is None:
+            discovery.update(DEVICE_LIFETIME_CHANNELS)
+            if self.serials:
+                required.add("evse")
+        else:
+            if "iqevse" in selected:
+                required.add("evse")
+            # There is no water heater selector.
+            if getattr(self.client, "hems_site_supported", None) is True:
+                discovery.add("water_heater")
+        if self._heatpump_selected_or_established():
+            required.add("heatpump")
+        return HemsLifetimeDemand(frozenset(required), known, frozenset(discovery))
+
+    @property
+    def hems_auth_backoff_ends_utc(self) -> datetime | None:
+        """Return the shared HEMS retry deadline for diagnostics."""
+        return getattr(self, "_hems_auth_backoff_ends_utc", None)
+
+    @property
+    def hems_auth_snapshot(self) -> HemsAuthSnapshot:
+        """Read shared authentication state without modifying retry deadlines."""
+        return HemsAuthSnapshot(
+            self.hems_auth_backoff_ends_utc,
+            getattr(self, "_hems_auth_last_endpoint", None),
+            getattr(self, "_hems_auth_last_reason", None),
+            getattr(self, "_hems_auth_last_status", None),
+            getattr(self, "_hems_auth_failure_count", 0),
+            getattr(self, "_hems_auth_last_failure_utc", None),
+        )
+
+    @property
+    def lifetime_auth_pause(self) -> LifetimeAuthPause | None:
+        """Ignore a past failure once the lifetime endpoint can retry."""
+        pause = getattr(self.energy, "lifetime_auth_pause", None)
+        return pause if isinstance(pause, LifetimeAuthPause) else None
+
+    def hems_service_status(self) -> HemsAuthSnapshot:
+        """Project auth details and the latest retry blocking a required load."""
+        auth = self.hems_auth_snapshot
+        shared = (
+            auth.deadline
+            if self._hems_auth_backoff_remaining_s(clear_expired=False)
+            else None
+        )
+        lifetime = self.lifetime_auth_pause
+        local = lifetime.cooldown.utc_deadline if lifetime else None
+        if shared is None and lifetime is not None:
+            auth = HemsAuthSnapshot(
+                local,
+                HEMS_LIFETIME_ENDPOINT,
+                lifetime.reason,
+                lifetime.status,
+                lifetime.cooldown.failures,
+                lifetime.failed_at,
+            )
+        if (shared is None and local is None) or getattr(
+            self.client, "hems_site_supported", None
+        ) is False:
+            return auth
+        required = self._hems_lifetime_demand().required
+        snapshot = getattr(self.energy, "hems_lifetime_snapshot", None)
+        if isinstance(snapshot, HemsLifetimeSnapshot) and required & snapshot.missing:
+            retry = max((t for t in (shared, local) if t is not None))
+            return replace(auth, service_retry_utc=retry)
+        # Heat Pump inventory and runtime also depend on the shared circuit.
+        return replace(
+            auth, service_retry_utc=shared if "heatpump" in required else None
+        )
+
+    def _heatpump_selected_or_established(self) -> bool:
+        """Use the explicit Heat Pump selection or established legacy devices."""
 
         selected = getattr(self, "_selected_type_keys", None)
         if selected is not None:
@@ -6890,6 +7006,21 @@ class EnphaseCoordinator(
         if selected is None:
             return True
         return any(normalize_type_key(key) == "heatpump" for key in selected)
+
+    def _reconcile_hems_auth_selection(self) -> None:
+        """Reassess lifetime consumers only on setup or a topology change."""
+        demand = self._hems_lifetime_demand()
+        if not (demand.required or demand.discovery):
+            self.energy.clear_lifetime_auth_pause()
+            if self._hems_auth_last_endpoint == HEMS_LIFETIME_ENDPOINT:
+                self._clear_hems_auth_circuit(persist=True, reset_failure_count=True)
+                return
+        if (
+            "heatpump" not in demand.required
+            and self._hems_auth_last_endpoint == HEMS_LIFETIME_ENDPOINT
+        ):
+            self._clear_hems_auth_warning()
+        self._clear_disabled_heatpump_hems_auth_state()
 
     def _clear_disabled_heatpump_hems_auth_state(self) -> None:
         """Clear auth state created only by disabled Heat Pump HEMS endpoints."""
@@ -6930,8 +7061,9 @@ class EnphaseCoordinator(
         self._hems_auth_failure_count = (
             int(getattr(self, "_hems_auth_failure_count", 0) or 0) + 1
         )
-        delay = self._hems_auth_backoff_delay_s()
         now = dt_util.utcnow()
+        # Provider deadlines remain scoped to the endpoint that returned them.
+        delay = self._hems_auth_backoff_delay_s()
         self._hems_auth_last_failure_utc = now
         self._hems_auth_last_endpoint = redact_text(
             endpoint,
@@ -6940,11 +7072,20 @@ class EnphaseCoordinator(
         )
         self._hems_auth_last_status = status
         self._hems_auth_last_reason = reason
-        self._hems_auth_backoff_until = time.monotonic() + delay
-        self._hems_auth_backoff_ends_utc = now + timedelta(seconds=delay)
-        self._last_error = "hems_auth_degraded"
+        self._hems_auth_backoff_until = max(
+            self._hems_auth_backoff_until or 0.0, time.monotonic() + delay
+        )
+        self._hems_auth_backoff_ends_utc = max(
+            self.hems_auth_backoff_ends_utc or now, now + timedelta(seconds=delay)
+        )
+        repair_context_available = self._heatpump_selected_or_established()
+        if endpoint == HEMS_LIFETIME_ENDPOINT:
+            self.energy.note_lifetime_auth_failure(
+                status, reason, self._hems_auth_failure_count, now
+            )
+        if repair_context_available:
+            self._last_error = "hems_auth_degraded"
         self._persist_hems_auth_circuit_state()
-        repair_context_available = self._hems_auth_repair_context_available()
         diagnostics = getattr(self, "diagnostics", None)
         if diagnostics is not None:
             repairs_enabled = bool(
@@ -6976,6 +7117,8 @@ class EnphaseCoordinator(
     def _note_hems_auth_success(self, *, endpoint: str | None = None) -> None:
         """Record successful optional HEMS polling and clear any HEMS auth circuit."""
 
+        if endpoint == HEMS_LIFETIME_ENDPOINT:
+            self.energy.clear_lifetime_auth_pause()
         had_circuit = bool(
             getattr(self, "_hems_auth_backoff_until", None)
             or getattr(self, "_hems_auth_last_reason", None)
@@ -6995,6 +7138,15 @@ class EnphaseCoordinator(
                 redact_site_id(self.site_id),
             )
             self._persist_hems_auth_circuit_state()
+
+    def _clear_hems_auth_warning(self) -> None:
+        """Dismiss the Heat Pump warning without releasing other retry limits."""
+        if getattr(self, "_last_error", None) == "hems_auth_degraded":
+            self._last_error = None
+        diagnostics = getattr(self, "diagnostics", None)
+        clear_issue = getattr(diagnostics, "clear_hems_auth_degraded_issue", None)
+        if callable(clear_issue):
+            clear_issue()
 
     def _clear_hems_auth_circuit(
         self,
@@ -7024,10 +7176,7 @@ class EnphaseCoordinator(
             self._hems_auth_last_reason = None
             self._hems_auth_last_failure_utc = None
             self._hems_auth_failure_count = 0
-        diagnostics = getattr(self, "diagnostics", None)
-        clear_issue = getattr(diagnostics, "clear_hems_auth_degraded_issue", None)
-        if callable(clear_issue):
-            clear_issue()
+        self._clear_hems_auth_warning()
         if persist and had_state:
             self._persist_hems_auth_circuit_state()
 

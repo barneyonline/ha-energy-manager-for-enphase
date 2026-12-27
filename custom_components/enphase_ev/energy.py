@@ -51,8 +51,37 @@ SITE_ENERGY_CACHE_TTL = 300.0
 SITE_ENERGY_FAILURE_BACKOFF_S = 15 * 60
 HEMS_LIFETIME_FAILURE_BACKOFF_S = 60 * 60
 DEVICE_LIFETIME_CHANNELS: tuple[str, ...] = ("evse", "heatpump", "water_heater")
+HEMS_LIFETIME_ENDPOINT = "hems_consumption_lifetime"
+HEMS_SITE_FLOWS = {"evse": "evse_charging", "water_heater": "water_heater"}
 HEMS_DEVICE_CHANNELS_META_KEY = "_hems_device_channels"
 HEMS_DEVICE_METADATA_KEY = "_hems_device_metadata"
+
+
+@dataclass(frozen=True, slots=True)
+class LifetimeAuthPause:
+    """Lifetime request failure retained independently of inventory success."""
+
+    cooldown: ReadCooldown
+    failed_at: datetime
+    status: int | None
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class HemsLifetimeSnapshot:
+    """Primary shortfalls and known site flows awaiting fallback confirmation."""
+
+    missing: frozenset[str] = frozenset()
+    pending_flows: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class HemsLifetimeDemand:
+    """Distinguish site flows and selected devices from speculative discovery."""
+
+    required: frozenset[str]
+    known: frozenset[str]
+    discovery: frozenset[str]
 
 
 def directional_battery_source_is_fresh(source: datetime | None) -> bool:
@@ -140,6 +169,7 @@ class EnergyManager:
         logger: logging.Logger,
         runtime_active: Callable[[], bool] | None = None,
         summary_invalidator: Callable[[], None] | None = None,
+        hems_lifetime_demand: Callable[[], HemsLifetimeDemand] | None = None,
         hems_auth_skip: Callable[[str], bool] | None = None,
         hems_auth_failure: Callable[[BaseException, str], bool] | None = None,
         hems_auth_success: Callable[[str], None] | None = None,
@@ -160,6 +190,9 @@ class EnergyManager:
             runtime_active if runtime_active is not None else (lambda: True)
         )
         self._summary_invalidator = summary_invalidator
+        self._hems_lifetime_demand = hems_lifetime_demand
+        self._hems_lifetime_snapshot = HemsLifetimeSnapshot()
+        self._lifetime_auth_pause: LifetimeAuthPause | None = None
         self._hems_auth_skip = hems_auth_skip
         self._hems_auth_failure = hems_auth_failure
         self._hems_auth_success = hems_auth_success
@@ -219,6 +252,10 @@ class EnergyManager:
         self._hems_lifetime_supported: bool | None = None
         self._hems_lifetime_backoff_until: float | None = None
         self._hems_lifetime_last_error: str | None = None
+
+    @property
+    def hems_lifetime_snapshot(self) -> HemsLifetimeSnapshot:
+        return self._hems_lifetime_snapshot
 
     def _site_energy_cache_age(self) -> float | None:
         """Return the age of the cached site energy payload."""
@@ -1267,6 +1304,27 @@ class EnergyManager:
         }
         return merged
 
+    @property
+    def lifetime_auth_pause(self) -> LifetimeAuthPause | None:
+        """Use the same monotonic expiry as the endpoint request gate."""
+        return (
+            self._lifetime_auth_pause if self._hems_lifetime_backoff_active() else None
+        )
+
+    def note_lifetime_auth_failure(
+        self, status: int | None, reason: str, count: int, failed_at: datetime
+    ) -> None:
+        """Associate the classified failure with the current endpoint cooldown."""
+        cooldown = ReadCooldown.active(self._hems_lifetime_backoff_until, count)
+        if cooldown:
+            self._lifetime_auth_pause = LifetimeAuthPause(
+                cooldown, failed_at, status, reason
+            )
+
+    def clear_lifetime_auth_pause(self) -> None:
+        """Clear failure details without releasing an unrelated retry limit."""
+        self._lifetime_auth_pause = None
+
     def _hems_lifetime_backoff_active(self) -> bool:
         return bool(
             self._hems_lifetime_backoff_until
@@ -1279,6 +1337,7 @@ class EnergyManager:
         self._hems_lifetime_last_error = None
 
     def _note_hems_lifetime_unavailable(self, err: Exception | str | None) -> None:
+        self.clear_lifetime_auth_pause()
         reason = redact_text(err, site_ids=(self.site_id,)) if err else ""
         if not reason:
             reason = "HEMS lifetime unavailable"
@@ -1346,7 +1405,7 @@ class EnergyManager:
     async def _async_read_hems_lifetime(
         self, client: EnergyClient, generation: int
     ) -> dict[str, object] | None:
-        endpoint = "hems_consumption_lifetime"
+        endpoint = HEMS_LIFETIME_ENDPOINT
         fetch = getattr(client, endpoint, None)
         if not callable(fetch):
             return None
@@ -1375,9 +1434,11 @@ class EnergyManager:
         except Exception as err:  # noqa: BLE001
             if not is_current():
                 return None
+            # A successful inventory read may release the shared pause, but
+            # must not cancel the lifetime endpoint's own provider deadline.
+            self._note_hems_lifetime_unavailable(err)
             if self._hems_auth_failure is not None:
                 self._hems_auth_failure(err, endpoint)
-            self._note_hems_lifetime_unavailable(err)
             self._logger.debug(
                 "Optional HEMS lifetime fallback failed for site %s: %s",
                 redact_site_id(self.site_id),
@@ -1564,8 +1625,21 @@ class EnergyManager:
                 channel: self._sum_energy_buckets(payload.get(channel))
                 for channel in DEVICE_LIFETIME_CHANNELS
             }
-            if any(total == 0 for total, _ in device_totals.values()):
+            demand = (
+                self._hems_lifetime_demand()
+                if self._hems_lifetime_demand is not None
+                else HemsLifetimeDemand(
+                    frozenset(DEVICE_LIFETIME_CHANNELS), frozenset(), frozenset()
+                )
+            )
+            missing = frozenset(
+                key for key, (total, _) in device_totals.items() if total == 0
+            )
+            pending_flows = set()
+            if missing & (demand.required | demand.discovery):
                 hems_payload = await self._async_read_hems_lifetime(client, generation)
+                # Preserve evidence, never a stale reading, until a valid answer.
+                pending_flows = {HEMS_SITE_FLOWS[key] for key in missing & demand.known}
                 if hems_payload is not None:
                     raw_hems_source = hems_payload.get("last_report_date")
                     hems_source = self._parse_site_energy_timestamp(raw_hems_source)
@@ -1798,6 +1872,9 @@ class EnergyManager:
         self._record_site_energy_source(source, progress)
         self._mark_service_available()
         if accept:
+            self._hems_lifetime_snapshot = HemsLifetimeSnapshot(
+                missing, frozenset(pending_flows.difference(flows))
+            )
             previous_flows = self.site_energy
             self._directional_battery_report_date = directional_source
             if directional_energy_blocked:

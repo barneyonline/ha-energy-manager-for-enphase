@@ -534,8 +534,14 @@ enforces failure cooldowns and leaves successful read caching to the runtime.
 A successful read with an unchanged gateway report still ages from the original
 report time. The gateway phase map retains its separate six-hour cache.
 
-Solar checks start
-after 30 minutes above the horizon. A working MQTT power feed makes the idle
+Solar checks start after 30 minutes above the horizon. On sites with only
+inventory timestamps, a microinverter report that was fresh when fetched gets
+one inventory cache interval plus the normal 30-minute window, measured from
+the provider timestamp. If dashboard reads delay the cache start, the allowance
+lasts at least until that cache expires. An old report on a new inventory read or an
+established timestamped power feed uses the normal threshold. This exception
+changes only Service Status and does not extend power availability.
+A working MQTT power feed makes the idle
 cloud power fallback irrelevant to that check. Only verified cumulative energy
 is retained on expired reports. Inverter power expires at the earlier of the
 provider sample and local receipt deadlines. A failed settings read blocks
@@ -1842,6 +1848,17 @@ fills. Malformed, future-dated, and regressed HEMS timestamps leave primary
 flows eligible for publication. A HEMS response advances its watermark only
 when it fills a device channel with usable buckets.
 
+For explicit device selections, missing or zero lifetime buckets trigger HEMS
+fallback only for selected chargers or heat pumps, known EV charging or
+water-heating flows, or water-heater discovery on confirmed HEMS sites.
+Failed and paused reads retain known site channels without publishing stale
+readings. Legacy entries retain discovery. Unread primary channels do not
+count as missing when restoring a lifetime authentication pause.
+An optional discovery auth pause remains visible in diagnostics. Cloud Service
+Status reports it only for affected loads and then exposes the endpoint, reason,
+HTTP status, failure count and UTC retry time. Setup checks restored channels before dropping obsolete
+pauses. Reused coordinators also check when the device selection changes.
+
 Site-energy and EVSE timeseries transport/general fetch failures use independent
 transient streaks with local delays of 60, 120, 240 and 480 seconds plus up to
 ten percent positive jitter. From the fifth failure onward, each retry uses
@@ -1861,7 +1878,11 @@ interval while respecting active failure or provider deadlines. Accepted
 payloads and source clocks are retained during errors.
 The HEMS lifetime fallback uses the longer of its one-hour local cooldown, a
 numeric or HTTP-date Retry-After (including wrapped HTTP errors), and any existing
-later deadline. Its authentication circuit remains independent.
+later deadline. Its authentication circuit remains independent. Service Status
+shows the shared deadline in `hems_auth_backoff_until` while that pause is active.
+The `retry_schedule.hems_auth` value gives the later applicable deadline.
+When only the lifetime pause remains, both fields show its deadline. A successful inventory read cannot release the lifetime
+endpoint's own cooldown.
 
 EVSE timeseries registers acquisition ownership for both endpoint families
 before awaiting either. Lifetime callers share one acquisition; daily callers

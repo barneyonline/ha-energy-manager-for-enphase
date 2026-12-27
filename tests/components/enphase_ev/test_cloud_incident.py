@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
+import pytest
 from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev.binary_sensor import (
@@ -424,7 +425,6 @@ async def test_cache_hits_never_log_recovery(coordinator_factory, caplog):
 async def test_partial_inventory_and_new_charger_rows(coordinator_factory, monkeypatch):
     from homeassistant.helpers.update_coordinator import UpdateFailed
     from dataclasses import FrozenInstanceError
-    import pytest
 
     coord = coordinator_factory(serials=["EVSE"])
     now = dt_util.utcnow()
@@ -550,3 +550,92 @@ async def test_gateway_inventory_refresh_prevents_false_degradation(
     elapsed += 601
     await poll()
     assert coord.client.devices_inventory.await_count == 4
+
+
+def _inverter_clock_site(coordinator_factory, hass, monkeypatch):
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    hass.states.async_set("sun.sun", "above_horizon")
+    stamp = dt_util.utcnow().replace(microsecond=0) + timedelta(seconds=1)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: stamp)
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "inverters": [{"serial_number": "INV-A", "last_report": stamp.isoformat()}]
+        }
+    )
+    coord.client.inverter_status = AsyncMock(return_value={})
+    coord.client.system_dashboard_envoy_inverters = None
+    coord.client.system_dashboard_master_data = AsyncMock(
+        return_value={"parameters": [{"id": "power"}]}
+    )
+    return coord, stamp
+
+
+@pytest.mark.parametrize("report_age", [332, 1790])
+async def test_inventory_only_inverter_clock_matches_cache(
+    coordinator_factory, hass, monkeypatch, site_retry_clock, report_age
+):
+    """A healthy cached report must not reproduce discussion #1156."""
+    coord, stamp = _inverter_clock_site(coordinator_factory, hass, monkeypatch)
+    acquired = stamp + timedelta(seconds=report_age)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: acquired)
+
+    async def delayed_power(*args, **kwargs):
+        # Telemetry may finish after the inventory report crosses 30 minutes.
+        finished = dt_util.utcnow() + timedelta(seconds=12)
+        monkeypatch.setattr(dt_util, "utcnow", lambda: finished)
+        return {"intervals": [{"serial_number": "INV-A", "value": 42}]}
+
+    coord.client.system_dashboard_parameter_view = AsyncMock(side_effect=delayed_power)
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.microinverter_inventory_summary()["latest_reported"] == stamp
+    assert coord.inventory_runtime.inventory_only_report_received_utc == acquired
+    later = stamp + timedelta(hours=1, minutes=1, seconds=19)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: later)
+    coord.observe_cloud_incident(coord.data)
+    status = EnphaseSiteServiceStatusSensor(coord)
+    assert status.native_value == "ok"
+    assert "microinverters" not in status.extra_state_attributes["stale_sources"]
+    expiry = max(
+        stamp + timedelta(hours=6, minutes=30),
+        acquired + timedelta(hours=6, seconds=12),
+    )
+    assert "microinverters" not in stale_sources(
+        coord, expiry - timedelta(seconds=1), coord.data
+    )
+    assert (
+        stale_sources(coord, expiry, coord.data)["microinverters"] == stamp.isoformat()
+    )
+    # A new successful inventory that still has the old clock cannot renew it.
+    coord.client.inverters_inventory.assert_awaited_once()
+    site_retry_clock.value += 21601
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.client.inverters_inventory.await_count == 2
+    coord.observe_cloud_incident(coord.data)
+    status = EnphaseSiteServiceStatusSensor(coord)
+    assert status.native_value == "degraded"
+    assert (
+        status.extra_state_attributes["stale_sources"]["microinverters"]
+        == stamp.isoformat()
+    )
+
+
+async def test_timestamped_inverter_power_keeps_normal_expiry(
+    coordinator_factory, hass, monkeypatch
+):
+    coord, stamp = _inverter_clock_site(coordinator_factory, hass, monkeypatch)
+    coord.client.system_dashboard_parameter_view = AsyncMock(
+        return_value={
+            "intervals": [
+                {"serial_number": "INV-A", "value": 0, "timestamp": stamp.isoformat()}
+            ]
+        }
+    )
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.inventory_runtime.inventory_only_report_received_utc is None
+    assert (
+        stale_sources(coord, stamp + timedelta(minutes=30), coord.data)[
+            "microinverters"
+        ]
+        == stamp.isoformat()
+    )
