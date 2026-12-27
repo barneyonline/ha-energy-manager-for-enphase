@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: service-status
-  cancel-in-progress: true
+  # Let the active check sign out and publish its retry deadline.
+  cancel-in-progress: false
 
 jobs:
   check:

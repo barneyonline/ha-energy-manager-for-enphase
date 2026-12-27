@@ -6,6 +6,20 @@ results can differ across regions, permissions and equipment. It reads cloud
 data without changing device settings. The charger configuration request also
 asks for `DefaultChargeLevel`. The livestream probe requests authorisation only.
 
+## Monitor sessions
+
+Each check uses a fresh in-memory cookie jar. After a successful login it
+requests `GET /logout` with that run's latest cookies, including on early
+returns and Python exceptions. Scheduled runs wait for an active check to
+finish. A forced termination can still prevent sign-out.
+
+A rejected login (401 or 403), a session-limit message, or a failed logout
+pauses new monitor logins for at least six hours. A longer server retry
+deadline takes precedence. The next run reads the deadline from published
+`history.json`. No credentials are saved in history. A cleanup warning in
+Actions is separate from the measured service results. A successful HTTP
+response cannot confirm when Enphase releases a session slot.
+
 ## Badge and history
 
 The [history page](https://github.com/barneyonline/ha-energy-manager-for-enphase/wiki/Service-Status-History)
