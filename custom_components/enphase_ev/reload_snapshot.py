@@ -134,6 +134,7 @@ class ReloadCooldowns:
     site_energy: ReadCooldown | None = None
     timeseries: tuple[tuple[str, ReadCooldown], ...] = ()
     charger_config: tuple[tuple[str, float], ...] = ()
+    charge_mode: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

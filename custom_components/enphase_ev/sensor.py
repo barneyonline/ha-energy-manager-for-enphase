@@ -2799,6 +2799,7 @@ class EnphaseChargeModeSensor(EnphaseBaseEntity, SensorEntity):  # type: ignore[
     def extra_state_attributes(self) -> Any:
         return {
             "requested_mode": self._requested_mode,
+            **self._coord.evse_runtime.charge_mode_failure_attributes(self._sn),
             **smart_charging_attributes(self._coord, self._sn),
             "preferred_mode": self.data.get("charge_mode_pref"),
             "effective_mode": self.data.get("charge_mode"),
@@ -3503,6 +3504,7 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
         {
             "degraded_services",
             "degraded_endpoint_families",
+            "export_limit",
             "endpoint_failure_details",
             *_HEMS_AUTH_TEXT_ATTRIBUTES,
             *_HEMS_AUTH_VALUE_ATTRIBUTES,
@@ -3525,6 +3527,17 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
     def available(self) -> bool:
         """Keep the diagnostic visible even when a core refresh fails."""
         return True
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        runtime = getattr(self._coord, "export_limit_runtime", None)
+        if isinstance(runtime, ExportLimitRuntime) and runtime.enabled:
+            self.async_on_remove(
+                runtime.async_add_listener(
+                    self._handle_coordinator_update, include_readback=True
+                )
+            )
+            self._metrics_snapshot = self._read_metrics()
 
     def _read_metrics(self) -> dict[str, object] | None:
         collect_site_metrics = getattr(self._coord, "collect_site_metrics", None)
@@ -3619,6 +3632,9 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             "metrics_available": metrics_available,
             "endpoint_failure_details": failure_details,
         }
+        health = metrics.get("endpoint_family_health")
+        if isinstance(health, dict) and "export_limit" in health:
+            attrs["export_limit"] = health["export_limit"]
         if "hems_auth" in degraded_services:
             for key in _HEMS_AUTH_TEXT_ATTRIBUTES:
                 attrs[key] = (

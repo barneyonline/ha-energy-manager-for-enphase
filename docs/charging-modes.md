@@ -10,8 +10,10 @@ Manual and Scheduled are standard options. Check the dropdown for this
 charger's solar choices. Older chargers may lack Smart. Green is the default
 when there is no solar choice information or other hint. Hidden entries do
 not advertise choices, though a current or pending value can still appear.
-The selector needs a ready scheduler. After a cached reload it also needs
-fresh scheduler evidence for that charger.
+A temporary preference endpoint failure disables the affected selector
+until Enphase confirms a mode for that charger. Green Charging settings
+and other chargers recover independently. After a cached reload the
+selector also needs fresh preference evidence for that charger.
 
 ## Smart selected, Green reported
 
@@ -54,8 +56,8 @@ tracks that investigation.
 Changes in the Enphase App appear through cloud refreshes. The scheduler
 preference cache lasts five minutes and can renew early in anticipation of
 the next poll. Explicit preference fields in status can avoid a lookup.
-Confirmation accelerates reads for up to ten minutes, subject to scheduler
-backoff. Delays, failed reads and different sample times can leave the last
+Confirmation accelerates reads for up to ten minutes, subject to each charger’s
+preference retry deadline. Delays, failed reads and different sample times can leave the last
 value, a fallback or no value. There is no fixed app-to-display delay.
 The same rules apply with and without an IQ Gateway.
 
@@ -67,6 +69,8 @@ Check entity availability first. An unavailable entity may lack attributes.
 | Attribute | Meaning | Source | Example | Availability or fallback | Automation use |
 | --- | --- | --- | --- | --- | --- |
 | `requested_mode` | Outstanding local intent | Charger command tracking | `SMART_CHARGING` | Null without a tracked request, can survive timeout | Pair with Update Status |
+| `preference_readback_stale` | Preference confirmation is unavailable | Failed preference request | `true` | Present only during recovery | Wait for the selector to recover |
+| `last_confirmed_mode` | Last confirmed scheduler preference | Earlier readback | `MANUAL_CHARGING` | Only during recovery, null without a cached reading | Historical reference only |
 | `preferred_mode` | Resolved strategy | Scheduler response or cache | `SMART_CHARGING` | Can use a Green window hint, cached mode or single-charger profile, otherwise null | Check configured strategy with fallback caveat |
 | `effective_mode` | Operating value | Charger status mode, then embedded mode fields | `GREEN_CHARGING` | Can copy preference or infer `IMMEDIATE` / `IDLE` from charging state | Observe changes, avoid inferring power |
 | `charge_mode_supported` | General mode capability | Resolved preference or embedded mode/window evidence | `true` | Falls back to feature flag, then null | Check selector options for specific support |

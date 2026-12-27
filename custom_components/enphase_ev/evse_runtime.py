@@ -417,6 +417,7 @@ class EvseRuntime:
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
         self._profile_revision = object()
         self._charge_mode_submitting: dict[str, asyncio.Event] = {}
+        self._charge_mode_retry_at: dict[str, float] = {}
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
         self._phase_readbacks: dict[str, tuple[bool | None, float]] = {}
@@ -576,6 +577,7 @@ class EvseRuntime:
                 (serial, name)
                 for serial in data
                 for name, is_ready in (
+                    ("charge_mode", self.charge_mode_control_ready),
                     ("app_authentication", self.app_auth_control_ready),
                     ("rfid_authentication", self.rfid_auth_control_ready),
                 )
@@ -1023,6 +1025,7 @@ class EvseRuntime:
             self._auto_resume_evidence,
             self._session_starts,
             self._auto_resume_retry_at,
+            self._charge_mode_retry_at,
             self._charge_mode_scheduler_received_at,
             self._phase_readbacks,
             self._charge_mode_status_readbacks,
@@ -1255,7 +1258,10 @@ class EvseRuntime:
     def _auto_resume_blocked(self, sn: str) -> bool:
         if time.monotonic() < self._auto_resume_retry_at.get(sn, 0.0):
             return True
-        if self.coordinator.scheduler_backoff_active():
+        if (
+            sn in self._charge_mode_retry_at
+            or self.coordinator.scheduler_backoff_active()
+        ):
             return True
         evidence = self._auto_resume_evidence.get(sn)
         cached = self.cached_charge_mode_preference(sn)
@@ -2610,7 +2616,7 @@ class EvseRuntime:
         # A read started under the previous profile must not win the cache race.
         self._profile_revision = revision = object()
         serials = coord.iter_serials()
-        if not serials or coord.scheduler_backoff_active():
+        if not serials:
             return
 
         async def refresh() -> None:
@@ -2629,10 +2635,7 @@ class EvseRuntime:
                     for _ in range(2):
                         if submission := self._charge_mode_submitting.get(sn):
                             await submission.wait()
-                        if (
-                            coord.scheduler_backoff_active()
-                            or self._profile_revision is not revision
-                        ):
+                        if self._profile_revision is not revision:
                             return
                         status = self._charge_mode_status_readbacks.get(sn)
                         pending = self.state._charge_mode_pending.get(sn)
@@ -2654,19 +2657,41 @@ class EvseRuntime:
             )
         )
 
+    def _note_charge_mode_failure(self, sn: str, err: Exception) -> None:
+        """Retry on a regular poll without stalling other scheduler endpoints."""
+        interval = max(60, self.slow_interval_floor())
+        delay = interval * (2 if sn in self._charge_mode_retry_at else 1)
+        retry = max(float(delay), retry_after_delay(err) or 0.0)
+        self._charge_mode_retry_at[sn] = max(
+            self._charge_mode_retry_at.get(sn, 0.0), time.monotonic() + retry
+        )
+        _LOGGER.debug(
+            "Charge mode unavailable for %s, retry in %s seconds",
+            redact_identifier(sn),
+            retry,
+        )
+
+    def charge_mode_failure_attributes(self, sn: str) -> dict[str, object]:
+        """Keep historical preference separate from current control evidence."""
+        if sn not in self._charge_mode_retry_at:
+            return {}
+        cached = self.state._charge_mode_cache.get(sn)
+        return {
+            "preference_readback_stale": True,
+            "last_confirmed_mode": cached[0] if cached else None,
+        }
+
     @control_readback("evse:charge_mode")
     async def async_get_charge_mode(
         self, sn: str, *, force_read: bool = False
     ) -> str | None:
         pending = self.state._charge_mode_pending.get(sn)
         cached = self.cached_charge_mode_preference(sn)
+        if time.monotonic() < self._charge_mode_retry_at.get(sn, 0.0):
+            return None
         if sn in self._charge_mode_submitting:
             return None if force_read else cached
-        if (
-            not force_read
-            and not self._charge_mode_refresh_due(sn, time.monotonic())
-            and not self.charge_mode_confirmation_active(sn)
-        ):
+        if not force_read and not self._charge_mode_refresh_due(sn, time.monotonic()):
             return cached
         profile_revision = self._profile_revision
         previous_readback = self.state._charge_mode_cache.get(sn)
@@ -2690,9 +2715,12 @@ class EvseRuntime:
             with narrow_read_scope(is_current=is_current):
                 try:
                     response = await self.coordinator.client.charge_mode(sn)
-                except SchedulerUnavailable as err:
+                except Exception as err:
                     check_enlighten_read_current()
-                    self.coordinator.note_scheduler_unavailable(err)
+                    if isinstance(err, SchedulerUnavailable) or transient_read_error(
+                        err
+                    ):
+                        self._note_charge_mode_failure(sn, err)
                     return None
                 check_enlighten_read_current()
                 mode = self.normalize_charge_mode_preference(response)
@@ -2700,7 +2728,6 @@ class EvseRuntime:
             return None
         if mode:
             self._cache_scheduler_charge_mode(sn, mode, now)
-            self.coordinator.mark_scheduler_available()
             if pending is not None and mode == pending[0]:
                 self.state._charge_mode_pending.pop(sn)
         return mode
@@ -3092,6 +3119,7 @@ class EvseRuntime:
     def _cache_scheduler_charge_mode(
         self, sn: str, mode: str, cached_at: float
     ) -> None:
+        self._charge_mode_retry_at.pop(sn, None)
         self.state._charge_mode_cache[sn] = (mode, cached_at)
         self._charge_mode_scheduler_received_at[sn] = dt_util.utcnow()
 
@@ -3147,14 +3175,18 @@ class EvseRuntime:
 
     def charge_mode_readback_pending(self, serial: str) -> bool:
         """Track unconfirmed scheduler capability across optional read failures."""
-        return self.charge_mode_confirmation_active(serial) or (
-            getattr(self.coordinator, "cached_reload", False) is True
-            and self._charge_mode_refresh_due(serial, time.monotonic())
+        return (
+            serial in self._charge_mode_retry_at
+            or self.charge_mode_confirmation_active(serial)
+            or (
+                getattr(self.coordinator, "cached_reload", False) is True
+                and self._charge_mode_refresh_due(serial, time.monotonic())
+            )
         )
 
     def charge_mode_control_ready(self, serial: str) -> bool:
         """Require scheduler evidence from this runtime after a cached reload."""
-        return self.coordinator.scheduler_available and (
+        return serial not in self._charge_mode_retry_at and (
             getattr(self.coordinator, "cached_reload", False) is not True
             or self.cached_charge_mode_preference(serial) is not None
         )
@@ -3185,9 +3217,7 @@ class EvseRuntime:
         )
 
     def _require_charge_mode_control(self, serial: str) -> None:
-        if getattr(
-            self.coordinator, "cached_reload", False
-        ) is True and not self.charge_mode_control_ready(serial):
+        if not self.charge_mode_control_ready(serial):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="scheduler_service_unavailable",
@@ -3226,9 +3256,16 @@ class EvseRuntime:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="charger_status_unavailable"
             ) from err
-        except SchedulerUnavailable as err:
-            if self.coordinator.runtime_active:
-                self.coordinator.note_scheduler_unavailable(err)
+        except (
+            SchedulerUnavailable,
+            aiohttp.ClientError,
+            TimeoutError,
+            ConnectionError,
+        ) as err:
+            if self.coordinator.runtime_active and (
+                isinstance(err, SchedulerUnavailable) or transient_read_error(err)
+            ):
+                self._note_charge_mode_failure(sn_str, err)
             raise
         finally:
             self._charge_mode_submitting.pop(sn_str).set()
@@ -3246,7 +3283,6 @@ class EvseRuntime:
                 self.state._charge_mode_pending.pop(sn_str, None)
                 controls.observe(*key, {"mode": mode}, controls.read_tokens())
             controls.finish(key, update)
-            self.coordinator.mark_scheduler_available()
             await self.coordinator.async_request_refresh()
 
     def _require_legacy_green_battery_control(self, serial: str) -> None:
@@ -3660,13 +3696,13 @@ class EvseRuntime:
     ) -> dict[str, ChargeModeResolution]:
         if now is None:
             now = time.monotonic()
-        source = (
-            "cache_backoff" if self.coordinator._scheduler_backoff_active() else "cache"
-        )
         results: dict[str, ChargeModeResolution] = {}
         for sn in self._unique_serials(serials):
             cached = self.cached_charge_mode_preference(sn, now=now)
             if cached is not None:
+                source = (
+                    "cache_backoff" if sn in self._charge_mode_retry_at else "cache"
+                )
                 results[sn] = ChargeModeResolution(cached, source)
         return results
 
@@ -3690,7 +3726,9 @@ class EvseRuntime:
         )
 
     def _charge_mode_refresh_due(self, serial: str, now: float) -> bool:
-        return (
+        if serial in self._charge_mode_retry_at:
+            return now >= self._charge_mode_retry_at[serial]
+        return self.charge_mode_confirmation_active(serial) or (
             self.cached_charge_mode_preference(
                 serial, now=self._settings_renewal_horizon(now, CHARGE_MODE_CACHE_TTL)
             )
@@ -3703,15 +3741,12 @@ class EvseRuntime:
         *,
         now: float | None = None,
     ) -> list[str]:
-        if self.coordinator._scheduler_backoff_active():
-            return []
         if now is None:
             now = time.monotonic()
         return [
             sn
             for sn in self._unique_serials(serials)
-            if self.charge_mode_confirmation_active(sn)
-            or self._charge_mode_refresh_due(sn, now)
+            if self._charge_mode_refresh_due(sn, now)
         ]
 
     def resolve_cached_green_battery_settings(
@@ -3948,6 +3983,15 @@ class EvseRuntime:
                     for field, value in payload.items()
                     if field.startswith("derived_")
                 }
+
+    def capture_charge_mode_cooldowns(self) -> tuple[tuple[str, float], ...]:
+        """Carry failures until a successful preference read, even when retry is due."""
+        return tuple(self._charge_mode_retry_at.items())
+
+    def restore_charge_mode_cooldowns(
+        self, cooldowns: tuple[tuple[str, float], ...]
+    ) -> None:
+        self._charge_mode_retry_at.update(cooldowns)
 
     def capture_config_cooldowns(self) -> tuple[tuple[str, float], ...]:
         now = time.monotonic()
