@@ -62,7 +62,7 @@ def test_manual_validation_preserves_permissions_and_trusted_data_flow():
     for name in ("Upload coverage to Codecov", "Upload test results to Codecov"):
         step = by_name[name]
         assert step["uses"] == (
-            "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5"
+            "codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32"
         )
         assert step["with"]["override_commit"] == "${{ steps.source.outputs.sha }}"
         assert step["with"]["override_build"] == (
