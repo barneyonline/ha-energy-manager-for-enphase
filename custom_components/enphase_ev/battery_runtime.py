@@ -60,6 +60,7 @@ from .battery_runtime_dry_contact import (
     parse_dry_contact_settings_payload,
 )
 from .ev_battery_preferences import EVBatteryPreferences
+from .gateway_profile import GatewayProfileTransition
 from .api_client.common import (
     check_enlighten_read_current,
     check_evse_write_authority,
@@ -221,6 +222,13 @@ class _SystemProfileReadback:
     )
     dispatch: BatteryProfileWriteDispatch | None = None
     configured_profile_seen: bool = False
+    gateway: GatewayProfileTransition | None = None
+    gateway_confirmed: str | None = None
+
+    def stop_gateway(self) -> None:
+        if self.gateway is not None:
+            self.gateway.stop()
+            self.gateway = None
 
     @property
     def dispatched_at_ms(self) -> int | None:
@@ -1203,6 +1211,7 @@ class BatteryRuntime:
         self._cancel_reserve_confirmation()
         self._reserve_acknowledgement_supersedes_backend_pending = False
         self._pending_reserve_readback = None
+        self._stop_gateway_observation()
         state._battery_pending_profile = None
         state._battery_pending_reserve = None
         state._battery_pending_sub_type = None
@@ -1318,6 +1327,8 @@ class BatteryRuntime:
             if displayed is not None and displayed.profile != profile:
                 self._system_profile_display_override = None
             readback = self._system_profile_readback
+            if readback is not None and profile != readback.baseline.configured:
+                readback.gateway_confirmed = None
             if (
                 readback is not None
                 and not readback.configured_profile_seen
@@ -1544,8 +1555,14 @@ class BatteryRuntime:
         self._sync_battery_profile_pending_issue()
         coord.publish_runtime_state_update("system_profile")
 
+    def _stop_gateway_observation(self) -> None:
+        request = self._system_profile_readback
+        if request is not None:
+            request.stop_gateway()
+
     def _invalidate_battery_profile_reads(self) -> None:
         # Reads started before this accepted write cannot replace newer readback.
+        self._stop_gateway_observation()
         self._system_profile_readback = None
         state = self.battery_state
         state._battery_profile_read_generation = (
@@ -3811,20 +3828,58 @@ class BatteryRuntime:
             ):
                 coord.publish_runtime_state_update("system_profile")
 
+        def confirm_transition() -> None:
+            if (
+                not still_pending()
+                or coord.storm_alert_active is True
+                or (profile == "backup_only" and coord.storm_alert_active is not False)
+            ):
+                return
+            # Settle the mode only. Keep the actual configuration, reserve,
+            # battery reports and provider write locks independent.
+            self._system_profile_display_override = None
+            readback.gateway_confirmed = profile
+            self.clear_battery_pending(clear_backend_pending=False)
+            controls.invalidate_observations("system_profile")
+            controls.observe(
+                "system_profile",
+                None,
+                {"profile_key": profile, "profile_ready": True},
+                {key: update.read_token},
+            )
+
+        # Savings and AI Optimisation share the same gateway enum.
+        serial, _ = coord.inventory_view.verified_primary_gateway_identity(
+            use_phase_map=False
+        )
+        if serial and profile in {"self-consumption", "backup_only"}:
+            readback.gateway = GatewayProfileTransition(
+                coord, serial, profile, reserve, confirm_transition
+            )
         task = asyncio.create_task(read_when_signaled())
         coord.track_entry_background_task(task)
         task.add_done_callback(lambda _task: ready.set())
+        deadline = (
+            asyncio.get_running_loop().time() + _SYSTEM_PROFILE_MQTT_SETUP_TIMEOUT_S
+        )
         try:
             try:
-                async with asyncio.timeout(_SYSTEM_PROFILE_MQTT_SETUP_TIMEOUT_S):
+                async with asyncio.timeout_at(deadline):
                     await ready.wait()
             except TimeoutError as err:
                 self.health.note_endpoint_family_failure(ticket_family, err)
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+            if readback.gateway is not None:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await readback.gateway.ready.wait()
+                except TimeoutError:
+                    readback.stop_gateway()
             yield
         finally:
             if readback.generation is None:
+                readback.stop_gateway()
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
@@ -3930,6 +3985,13 @@ class BatteryRuntime:
                             )
 
                     def note_dispatch() -> None:
+                        if request.gateway is not None:
+                            request.gateway.dispatch(
+                                self.battery_settings_data(
+                                    state._battery_profile_payload
+                                )
+                                or {}
+                            )
                         request.baseline = self._system_profile_baseline()
                         request.dispatch = BatteryProfileWriteDispatch(
                             time.time_ns() // 1_000_000
@@ -5479,6 +5541,8 @@ class BatteryRuntime:
             displayed = self._system_profile_display_override
             if self.live_system_profile_is_explicit:
                 self._latest_explicit_live_system_profile = live_profile
+                if self._system_profile_readback is not None:
+                    self._system_profile_readback.gateway_confirmed = None
                 if displayed is not None and live_profile == displayed.profile:
                     if not displayed.live_caught_up:
                         self._system_profile_display_override = replace(
@@ -7142,6 +7206,18 @@ class BatteryRuntime:
         )
 
     @property
+    def gateway_profile_for_display(self) -> str | None:
+        """Bridge stale configuration and storage reports for one confirmation window."""
+        request = self._system_profile_readback
+        if (
+            request is None
+            or time.monotonic() - request.update.started
+            >= BATTERY_PROFILE_PENDING_TIMEOUT_S
+        ):
+            return None
+        return request.gateway_confirmed
+
+    @property
     def confirmed_system_profile(self) -> str | None:
         """Return the recently confirmed configured mode while live data catches up."""
         displayed = self._system_profile_display_override
@@ -7250,6 +7326,9 @@ class BatteryRuntime:
             state._battery_profile_payload = redacted_payload
         else:
             state._battery_profile_payload = {"value": redacted_payload}
+        request = self._system_profile_readback
+        if request is not None and request.gateway is not None and not repair:
+            request.gateway.observe_profile(self.battery_settings_data(payload) or {})
         system_task = self.storm_guard_stuck_profile.note_profile(payload, now)
         if repair and system_task is None:
             # An inconclusive manual read cannot replace the write guard.

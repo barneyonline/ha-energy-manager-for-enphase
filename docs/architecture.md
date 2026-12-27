@@ -761,6 +761,22 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   live status can still confirm an unambiguous mode when it covers a fleet
   verified by consistent site counts. Device report timestamps identify older
   reports that cannot confirm the request or replace its result.
+  For ordinary changes to Self-Consumption or Full Backup, `gateway_profile.py`
+  observes one verified gateway during the same setup window. It shares an
+  active Live Power or scheduled site session, or starts a bounded capture
+  that yields to normal sampling and Live Power. The last
+  pre-dispatch mode must differ from the target. A post-write Profile read
+  must report the matching `requestedConfigMqtt.profile`. Pending flags,
+  site status and reserve must agree when supplied. Three consecutive target
+  frames after that read can settle the request. Receipt timestamps are local.
+  They must increase, with no gap over five seconds. They cannot distinguish
+  repeated deliveries of an identical payload. The verified gateway at
+  confirmation must match the one at setup. A retry ends observation.
+  The displayed mode bridges older readings until fresh battery evidence,
+  a changed configuration or the end of the confirmation window.
+  BatteryConfig and battery telemetry keep their own values and the backend
+  pending flag remains intact.
+  The shared Savings and AI gateway code cannot confirm either target.
   System Profile, Battery Reserve and Savings settings use the confirmed
   configured mode while live status repeats the previous mode or is ambiguous.
   When a status poll omits the live mode, the System Profile sensor uses a
@@ -1379,12 +1395,13 @@ snapshot equality.
 
 The site-only MQTT reader shares a bounded connection across scheduled ticks
 when the authorizer lifetime covers another interval. It consumes packets
-between ticks without decoding meter data or advancing sensor freshness.
+between ticks without advancing sensor freshness. It skips decoding those
+packets unless a System Profile observer is attached.
 The next pending sample accepts one complete frame. Site discovery determines
 the required meter groups. Production is mandatory, battery sites require all
 groups, and absent channels on battery-free sites remain unset. The optional
-gateway mode and generator relay use the same frame lifetime and never feed
-control confirmation.
+gateway mode and generator relay use the same frame lifetime. Only the
+bounded System Profile observer above uses gateway mode for confirmation.
 
 Scheduled MQTT reads honor Retry-After and use a two-minute cooldown on a
 headerless HTTP 429. A rate-limited broker handshake ends that acquisition

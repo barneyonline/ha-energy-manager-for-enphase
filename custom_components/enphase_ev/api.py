@@ -2360,10 +2360,16 @@ class EnphaseEVClient(MqttStreamSurface):
         serial_num: str,
         receive: Callable[[LiveStatusObservation], None],
         stream_ended: Callable[[], None],
+        *,
+        profile_observation: bool = False,
     ) -> None:
         """Capture a bounded session of site Live Status frames."""
         await api_dashboard_surface.capture_live_status(
-            self, serial_num, receive, stream_ended
+            self,
+            serial_num,
+            receive,
+            stream_ended,
+            profile_observation=profile_observation,
         )
 
     async def stream_live_power(

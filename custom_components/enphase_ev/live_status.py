@@ -24,6 +24,7 @@ from .api_models import (
     LiveStatusFrameRejection,
     LiveStatusObservation,
 )
+from .live_status_observer import FrameObserver, observe_frames
 from .battery_grid_helpers import normalize_grid_mode_status_value
 from .cloud_retry import live_status_retry_delay
 
@@ -77,6 +78,7 @@ class LiveStatusRuntime:
         self._charger_sample_expiries: dict[str, tuple[float, asyncio.TimerHandle]] = {}
         self._live_chargers: dict[str, LiveChargerPower] = {}
         self._charger_expiry: dict[str, asyncio.TimerHandle] = {}
+        self._frame_observers: set[FrameObserver] = set()
         self._frames: deque[LiveStatusFrame] = deque(maxlen=_MAX_CAPTURE_FRAMES)
         self._rejections: deque[LiveStatusFrameRejection] = deque(
             maxlen=_MAX_CAPTURE_FRAMES
@@ -567,6 +569,18 @@ class LiveStatusRuntime:
         self._sample_task = None
         self._sample_relay_ready = None
 
+    async def observe_live_power(
+        self, serial: str, receive: Callable[[LiveStatusObservation], None]
+    ) -> None:
+        """Observe one existing operational session without owning its socket."""
+        if (
+            not self.live_power_active
+            or self._session_gateway != serial
+            or self._task is None
+        ):
+            return
+        await observe_frames(self._task, self._frame_observers, receive)
+
     def start_live_power(
         self,
         hass: HomeAssistant,
@@ -646,6 +660,8 @@ class LiveStatusRuntime:
         def receive(frame: LiveStatusObservation) -> None:
             if not accepting_frames or session != self._session:
                 return
+            for observe in tuple(self._frame_observers):
+                observe(frame)
             if isinstance(frame, LiveStatusFrameRejection):
                 self._rejected += 1
                 self._rejections.append(frame)
@@ -763,6 +779,7 @@ class LiveStatusRuntime:
 
     def _end_session(self, status: str, *, defer_fallback: bool = False) -> None:
         self._session += 1
+        self._frame_observers.clear()
         self._session_gateway = None
         self._status = status
         live_power = self.live_power_active

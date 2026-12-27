@@ -7690,6 +7690,9 @@ class EnphaseCoordinator(
 
     @property
     def battery_displayed_profile(self) -> str | None:
+        gateway = self.battery_runtime.gateway_profile_for_display
+        if gateway is not None:
+            return gateway
         live = self._battery_live_profile_for_display
         if live is not None and self.battery_live_profile is None:
             return live
