@@ -3086,6 +3086,16 @@ Observed notes:
 - This endpoint is not expected to be available for every account or region. The runtime tracks it as its own optional endpoint family (`tariff_dated_rates`) so unsupported or degraded responses back off independently from the main tariff configuration endpoint.
 
 #### Tariff Update
+
+For Home Assistant fields, units and examples, see
+[Electricity prices](../electricity-prices.md#action-reference). Rate values
+use the plan currency per kWh. The caller converts source units before
+submission. A rate-only edit uses the current configuration as its base,
+reconciles recent acknowledgements and changes only located values.
+The PUT response acknowledges the request. Bundled readback supplies the
+published rates and billing. Matching rates do not verify every structural
+field or establish how past sessions are priced.
+
 ```
 PUT /service/tariff/tariff-ms/systems/<site_id>/tariff?user-id=<user_id>
 ```
