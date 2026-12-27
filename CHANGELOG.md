@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v6.0.1 - 2026-12-27
+
+### ✨ New features
+
+- Refresh battery settings and schedules with `enphase_ev.refresh_battery_schedules`. Automations can request a schedule ID from `enphase_ev.add_schedule` and use optional owner and external IDs to track schedules and avoid duplicate creation on retries. (#1150)
+
+### 🔧 Improvements
+
+- Confirm switches to Self-Consumption or Full Backup sooner when the requested profile matches three consecutive IQ Gateway readings after a mode change. Keep the confirmed mode visible while cloud data catches up. (#1151)
+
+### 🐛 Bug fixes
+
+- Keep Battery Reserve visible through brief refresh gaps and recheck conflicting profile readings after 60 seconds on eligible polls. Show known grid schedule controls as read-only when AI Optimisation and the live mode disagree. (#1152)
+- Handle outages and recovery consistently for App and RFID Authentication on IQ EV Chargers while confirming each switch independently. (#1149)
+
 ## v6.0.0 - 2026-12-27
 
 ### ✨ New features
