@@ -4969,21 +4969,29 @@ async def test_goal_metadata_lifetime_and_publication(coordinator_factory, monke
     assert await runtime.async_get_charge_mode("EV1") == "MANUAL_CHARGING"
     request.assert_awaited_once()
     assert coord.client.charge_mode_solar_modes("EV1") == ()
+    assert sensor.extra_state_attributes[enabled] is None
+    coord.publish_enrichment(coord.data)
     assert sensor.extra_state_attributes[enabled] == 1
     assert sensor.extra_state_attributes[added] is True
     assert EnphaseChargeModeSensor(other, "EV1").extra_state_attributes[enabled] is None
     smart.update(goalsEnabled=0, defaultGoalAdded=False)
     await runtime.async_get_charge_mode("EV2")
+    coord.publish_enrichment(coord.data)
     second = EnphaseChargeModeSensor(coord, "EV2")
     assert second.extra_state_attributes[enabled] == 0
     assert second.extra_state_attributes[added] is False
     assert sensor.extra_state_attributes[added] is True
     publish = partial(coord.publish_enrichment, coord.data, only_when_changed=True)
     publish()
+    frozen = coord.integration_snapshot.chargers["EV1"]
+    with pytest.raises(TypeError):
+        frozen["smart_charging_goals"] = (0, False)
     notified = Mock()
     coord.async_add_listener(notified)
     await runtime.async_get_charge_mode("EV1", force_read=True)
+    assert sensor.extra_state_attributes[added] is True
     publish()
+    assert frozen["smart_charging_goals"] == (1, True)
     notified.assert_called_once()
     assert sensor.extra_state_attributes[added] is False
     await runtime.async_get_charge_mode("EV1", force_read=True)
@@ -4996,19 +5004,32 @@ async def test_goal_metadata_lifetime_and_publication(coordinator_factory, monke
         runtime.next_settings_expiry(time.monotonic())
         == time.monotonic() + CHARGE_MODE_CACHE_TTL
     )
-    now += CHARGE_MODE_CACHE_TTL
+    now += CHARGE_MODE_CACHE_TTL - 1
+    request.side_effect = None
+    request.return_value = {
+        "error": {"message": "temporarily unavailable"},
+        "data": None,
+    }
+    assert await runtime.async_get_charge_mode("EV1", force_read=True) is None
+    publish()
+    assert sensor.extra_state_attributes[added] is False
+    now += 1
+    publish()
     assert sensor.extra_state_attributes[added] is None
     assert sensor.extra_state_attributes[enabled] is None
-    request.side_effect = None
+    request.return_value = response
     await runtime.async_get_charge_mode("EV1")
+    publish()
     assert sensor.extra_state_attributes[enabled] == 0
     del smart["goalsEnabled"]
     await runtime.async_get_charge_mode("EV1", force_read=True)
+    publish()
     assert sensor.extra_state_attributes[enabled] is None
     assert sensor.extra_state_attributes[added] is False
     runtime.prune_serial_runtime_state({"EV2"})
+    publish()
     assert sensor.extra_state_attributes[added] is None
-    assert set(coord.client.smart_charging_goals) == {"EV2"}
+    assert set(runtime._smart_charging_goals) == {"EV2"}
 
 
 async def test_warmup_publishes_goals_without_enabled_mode(
@@ -5032,9 +5053,51 @@ async def test_warmup_publishes_goals_without_enabled_mode(
     await coord.refresh_runner.async_refresh_secondary_evse_state_for_warmup()
     notifications.assert_called_once()
     assert not coord._charge_mode_cache
-    assert (
-        coord.integration_snapshot.chargers["EV1"]["smart_charging_default_goal_added"]
-        is True
+    assert coord.integration_snapshot.chargers["EV1"]["smart_charging_goals"] == (
+        None,
+        True,
     )
-    observed = coord.client.smart_charging_goals["EV1"].observed
+    observed = runtime._smart_charging_goals["EV1"].observed
     assert runtime.next_settings_expiry(observed) == observed + CHARGE_MODE_CACHE_TTL
+
+
+async def test_auto_resume_publishes_changed_goals_without_starting(
+    coordinator_factory, monkeypatch
+):
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    coord = coordinator_factory()
+    coord.data[RANDOM_SERIAL]["plugged"] = True
+    smart = {"enabled": False, "goalsEnabled": 0, "defaultGoalAdded": False}
+    coord.client._json = AsyncMock(
+        return_value={"data": {"modes": {"smartCharging": smart}}}
+    )
+    coord.client.start_charging = AsyncMock()
+    coord.publish_enrichment(coord.data)
+    notifications = Mock()
+    coord.async_add_listener(notifications)
+    await coord.evse_runtime.async_auto_resume(RANDOM_SERIAL)
+    assert coord.integration_snapshot.chargers[RANDOM_SERIAL][
+        "smart_charging_goals"
+    ] == (0, False)
+    await coord.evse_runtime.async_auto_resume(RANDOM_SERIAL)
+    notifications.assert_called_once()
+    coord.client.start_charging.assert_not_awaited()
+
+    async def renew_during_expiry(*args, **kwargs):
+        nonlocal now
+        now += 2
+        coord.publish_enrichment(coord.data, only_when_changed=True)
+        assert coord.integration_snapshot.chargers[RANDOM_SERIAL][
+            "smart_charging_goals"
+        ] == (None, None)
+        return {"data": {"modes": {"smartCharging": smart}}, "error": {}}
+
+    now += CHARGE_MODE_CACHE_TTL - 1
+    coord.client._json.side_effect = renew_during_expiry
+    await coord.evse_runtime.async_auto_resume(RANDOM_SERIAL)
+    assert notifications.call_count == 3
+    assert coord.integration_snapshot.chargers[RANDOM_SERIAL][
+        "smart_charging_goals"
+    ] == (0, False)
+    coord.client.start_charging.assert_not_awaited()

@@ -206,7 +206,6 @@ from .evse_runtime import (
     apply_evse_settings_payload,
     charger_connector_status,
     evse_power_is_actively_charging,
-    smart_charging_attributes,
 )
 from .evse_power import (
     EVSE_ACTIVE_POWER_STATUSES,
@@ -1078,6 +1077,7 @@ class EnphaseCoordinator(
         object.__setattr__(self, "inventory_state", InventoryState())
         object.__setattr__(self, "heatpump_state", HeatpumpState())
         self.evse_runtime = EvseRuntime(self)
+        self.client.goal_observation = self.evse_runtime.goal_observation
         # Compatibility alias; the EVSE runtime owns the mutable caches.
         object.__setattr__(self, "evse_state", self.evse_runtime.state)
         self.battery_runtime = BatteryRuntime(
@@ -1401,7 +1401,7 @@ class EnphaseCoordinator(
         charger_data = {
             serial: {
                 **payload,
-                **smart_charging_attributes(self, serial),
+                "smart_charging_goals": self.evse_runtime.goal_values(serial),
                 "charge_mode_solar_modes": self.evse_runtime.resolve_charge_mode_solar_choices(
                     serial, payload
                 ).effective,

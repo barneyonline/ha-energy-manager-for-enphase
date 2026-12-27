@@ -602,7 +602,7 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
     url = f"{BASE_URL}/service/evse_scheduler/api/v1/iqevc/charging-mode/{self._site}/{sn}/preference"
     headers = partial(self._control_request_headers, self._today_json_headers)
     # Capture the slot before awaiting so pruning detaches any in-flight read.
-    goals = self.smart_charging_goals.setdefault(sn, SmartChargingGoals())
+    goals = self.goal_observation(sn) if self.goal_observation else None
     started = time.monotonic()
     try:
         data = await self._json(
@@ -613,7 +613,8 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
             raise SchedulerUnavailable(str(err)) from err
         raise
     check_enlighten_read_current()
-    payload = mapping_or_empty(mapping_or_empty(data).get("data"))
+    response = mapping_or_empty(data)
+    payload = mapping_or_empty(response.get("data"))
     modes = mapping_or_empty(payload.get("modes"))
     solar_entries = (
         ("smartCharging", "SMART_CHARGING"),
@@ -625,7 +626,8 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
         if isinstance(entry := modes.get(key), dict)
         and entry.get("chargingMode", mode) == mode
     }
-    goals.replace(valid_solar_entries.get("SMART_CHARGING", {}), started)
+    if goals is not None and not response.get("error"):
+        goals.replace(valid_solar_entries.get("SMART_CHARGING", {}), started)
     if valid_solar_entries:
         # Disabled means inactive, not unsupported: retain the solar choice
         # while Manual or Scheduled is enabled. Hidden modes are not choices.

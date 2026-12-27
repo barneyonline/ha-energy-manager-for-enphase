@@ -901,7 +901,7 @@ class RefreshRunner:
             apply: Callable[[dict[str, object], T], None],
             atomic_fields: tuple[tuple[str, ...], ...],
             *,
-            compare_without_reading: bool = False,
+            compare_on_missing_result: bool = False,
             rebase_fallback: (
                 Callable[[dict[str, object], dict[str, object], T], None] | None
             ) = None,
@@ -928,7 +928,7 @@ class RefreshRunner:
                     ),
                     only_when_changed=True,
                 )
-            elif compare_without_reading:
+            elif compare_on_missing_result:
                 # The scheduler can report goals even when no mode is enabled.
                 coordinator.publish_enrichment(
                     dict(coordinator.data or {}), only_when_changed=True
@@ -942,7 +942,7 @@ class RefreshRunner:
                 apply_charge_mode,
                 (("charge_mode_pref", "charge_mode_pref_source"),),
                 rebase_fallback=rebase_mode_fallback,
-                compare_without_reading=True,
+                compare_on_missing_result=True,
             )
             await read_and_publish(
                 serial,

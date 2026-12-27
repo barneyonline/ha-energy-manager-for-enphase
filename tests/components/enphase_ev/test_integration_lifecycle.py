@@ -3151,7 +3151,9 @@ async def test_cold_setup_retries_after_enphase_rate_limit(
         (None, "GREEN_CHARGING", "unknown", "schedule_type_fallback"),
     ],
 )
+@pytest.mark.parametrize("selected_types", [["iqevse"], ["envoy", "iqevse"]])
 async def test_charge_mode_preference_refresh_reaches_both_entities(
+    selected_types,
     hass,
     config_entry,
     platform_cloud,
@@ -3166,8 +3168,10 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
     responses, calls, unexpected = platform_cloud
     hass.config_entries.async_update_entry(
         config_entry,
-        data={**config_entry.data, CONF_SELECTED_TYPE_KEYS: ["envoy", "iqevse"]},
+        data={**config_entry.data, CONF_SELECTED_TYPE_KEYS: selected_types},
     )
+    if "envoy" not in selected_types:
+        responses["devices_inventory"]["result"] = []
     charger = responses["status"]["evChargerData"][0]
     charger["mode"] = 1
     responses["get_schedules"]["slots"] = [
@@ -3261,7 +3265,7 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
     finally:
         assert await hass.config_entries.async_unload(config_entry.entry_id)
         await hass.async_block_till_done()
-    assert not coordinator.client.smart_charging_goals
+    assert not coordinator.evse_runtime._smart_charging_goals
 
 
 @pytest.mark.session_history_real
