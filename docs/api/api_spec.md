@@ -6515,6 +6515,27 @@ The Enlighten portal sent the parameter on both preference reads and writes.
 The integration requests this representation and continues to derive mode
 availability from the returned entries, not from the query parameter itself.
 
+#### Preference and status evidence
+
+The client checks Smart, Green, Scheduled and Manual in order. An enabled
+entry needs the matching `chargingMode` code. A visible disabled solar entry
+can advertise a choice. A hidden one does not advertise that choice, although
+the enabled-mode parser checks selection independently of visibility.
+Incomplete responses can leave the selection unresolved. See
+[#1112](https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/1112)
+and [#1147](https://github.com/barneyonline/ha-energy-manager-for-enphase/pull/1147).
+
+In `evChargerData[]`, the integration resolves operation from `mode`, then
+`chargeMode`, `chargingMode`, `charge_mode` and `sch_d.mode`, taking the first
+recognized value. Numeric 0 maps to Manual and 1 to Green, including decimal
+strings. Only the latter four fields can provide embedded preference evidence.
+A numeric Green reading cannot establish the configured solar strategy.
+The captured Green window above uses status 1. The Smart preference, Green
+operation and `smartcharging` type in [#1157](https://github.com/barneyonline/ha-energy-manager-for-enphase/discussions/1157)
+are a contributor observation. The regression combines them with status 1
+and illustrative slot details, not a captured Smart payload. See the
+[attribute reference](../charging-modes.md) for fallback behavior.
+
 The integration reads two optional fields from `data.modes.smartCharging` on
 this same GET. It validates each field independently of `enabled` and `isHidden`.
 

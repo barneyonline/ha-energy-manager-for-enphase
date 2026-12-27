@@ -71,6 +71,14 @@ The Enphase battery profile web application and its backing API. It controls bat
 **Scheduler**  
 The Enphase EVSE schedule service. It controls charger schedule slots and charge-mode behavior.
 
+**IQ EV Charger modes**
+
+The *requested* mode records a local change awaiting readback. The *preferred*
+mode describes the resolved charging strategy. The *effective* mode describes
+operation, with fallbacks when status is incomplete. A *schedule window* is
+the policy interval described in charger status. A saved slot, a window and
+an active charging session are separate observations. See [Reading IQ EV Charger modes](charging-modes.md).
+
 **Smart Charging goal metadata**
 
 Two optional scheduler fields about charging goals. The default-goal flag is independent of the Smart option's visibility, the preferred mode and the effective operating mode. The numeric field has no confirmed interpretation. See [Charge Mode examples](smart-charging-goals.md).

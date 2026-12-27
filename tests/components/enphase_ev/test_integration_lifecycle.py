@@ -3223,6 +3223,67 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
         assert attrs["smart_charging_default_goal_added"] is True
         assert attrs["preferred_mode"] == "SMART_CHARGING"
         assert attrs["effective_mode"] == "GREEN_CHARGING"
+        if enabled_mode == "smartCharging":
+            # #1157 reported the mode pair and window type. Slot details and
+            # boundaries below are synthetic status data, independent of CUSTOM.
+            assert attrs["schedule_status"] is None
+            reads = preference_requests.await_count
+            charger["sch_d"] = {
+                "status": 1,
+                "info": [
+                    {
+                        "type": "smartcharging",
+                        "id": 42,
+                        "startTime": 1770591600,
+                        "endTime": 1771196400,
+                        "days": [1, 3, 5],
+                        "remindFlag": 1,
+                        "remindTime": 15,
+                    }
+                ],
+            }
+            for _ in range(2):
+                freezer.tick(timedelta(seconds=30))
+                await coordinator.async_refresh()
+                await hass.async_block_till_done()
+                sensor = hass.states.get(sensor_id)
+                selector = hass.states.get(select_id)
+                assert sensor.state == "SMART_CHARGING"
+                assert selector.state == "Smart"
+                assert "Smart" in selector.attributes["options"]
+                assert (
+                    sensor.attributes.items()
+                    >= {
+                        "requested_mode": None,
+                        "preferred_mode": "SMART_CHARGING",
+                        "effective_mode": "GREEN_CHARGING",
+                        "charge_mode_supported": True,
+                        "amp_control_applicable": False,
+                        "amp_control_managed_by_mode": "SMART_CHARGING",
+                        "schedule_status": 1,
+                        "schedule_type": "smartcharging",
+                        "schedule_slot_id": "42",
+                        "schedule_start": 1770591600,
+                        "schedule_end": 1771196400,
+                        "schedule_reminder_enabled": True,
+                        "schedule_reminder_minutes": 15,
+                    }.items()
+                )
+                assert sensor.attributes["schedule_days"] == [1, 3, 5]
+                assert preference_requests.await_count == reads
+
+            charger["sch_d"] = {"status": 0, "info": [None]}
+            freezer.tick(timedelta(seconds=30))
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            attrs = hass.states.get(sensor_id).attributes
+            assert attrs["schedule_status"] == attrs["schedule_type"] == 0
+            assert attrs["schedule_slot_id"] is None
+            assert attrs["schedule_days"] is None
+            assert attrs["preferred_mode"] == "SMART_CHARGING"
+            assert attrs["effective_mode"] == "GREEN_CHARGING"
+            assert preference_requests.await_count == reads
+
         modes["smartCharging"].update(goalsEnabled=0, defaultGoalAdded=False)
 
         # This status window is independent of which scheduler preference is enabled.
@@ -3247,8 +3308,27 @@ async def test_charge_mode_preference_refresh_reaches_both_entities(
         ) == (sensor_state, select_state, source)
         assert preference_requests.await_count == previous_reads + 1
         attrs = hass.states.get(sensor_id).attributes
+        assert attrs["preferred_mode"] == sensor_state
+        assert attrs["effective_mode"] == "GREEN_CHARGING"
         assert attrs["smart_charging_goals_enabled"] == 0
         assert attrs["smart_charging_default_goal_added"] is False
+        if enabled_mode:
+            # Defensive status transition after the app preference read. A
+            # disconnected vehicle can retain the same configured preference.
+            charger.update(mode=sensor_state, pluggedIn=False)
+            charger.pop("sch_d")
+            freezer.tick(timedelta(seconds=30))
+            await coordinator.async_refresh()
+            await hass.async_block_till_done()
+            sensor = hass.states.get(sensor_id)
+            assert sensor.state == sensor.attributes["preferred_mode"] == sensor_state
+            assert sensor.attributes["effective_mode"] == sensor_state
+            assert sensor.attributes["schedule_type"] is None
+            assert sensor.attributes["amp_control_applicable"] is (
+                select_state in {"Manual", "Scheduled"}
+            )
+            assert hass.states.get(select_id).state == select_state
+            assert preference_requests.await_count == previous_reads + 1
         if enabled_mode == "smartCharging":
             modes["smartCharging"].update(goalsEnabled=True, defaultGoalAdded="no")
             freezer.tick(timedelta(minutes=6))
