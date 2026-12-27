@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v6.1.0 - 2026-12-28
+
+### ✨ New features
+
+- Administrators can query one IQ EV Charger's history by date with `enphase_ev.get_charging_sessions` and review session costs for reimbursement. Results can include sessions from before installation if Enphase still has them. (#1173)
+- Use Smart Charging goal attributes on the Charge Mode sensor in automations, even when another mode is selected, if the scheduler supplies a goal. (#1174)
+
+### 🔧 Improvements
+
+- Show when battery summaries were received to help diagnose stale readings. (#1179)
+- Retain Export Limit read failures and show endpoint health in Service Status. (#1181)
+
+### 🐛 Bug fixes
+
+- Keep IQ EV Chargers available during routine refreshes and retry Charge Mode separately for each charger so a failure on one charger does not affect the others. (#1155, #1180)
+- Keep Battery Reserve visible through gaps in battery data refreshes. (#1179)
+- Avoid false service degradation reports for HEMS and microinverters. (#1175)
+
+### 📚 Documentation and maintenance
+
+- Document IQ EV Charger modes and electricity tariff synchronisation with Home Assistant. Add regression tests for Smart Charging. (#1177, #1178)
+- Exclude local validation files from Git and Docker builds and update the Codecov action to 7.2.0. (#1154, #1176)
+- Stabilise the System Events grace period test by using a whole-second starting time. (#1182)
+
 ## v6.0.1 - 2026-12-27
 
 ### ✨ New features

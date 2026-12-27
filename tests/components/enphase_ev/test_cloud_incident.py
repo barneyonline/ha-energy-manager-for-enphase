@@ -221,7 +221,8 @@ async def test_system_events_grace_requires_recent_success_and_transient_error(
     sensor = SiteActiveSystemEventsBinarySensor(coord)
     runtime = coord.system_events_runtime
     start = dt_util.utcnow()
-    base = time.monotonic()
+    # Keep (base + 30) + 1800 and base + 1830 identical at the retry boundary.
+    base = 1000.0
     elapsed = 0
     clock = SimpleNamespace(monotonic=lambda: base + elapsed)
     monkeypatch.setattr("custom_components.enphase_ev.coordinator.time", clock)
