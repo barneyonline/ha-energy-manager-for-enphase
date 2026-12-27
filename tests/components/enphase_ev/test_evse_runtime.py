@@ -4943,7 +4943,8 @@ async def test_summary_refresh_before_next_poll(
 
 
 async def test_goal_metadata_lifetime_and_publication(coordinator_factory, monkeypatch):
-    now = time.monotonic()
+    # At this start time, subtracting it from the deadline rounds below 300s.
+    now = 850.004
     monkeypatch.setattr(time, "monotonic", lambda: now)
     from custom_components.enphase_ev.sensor import EnphaseChargeModeSensor
 

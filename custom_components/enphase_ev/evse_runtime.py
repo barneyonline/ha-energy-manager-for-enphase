@@ -985,7 +985,7 @@ class EvseRuntime:
     def goal_values(self, serial: str) -> tuple[int | float | None, bool | None]:
         """Capture fresh values without timestamps for snapshot equality."""
         goals = self._smart_charging_goals.get(serial)
-        if goals is None or time.monotonic() - goals.observed >= CHARGE_MODE_CACHE_TTL:
+        if goals is None or time.monotonic() >= goals.observed + CHARGE_MODE_CACHE_TTL:
             return None, None
         return goals.enabled, goals.default_added
 
@@ -4069,7 +4069,7 @@ class EvseRuntime:
         # Retain a readback that was still valid when the request began, or was
         # acquired later. A new request does not renew an expired cache entry.
         update = self.coordinator.control_updates.updates.get(("charge_mode", sn))
-        if update is not None and update.started - cached[1] < CHARGE_MODE_CACHE_TTL:
+        if update is not None and update.started < cached[1] + CHARGE_MODE_CACHE_TTL:
             return cached[0]
         return self.cached_charge_mode_preference(sn)
 
@@ -4188,7 +4188,7 @@ class EvseRuntime:
             return None
         if now is None:
             now = time.monotonic()
-        if now - cache_entry[1] >= CHARGE_MODE_CACHE_TTL:
+        if now >= cache_entry[1] + CHARGE_MODE_CACHE_TTL:
             return None
         return self.normalize_charge_mode_preference(cache_entry[0])
 
