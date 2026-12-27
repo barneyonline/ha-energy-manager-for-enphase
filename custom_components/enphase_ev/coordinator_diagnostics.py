@@ -33,6 +33,7 @@ from .coordinator_refresh_metrics import (
     refresh_performance_history_summary,
     refresh_performance_summary,
 )
+from .export_limit_runtime import ExportLimitRuntime
 from .log_redaction import redact_text
 from .runtime_helpers import grid_control_available
 from .tariff import TARIFF_ENDPOINT_FAMILY
@@ -507,6 +508,14 @@ class CoordinatorDiagnostics:
             battery_status_summary.get("site_available_power_kw")
         )
         endpoint_family_health = self.endpoint_family_health_diagnostics()
+        export = getattr(coord, "export_limit_runtime", None)
+        export_retry = None
+        if isinstance(export, ExportLimitRuntime) and export.enabled:
+            export_health = export.read_health()
+            endpoint_family_health["export_limit"] = export_health
+            retry = export_health["next_retry_utc"]
+            if isinstance(retry, str):
+                export_retry = datetime.fromisoformat(retry)
         tariff_health = endpoint_family_health.get(TARIFF_ENDPOINT_FAMILY)
         tariff_service_status = "unknown"
         tariff_available = None
@@ -1268,12 +1277,17 @@ class CoordinatorDiagnostics:
 
         if hasattr(coord, "cloud_incident"):
             metrics.update(
-                self.incident_metrics(degraded_services, hems.service_retry_utc)
+                self.incident_metrics(
+                    degraded_services, hems.service_retry_utc, export_retry
+                )
             )
         return metrics
 
     def incident_metrics(
-        self, services: list[str], hems_retry: datetime | None
+        self,
+        services: list[str],
+        hems_retry: datetime | None,
+        export_retry: datetime | None,
     ) -> dict[str, object]:
         """Publish the same identifier-free incident details for Repairs and Service Status."""
         coord = self.coordinator
@@ -1284,6 +1298,7 @@ class CoordinatorDiagnostics:
         for service, deadline in (
             ("cloud", coord.backoff_ends_utc),
             ("hems_auth", hems_retry),
+            ("export_limit", export_retry),
             ("charger_status", coord.evse_status_health.observation.next_retry_utc),
             ("site_energy", getattr(coord.energy, "service_backoff_ends_utc", None)),
             (

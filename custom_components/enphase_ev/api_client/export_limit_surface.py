@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import json
@@ -272,6 +273,18 @@ def parse_form(html: str, site_id: str) -> list[tuple[str, str]]:
     return fields
 
 
+# A readback can cross several endpoints. Keep its current stage task-local
+# without carrying request URLs, headers or response data into diagnostics.
+export_limit_read_stage: ContextVar[str | None] = ContextVar(
+    "export_limit_read_stage", default=None
+)
+
+
+def _mark_stage(stage: str) -> None:
+    if export_limit_read_stage.get() is not None:
+        export_limit_read_stage.set(stage)
+
+
 type ExportLimitRead = Literal["inventory", "settings", "form"]
 
 
@@ -378,10 +391,13 @@ def parse_site_limit(payload: Any) -> SiteLimit:
 _ACTIVATION_API = "https://api.enphaseenergy.com"
 
 
-async def _read_activation_json(client: EnphaseEVClient, path: str) -> object:
+async def _read_activation_json(
+    client: EnphaseEVClient, path: str, stage: str
+) -> object:
     """Exchange only the Manager credential on the fixed Activation origin."""
     refresh = False
     while True:
+        _mark_stage("activation auth")
         if (
             not await client.async_prepare_activation_auth(
                 force=refresh, propagate_transient=True
@@ -391,7 +407,7 @@ async def _read_activation_json(client: EnphaseEVClient, path: str) -> object:
             raise OptionalEndpointUnavailable("Activation session unavailable")
         manager = client._activation_token
         try:
-            return await _fetch_activation_json(client, manager, path)
+            return await _fetch_activation_json(client, manager, path, stage)
         except aiohttp.ClientResponseError as err:
             if err.status != 401 or retry_after_delay(err):
                 raise
@@ -404,7 +420,7 @@ async def _read_activation_json(client: EnphaseEVClient, path: str) -> object:
 
 
 async def _fetch_activation_json(
-    client: EnphaseEVClient, manager: str, path: str
+    client: EnphaseEVClient, manager: str, path: str, stage: str
 ) -> object:
     """Exchange one Manager token and read the site without replaying writes."""
     headers = {
@@ -434,6 +450,7 @@ async def _fetch_activation_json(
                         "Invalid Activation response"
                     ) from None
 
+    _mark_stage("oauth")
     token = (
         await fetch(
             "/api/v4/oauth2_token", {"Authorization": manager, "enlm-token": manager}
@@ -441,6 +458,7 @@ async def _fetch_activation_json(
     ).strip()
     if not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, re.ASCII):
         raise OptionalEndpointUnavailable("Invalid Activation session")
+    _mark_stage(stage)
     body = await fetch(
         path,
         {"Authorization": f"Bearer {token}"},
@@ -457,6 +475,7 @@ async def read_gateway_status(client: EnphaseEVClient) -> dict[str, object]:
         client,
         f"/api/gateway/v4/systems/{client._site}/status"
         "?exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en",
+        "gateway identity",
     )
     return parse_gateway_status(payload, str(client._site))
 
@@ -539,6 +558,7 @@ async def read_settings(client: EnphaseEVClient) -> object:
             await _read_activation_json(
                 client,
                 f"/api/v5/systems/{client._site}/system_config?include=pel_settings_config,site_pel_settings_config",
+                "site_config",
             )
         )
     except Unauthorized as err:
