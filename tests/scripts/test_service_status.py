@@ -1028,9 +1028,8 @@ def test_main_mfa_required_generates_synthetic_failure(
     monkeypatch.setenv("ENPHASE_PASSWORD", "secret")
 
     def fake_request(opener, method, url, **kwargs):  # noqa: ARG001
-        if url == service_status_module.LOGIN_URL:
-            return 200, {}, b'{"requires_mfa":true}', None
-        raise AssertionError(f"Unexpected request: {method} {url}")
+        assert url == service_status_module.LOGIN_URL
+        return 200, {}, b'{"requires_mfa":true}', None
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1077,9 +1076,8 @@ def test_main_login_rejected_paths_generate_synthetic_failures(
     monkeypatch.setenv("ENPHASE_PASSWORD", "secret")
 
     def fake_request(opener, method, url, **kwargs):  # noqa: ARG001
-        if url == service_status_module.LOGIN_URL:
-            return 200, {}, login_body.encode("utf-8"), None
-        raise AssertionError(f"Unexpected request: {method} {url}")
+        assert url == service_status_module.LOGIN_URL
+        return 200, {}, login_body.encode("utf-8"), None
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1114,9 +1112,8 @@ def test_main_login_failed_status_code_generates_synthetic_failure(
     monkeypatch.setenv("ENPHASE_PASSWORD", "secret")
 
     def fake_request(opener, method, url, **kwargs):  # noqa: ARG001
-        if url == service_status_module.LOGIN_URL:
-            return 401, {}, b"{}", "HTTP 401"
-        raise AssertionError(f"Unexpected request: {method} {url}")
+        assert url == service_status_module.LOGIN_URL
+        return 401, {}, b"{}", "HTTP 401"
 
     monkeypatch.setattr(service_status_module, "_request", fake_request)
 
@@ -1163,7 +1160,8 @@ def test_main_site_discovery_and_serial_discovery_failures(
             return 200, {}, json.dumps({"token": token}).encode(), None
         if url == service_status_module.SITE_SEARCH_URL:
             return 200, {}, b"[]", None
-        raise AssertionError(f"Unexpected request: {method} {url}")
+        assert url == service_status_module.LOGOUT_URL
+        return 204, {}, b"", None
 
     monkeypatch.setattr(service_status_module, "_request", fake_request_discovery)
 
@@ -1489,8 +1487,9 @@ def test_main_remote_disconnected_continues_probes_and_generates_reports(
     assert (
         len(requested_urls)
         == len(set(requested_urls))
-        == sum(e.get("outcome") != "skipped" for e in endpoints)
+        == sum(e.get("outcome") != "skipped" for e in endpoints) + 1
     )
+    assert requested_urls[-1] == service_status_module.LOGOUT_URL
     assert status_payload["status"] == "Degraded"
     assert status_payload["summary"]["checks_failed"] == 1
     history = json.loads((output_dir / "history.json").read_text())
@@ -1969,14 +1968,90 @@ def test_token_rejection_stops_probes(service_status_module, tmp_path, monkeypat
     monkeypatch.setenv("ENPHASE_EMAIL", "user")
     monkeypatch.setenv("ENPHASE_PASSWORD", "password")
     request = MagicMock(
-        side_effect=[(200, {}, b'{"success":true}', None), (403, {}, b"", "HTTP 403")]
+        side_effect=[
+            (200, {}, b'{"success":true}', None),
+            (403, {}, b"", "HTTP 403"),
+            (302, {"Location": m.BASE_URL + "/"}, b"", "HTTP 302"),
+        ]
     )
     monkeypatch.setattr(m, "_request", request)
     assert m.main() == 0
     payload = json.loads((tmp_path / "status.json").read_text())
     assert payload["status"] == "Down"
     assert payload["reason"] == "Token request rejected"
-    assert request.call_count == 2
+    assert request.call_count == 3
+    assert request.call_args.args[1:] == ("GET", m.LOGOUT_URL)
+    assert payload["cooldowns"] == {}
+
+
+def test_monitor_logout_on_exception(service_status_module, tmp_path, monkeypatch):
+    m = service_status_module
+    _monitor_args(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENPHASE_EMAIL", "user")
+    monkeypatch.setenv("ENPHASE_PASSWORD", "password")
+    request = MagicMock(
+        side_effect=[
+            (200, {}, b'{"success":true}', None),
+            RuntimeError("probe failed"),
+            (204, {}, b"", None),
+        ]
+    )
+    monkeypatch.setattr(m, "_request", request)
+    with pytest.raises(RuntimeError, match="probe failed"):
+        m.main()
+    login, _, logout = request.call_args_list
+    assert logout.args[1:] == ("GET", m.LOGOUT_URL)
+    assert logout.kwargs == {"timeout": m.DEFAULT_TIMEOUT}
+
+    def jar(opener):
+        return next(
+            h.cookiejar
+            for h in opener.handlers
+            if isinstance(h, m.urllib.request.HTTPCookieProcessor)
+        )
+
+    assert jar(login.args[0]) is jar(logout.args[0])
+    assert m._LogoutRedirect().redirect_request() is None
+
+
+@pytest.mark.parametrize("failed_logout", [True, False])
+def test_monitor_session_cooldown(
+    service_status_module, tmp_path, monkeypatch, capsys, failed_logout
+):
+    m = service_status_module
+    _monitor_args(monkeypatch, tmp_path)
+    monkeypatch.setenv("ENPHASE_EMAIL", "user")
+    monkeypatch.setenv("ENPHASE_PASSWORD", "password")
+    responses = (
+        [
+            (200, {}, b'{"success":true}', None),
+            (403, {}, b"", "HTTP 403"),
+            (
+                302,
+                {"Location": "https://example.invalid/private", "Retry-After": "86400"},
+                b"private",
+                "HTTP 302",
+            ),
+        ]
+        if failed_logout
+        else [(400, {}, b'{"message":"Too many active sessions.."}', "HTTP 400")]
+    )
+    request = MagicMock(side_effect=responses)
+    monkeypatch.setattr(m, "_request", request)
+    before = m.datetime.now(m.timezone.utc)
+    assert m.main() == 0
+    history = (tmp_path / "history.json").read_text()
+    deadline = m._parse_iso_utc(json.loads(history)["cooldowns"]["auth_login"])
+    assert deadline >= before + m.timedelta(hours=24 if failed_logout else 6)
+    warning = capsys.readouterr().err
+    assert ("logout failed" in warning) is failed_logout
+    assert "private" not in warning + history + (tmp_path / "status.json").read_text()
+    assert m.main() == 0
+    assert request.call_count == len(responses)
+    assert (
+        json.loads((tmp_path / "status.json").read_text())["endpoints"][0]["outcome"]
+        == "cooldown"
+    )
 
 
 def test_monitor_cookie_login_and_activation_templates(service_status_module):

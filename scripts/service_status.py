@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import math
 from html import unescape
 from enum import Enum, StrEnum, auto
@@ -26,6 +27,7 @@ import urllib.request
 BASE_URL = "https://enlighten.enphaseenergy.com"
 SELF_TOKEN_URL = f"{BASE_URL}/users/self/token"
 LOGIN_URL = f"{BASE_URL}/login/login.json"
+LOGOUT_URL = f"{BASE_URL}/logout"
 SITE_SEARCH_URL = f"{BASE_URL}/app-api/search_sites.json?searchText=&favourite=false"
 
 DEFAULT_TIMEOUT = 10
@@ -1801,7 +1803,47 @@ def _service_report(samples: list[dict[str, Any]], payload: dict[str, Any]) -> s
     return "\n".join(rows)
 
 
+def _pause_login(cooldowns: dict[str, str], headers: dict[str, str]) -> None:
+    now = datetime.now(timezone.utc)
+    cooldowns["auth_login"] = max(
+        now + timedelta(hours=6), _retry_until(headers, now)
+    ).isoformat()
+
+
+class _LogoutRedirect(urllib.request.HTTPRedirectHandler):
+    """Inspect the logout response without following it to a login page."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def _logout(
+    jar: http.cookiejar.CookieJar, timeout: int, cooldowns: dict[str, str]
+) -> None:
+    # Use only this run's current cookies, including any rotated by token issuance.
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar), _LogoutRedirect()
+    )
+    status, headers, _, _ = _request(opener, "GET", LOGOUT_URL, timeout=timeout)
+    location = next((v for k, v in headers.items() if k.lower() == "location"), "")
+    if status in (200, 204) or (
+        status in (302, 303)
+        and location in ("/", "/login", BASE_URL + "/", BASE_URL + "/login")
+    ):
+        return
+    _pause_login(cooldowns, headers)
+    print(
+        "::warning::Enlighten logout failed. Monitor logins paused for at least six hours.",
+        file=sys.stderr,
+    )
+
+
 def main() -> int:
+    with ExitStack() as cleanup:
+        return _run(cleanup)
+
+
+def _run(cleanup: ExitStack) -> int:
     parser = argparse.ArgumentParser(
         description="Check the Enphase cloud endpoints used by the integration."
     )
@@ -1827,6 +1869,8 @@ def main() -> int:
     previous_samples, cooldowns = _load_history(args.previous_history_file)
 
     def _return_payload(status: str, **extra: Any) -> int:
+        # Persist a failed logout's cooldown alongside the other retry deadlines.
+        cleanup.close()
         reason = extra.get("reason")
         summary, checks = _derive_payload_details(
             results=results,
@@ -1883,7 +1927,11 @@ def main() -> int:
                 json_body=spec.json_body,
                 timeout=args.timeout,
             )
-            if status == 429:
+            if spec.response is ResponseKind.LOGIN and (
+                status in (401, 403) or b"too many active sessions" in body.lower()
+            ):
+                _pause_login(cooldowns, headers)
+            elif status == 429:
                 cooldowns[spec.name] = _retry_until(
                     headers, datetime.now(timezone.utc)
                 ).isoformat()
@@ -1927,6 +1975,7 @@ def main() -> int:
             ),
         )
 
+    cleanup.callback(_logout, jar, args.timeout, cooldowns)
     token_spec = EndpointSpec(
         name="auth_token",
         response=ResponseKind.TOKEN,
