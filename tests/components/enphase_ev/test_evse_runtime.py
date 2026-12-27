@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from functools import partial
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call
@@ -4939,3 +4940,101 @@ async def test_summary_refresh_before_next_poll(
         if not active:
             assert store.read_deadline() == store.observed_at + timedelta(minutes=10)
             assert not store.prepare_refresh(want_fast=False, target_interval=None)
+
+
+async def test_goal_metadata_lifetime_and_publication(coordinator_factory, monkeypatch):
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    from custom_components.enphase_ev.sensor import EnphaseChargeModeSensor
+
+    coord = coordinator_factory(serials=["EV1", "EV2"])
+    other = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    sensor = EnphaseChargeModeSensor(coord, "EV1")
+    enabled = "smart_charging_goals_enabled"
+    added = "smart_charging_default_goal_added"
+    smart = {
+        "enabled": False,
+        "isHidden": True,
+        "goalsEnabled": 1,
+        "defaultGoalAdded": True,
+    }
+    modes = {
+        "smartCharging": smart,
+        "manualCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"},
+    }
+    response = {"data": {"modes": modes}}
+    request = coord.client._json = AsyncMock(return_value=response)
+    assert await runtime.async_get_charge_mode("EV1") == "MANUAL_CHARGING"
+    assert await runtime.async_get_charge_mode("EV1") == "MANUAL_CHARGING"
+    request.assert_awaited_once()
+    assert coord.client.charge_mode_solar_modes("EV1") == ()
+    assert sensor.extra_state_attributes[enabled] == 1
+    assert sensor.extra_state_attributes[added] is True
+    assert EnphaseChargeModeSensor(other, "EV1").extra_state_attributes[enabled] is None
+    smart.update(goalsEnabled=0, defaultGoalAdded=False)
+    await runtime.async_get_charge_mode("EV2")
+    second = EnphaseChargeModeSensor(coord, "EV2")
+    assert second.extra_state_attributes[enabled] == 0
+    assert second.extra_state_attributes[added] is False
+    assert sensor.extra_state_attributes[added] is True
+    publish = partial(coord.publish_enrichment, coord.data, only_when_changed=True)
+    publish()
+    notified = Mock()
+    coord.async_add_listener(notified)
+    await runtime.async_get_charge_mode("EV1", force_read=True)
+    publish()
+    notified.assert_called_once()
+    assert sensor.extra_state_attributes[added] is False
+    await runtime.async_get_charge_mode("EV1", force_read=True)
+    publish()
+    notified.assert_called_once()
+    request.side_effect = TimeoutError
+    assert await runtime.async_get_charge_mode("EV1", force_read=True) is None
+    assert sensor.extra_state_attributes[added] is False
+    assert (
+        runtime.next_settings_expiry(time.monotonic())
+        == time.monotonic() + CHARGE_MODE_CACHE_TTL
+    )
+    now += CHARGE_MODE_CACHE_TTL
+    assert sensor.extra_state_attributes[added] is None
+    assert sensor.extra_state_attributes[enabled] is None
+    request.side_effect = None
+    await runtime.async_get_charge_mode("EV1")
+    assert sensor.extra_state_attributes[enabled] == 0
+    del smart["goalsEnabled"]
+    await runtime.async_get_charge_mode("EV1", force_read=True)
+    assert sensor.extra_state_attributes[enabled] is None
+    assert sensor.extra_state_attributes[added] is False
+    runtime.prune_serial_runtime_state({"EV2"})
+    assert sensor.extra_state_attributes[added] is None
+    assert set(coord.client.smart_charging_goals) == {"EV2"}
+
+
+async def test_warmup_publishes_goals_without_enabled_mode(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory(serials=["EV1"])
+    runtime = coord.evse_runtime
+    for method in (
+        "async_resolve_green_battery_settings",
+        "async_resolve_auth_settings",
+        "async_resolve_charger_config",
+    ):
+        monkeypatch.setattr(runtime, method, AsyncMock(return_value={}))
+    smart = {"enabled": False, "defaultGoalAdded": True}
+    coord.client._json = AsyncMock(
+        return_value={"data": {"modes": {"smartCharging": smart}}}
+    )
+    coord.publish_enrichment(coord.data)
+    notifications = Mock()
+    coord.async_add_listener(notifications)
+    await coord.refresh_runner.async_refresh_secondary_evse_state_for_warmup()
+    notifications.assert_called_once()
+    assert not coord._charge_mode_cache
+    assert (
+        coord.integration_snapshot.chargers["EV1"]["smart_charging_default_goal_added"]
+        is True
+    )
+    observed = coord.client.smart_charging_goals["EV1"].observed
+    assert runtime.next_settings_expiry(observed) == observed + CHARGE_MODE_CACHE_TTL

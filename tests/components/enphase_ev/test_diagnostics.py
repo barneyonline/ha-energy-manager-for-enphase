@@ -1798,7 +1798,12 @@ async def test_config_entry_diagnostics_cache_age_failure(hass, config_entry) ->
 @pytest.mark.asyncio
 async def test_device_diagnostics_returns_snapshot(hass, config_entry) -> None:
     """Device diagnostics should resolve a serial and return cached data."""
+    from custom_components.enphase_ev.api_client.evse_surface import SmartChargingGoals
+
     coord = DummyCoordinator()
+    coord.client.smart_charging_goals = {
+        RANDOM_SERIAL: SmartChargingGoals(time.monotonic(), 0, False)
+    }
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
 
     dev_reg = dr.async_get(hass)
@@ -1811,7 +1816,12 @@ async def test_device_diagnostics_returns_snapshot(hass, config_entry) -> None:
 
     result = await diagnostics.async_get_device_diagnostics(hass, config_entry, device)
     assert result["serial"] == "**REDACTED**"
-    assert result["snapshot"] == {"sn": "**REDACTED**", "status": "idle"}
+    assert result["snapshot"] == {
+        "sn": "**REDACTED**",
+        "status": "idle",
+        "smart_charging_goals_enabled": 0,
+        "smart_charging_default_goal_added": False,
+    }
 
 
 @pytest.mark.asyncio

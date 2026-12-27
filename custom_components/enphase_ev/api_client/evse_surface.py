@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Iterable, cast
@@ -565,6 +568,29 @@ async def stop_live_stream(self: EnphaseEVClient) -> JsonDict:
     return cast(JsonDict, await self._json("GET", url, headers=headers))
 
 
+@dataclass(slots=True)
+class SmartChargingGoals:
+    """One preference observation, independent of mode selection and visibility."""
+
+    observed: float = 0.0
+    enabled: int | float | None = None
+    default_added: bool | None = None
+
+    def replace(self, smart: dict[str, Any], started: float) -> None:
+        if started < self.observed:
+            return
+        enabled = smart.get("goalsEnabled")
+        added = smart.get("defaultGoalAdded")
+        self.enabled = (
+            enabled
+            if type(enabled) is int
+            or (type(enabled) is float and math.isfinite(enabled))
+            else None
+        )
+        self.default_added = added if isinstance(added, bool) else None
+        self.observed = started
+
+
 async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
     """Fetch the current charge mode via scheduler API.
 
@@ -575,6 +601,9 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
     """
     url = f"{BASE_URL}/service/evse_scheduler/api/v1/iqevc/charging-mode/{self._site}/{sn}/preference"
     headers = partial(self._control_request_headers, self._today_json_headers)
+    # Capture the slot before awaiting so pruning detaches any in-flight read.
+    goals = self.smart_charging_goals.setdefault(sn, SmartChargingGoals())
+    started = time.monotonic()
     try:
         data = await self._json(
             "GET", url, headers=headers, params={"goalBasedAbFlag": "true"}
@@ -596,6 +625,7 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
         if isinstance(entry := modes.get(key), dict)
         and entry.get("chargingMode", mode) == mode
     }
+    goals.replace(valid_solar_entries.get("SMART_CHARGING", {}), started)
     if valid_solar_entries:
         # Disabled means inactive, not unsupported: retain the solar choice
         # while Manual or Scheduled is enabled. Hidden modes are not choices.

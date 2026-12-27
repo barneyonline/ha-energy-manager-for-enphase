@@ -43,6 +43,7 @@ from .api_client.evse_surface import (
     PHASE_SWITCH_APPLIED,
     PHASE_THREE,
     STATUS_CHARGE_MODE_PREFERENCE_FIELDS,
+    SmartChargingGoals,
     VerifiedChargeModeResult,
     phase_switch_accepted,
 )
@@ -389,6 +390,25 @@ class AuthDisplayFallback:
 
     settings: dict[str, object]
     remaining: float
+
+
+def _goal_cache(coordinator: EnphaseCoordinator) -> dict[str, SmartChargingGoals]:
+    client = getattr(coordinator, "client", None)
+    cache = getattr(client, "smart_charging_goals", None)
+    return cache if isinstance(cache, dict) else {}
+
+
+def smart_charging_attributes(
+    coordinator: EnphaseCoordinator, serial: str
+) -> dict[str, int | float | bool | None]:
+    """Expose only fresh scheduler fields, including explicit zero and false."""
+    goals = _goal_cache(coordinator).get(serial)
+    if goals is None or time.monotonic() - goals.observed >= CHARGE_MODE_CACHE_TTL:
+        goals = SmartChargingGoals()
+    return {
+        "smart_charging_goals_enabled": goals.enabled,
+        "smart_charging_default_goal_added": goals.default_added,
+    }
 
 
 class EvseRuntime:
@@ -963,6 +983,11 @@ class EvseRuntime:
             keep_day_keys={day_key},
         )
 
+    def prune_smart_charging_goals(self, keep: set[str]) -> None:
+        cache = _goal_cache(self.coordinator)
+        for serial in cache.keys() - keep:
+            del cache[serial]
+
     def prune_serial_runtime_state(self, active_serials: Iterable[str]) -> set[str]:
         coord = self.coordinator
         keep_serials = self.normalize_serials(active_serials)
@@ -986,6 +1011,7 @@ class EvseRuntime:
         else:
             coord._serial_order = [sn for sn in keep_serials]
         self.state.prune(keep_serials)
+        self.prune_smart_charging_goals(keep_serials)
         self._native_default_charge_serials.intersection_update(keep_serials)
         for readbacks in (
             self._auto_resume_evidence,
@@ -3445,6 +3471,11 @@ class EvseRuntime:
         deadlines.extend(
             cached[1] + CHARGE_MODE_CACHE_TTL
             for cached in self.state._charge_mode_cache.values()
+        )
+        deadlines.extend(
+            goals.observed + CHARGE_MODE_CACHE_TTL
+            for goals in _goal_cache(self.coordinator).values()
+            if goals.enabled is not None or goals.default_added is not None
         )
         return min((deadline for deadline in deadlines if deadline > now), default=None)
 

@@ -281,3 +281,78 @@ async def test_mfa_rejects_non_mapping_response(monkeypatch):
         api.EnlightenAuthInvalidOTP, match="Missing MFA session identifier"
     ):
         await api.async_validate_login_otp(session, "user@example.com", "123456", {})
+
+
+@pytest.mark.parametrize(
+    ("smart", "enabled", "added"),
+    [
+        ({"goalsEnabled": 0, "defaultGoalAdded": False}, 0, False),
+        ({"goalsEnabled": 3, "defaultGoalAdded": True}, 3, True),
+        ({"goalsEnabled": 1.5}, 1.5, None),
+        ({"defaultGoalAdded": False}, None, False),
+        ({"goalsEnabled": None, "defaultGoalAdded": None}, None, None),
+        ({"goalsEnabled": True, "defaultGoalAdded": 1}, None, None),
+        ({"goalsEnabled": "1", "defaultGoalAdded": "false"}, None, None),
+        ({"goalsEnabled": float("inf"), "defaultGoalAdded": True}, None, True),
+        ({"goalsEnabled": [], "defaultGoalAdded": {}}, None, None),
+        ({"chargingMode": "GREEN_CHARGING", "goalsEnabled": 1}, None, None),
+        ({}, None, None),
+        (None, None, None),
+        ([], None, None),
+    ],
+)
+async def test_smart_goal_fields_are_independent(smart, enabled, added):
+    client = _make_client()
+    modes = {
+        "smartCharging": smart,
+        "manualCharging": {"enabled": True, "chargingMode": "MANUAL_CHARGING"},
+    }
+    client._json = AsyncMock(return_value={"data": {"modes": modes}})
+    assert await client.charge_mode("SN") == "MANUAL_CHARGING"
+    goals = client.smart_charging_goals["SN"]
+    assert goals.enabled == enabled
+    assert type(goals.enabled) is type(enabled)
+    assert goals.default_added is added
+    client._json.assert_awaited_once()
+    assert client._json.await_args.kwargs["params"] == {"goalBasedAbFlag": "true"}
+
+
+@pytest.mark.parametrize(
+    "payload", [{}, {"modes": []}, {"modes": {}}, {"modes": {"smartCharging": None}}]
+)
+async def test_sparse_preferences_clear_goals_without_forgetting_choices(payload):
+    client = _make_client()
+    smart = {"enabled": False, "goalsEnabled": 2, "defaultGoalAdded": True}
+    client._json = AsyncMock(
+        side_effect=[
+            {"data": {"modes": {"smartCharging": smart}}},
+            {"data": payload},
+        ]
+    )
+    assert await client.charge_mode("SN") is None
+    assert client.smart_charging_goals["SN"].enabled == 2
+    assert await client.charge_mode("SN") is None
+    assert client.smart_charging_goals["SN"].enabled is None
+    assert client.smart_charging_goals["SN"].default_added is None
+    assert client.charge_mode_solar_modes("SN") == ("SMART_CHARGING",)
+
+
+async def test_older_preference_cannot_restore_cleared_goals():
+    client = _make_client()
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def preference(*args, **kwargs):
+        if started.is_set():
+            return {"data": {"modes": {}}}
+        started.set()
+        await finish.wait()
+        return {"data": {"modes": {"smartCharging": {"goalsEnabled": 1}}}}
+
+    client._json = preference
+    pending = asyncio.create_task(client.charge_mode("SN"))
+    await started.wait()
+    await client.charge_mode("SN")
+    finish.set()
+    await pending
+    assert client.smart_charging_goals["SN"].enabled is None

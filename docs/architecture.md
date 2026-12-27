@@ -811,6 +811,15 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Scheduler preference reads retain each charger's visible Smart/Green choices
   separately from its enabled mode. Charge Mode selects use those choices during
   Manual/Scheduled intervals, preserving the distinct scheduler write values.
+  Each entry's client retains only the two validated Smart Charging goal fields
+  per serial alongside its scheduler choices. Each successful preference GET
+  replaces both fields, including omissions. Failed reads leave the previous
+  observation usable for the remainder of the five-minute preference lifetime.
+  Status and writes cannot renew it. Serial pruning and unload detach the
+  observation even when a GET is in flight. The runtime supplies the same
+  values to charger snapshot equality, the Charge Mode sensor and redacted
+  device diagnostics. Acquisition times stay out of equality. Refresh timing
+  and mode confirmation do not depend on goals.
   An explicit mode field in status can substitute for a preference read. Schedule
   window status and type alone leave the normal scheduler refresh eligible.
   Missing/malformed solar metadata retains prior choices. A newer explicit

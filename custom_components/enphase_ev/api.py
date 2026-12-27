@@ -391,6 +391,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self._start_variant_idx_with_level: int | None = None
         self._start_variant_idx_no_level: int | None = None
         self._stop_variant_idx: int | None = None
+        self.smart_charging_goals: dict[str, api_evse_surface.SmartChargingGoals] = {}
         self._charge_mode_solar_modes: dict[str, tuple[str, ...]] = {}
         self._charge_mode_solar_modes_updated_at: dict[str, datetime] = {}
         self._bp_xsrf_token: str | None = None

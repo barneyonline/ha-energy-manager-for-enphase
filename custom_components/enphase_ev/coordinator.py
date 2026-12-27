@@ -206,6 +206,7 @@ from .evse_runtime import (
     apply_evse_settings_payload,
     charger_connector_status,
     evse_power_is_actively_charging,
+    smart_charging_attributes,
 )
 from .evse_power import (
     EVSE_ACTIVE_POWER_STATUSES,
@@ -1320,6 +1321,7 @@ class EnphaseCoordinator(
         """Prevent new publications from this lifecycle and release its observers."""
 
         self._runtime_stopped = True
+        self.evse_runtime.prune_smart_charging_goals(set())
         self.evse_runtime.cancel_charger_read_expiry()
         if self.startup_readiness is not None:
             self.startup_readiness.stop()
@@ -1399,6 +1401,7 @@ class EnphaseCoordinator(
         charger_data = {
             serial: {
                 **payload,
+                **smart_charging_attributes(self, serial),
                 "charge_mode_solar_modes": self.evse_runtime.resolve_charge_mode_solar_choices(
                     serial, payload
                 ).effective,

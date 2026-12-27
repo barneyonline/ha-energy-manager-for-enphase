@@ -71,6 +71,10 @@ The Enphase battery profile web application and its backing API. It controls bat
 **Scheduler**  
 The Enphase EVSE schedule service. It controls charger schedule slots and charge-mode behavior.
 
+**Smart Charging goal metadata**
+
+Two optional scheduler fields about charging goals. The default-goal flag is independent of the Smart option's visibility, the preferred mode and the effective operating mode. The numeric field has no confirmed interpretation. See [Charge Mode examples](smart-charging-goals.md).
+
 **Auth settings**  
 EVSE configuration data that controls charger authentication features such as app authorization and RFID support.
 
