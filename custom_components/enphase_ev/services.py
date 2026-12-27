@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, time
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import aiohttp
@@ -17,6 +17,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.service import async_register_admin_service
 
 from .api import (
+    SessionHistoryUnavailable,
     OCPP_TRIGGER_MESSAGES,
     OCPP_TRIGGER_MESSAGES_REQUIRING_CONFIRMATION,
     validate_ocpp_trigger_message,
@@ -38,6 +39,7 @@ from .repair_issues import legacy_issue_site_id
 from .parsing_helpers import coerce_optional_bool
 from .export_limit_runtime import ExportLimitRuntime, validate_watts, validate_slew_rate
 from .grid_profile_runtime import SUPPORT_SESSION_EXPIRED, GridProfileRuntime
+from .session_report import ReportPeriod
 from .service_routing import ServiceRouter
 from .tariff import format_tariff_write_rate, tariff_integer, tariff_integer_or_none
 from .service_validation import (
@@ -941,24 +943,21 @@ def async_setup_services(
         if len(targets) != 1:
             _raise_service_validation("report_target")
         _, sn, coord = targets[0]
-        try:
-            # A Home Assistant fallback zone could shift a session into another month.
-            name = coord.battery_timezone or coord.inventory_state.cloud_metadata.get(
-                "timezone"
-            )
-            zone = (
-                await dt_util.async_get_time_zone(name)
-                if isinstance(name, str)
-                else None
-            )
-            if zone is None:
-                raise ValueError
-            return await coord.session_history.async_report(sn, start, end, zone)
-        except Exception:
-            # Provider exceptions may contain credentials or identifiers.
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="report_failed"
-            ) from None
+        name = coord.reported_site_timezone
+        zone = await dt_util.async_get_time_zone(name) if name else None
+        if zone is not None:
+            if start > datetime.now(zone).date():
+                _raise_service_validation("report_future")
+            try:
+                return await coord.session_history.async_report(
+                    sn, ReportPeriod(start, end, zone)
+                )
+            except SessionHistoryUnavailable:
+                # Surface the same sanitized failure as an unavailable site zone.
+                pass
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="report_failed"
+        )
 
     async def _svc_stop(call: ServiceCall) -> None:
         for _device_id, sn, coord in await _resolve_charger_targets(call):

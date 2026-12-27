@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Neizdevās apstiprināt akumulatora izmantošanas izmaiņas elektroauto uzlādei. Atsvaidziniet iestatījumus un mēģiniet vēlreiz."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Neizdevās atkal ieslēgt {count} vētras brīdinājumus."
-    },
     "report_dates": {
       "message": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām."
+    },
+    "report_failed": {
+      "message": "Vēsture ir aizņemta, nepieejama vai nepilnīga. Mēģiniet vēlāk."
+    },
+    "report_future": {
+      "message": "Sākuma datums nevar būt nākotnē pēc lādētāja vietējā laika."
     },
     "report_target": {
       "message": "Atlasiet vienu lādētāju."
     },
-    "report_failed": {
-      "message": "Vēsture ir aizņemta, nepieejama vai nepilnīga. Mēģiniet vēlāk."
+    "storm_alert_opt_in_failed": {
+      "message": "Neizdevās atkal ieslēgt {count} vētras brīdinājumus."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Atgriež pilnas sesijas un izmaksas pēc vietējā sākuma datuma.",
+      "fields": {
+        "end_date": {
+          "description": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām.",
+          "name": "Pēdējā diena ieskaitot"
+        },
+        "start_date": {
+          "description": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām.",
+          "name": "Pirmā diena"
+        }
+      },
+      "name": "Iegūt uzlādes sesijas"
+    },
     "refresh_battery_schedules": {
       "description": "Iegūt grafikus un akumulatora iestatījumus no Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Ierīces",
           "description": "Ierīces"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Iegūt uzlādes sesijas",
-      "description": "Atgriež pilnas sesijas un izmaksas pēc vietējā sākuma datuma.",
-      "fields": {
-        "start_date": {
-          "name": "Pirmā diena",
-          "description": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām."
-        },
-        "end_date": {
-          "name": "Pēdējā diena ieskaitot",
-          "description": "Ievadiet datumus secīgi formātā GGGG-MM-DD, līdz 366 dienām."
         }
       }
     }

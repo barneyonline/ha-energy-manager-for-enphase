@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Endringen av batteribruk til elbillading kunne ikke bekreftes. Oppdater innstillingene og prøv igjen."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Kunne ikke aktivere {count} stormvarsler igjen."
-    },
     "report_dates": {
       "message": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager."
+    },
+    "report_failed": {
+      "message": "Historikken er opptatt, utilgjengelig eller ufullstendig. Prøv igjen senere."
+    },
+    "report_future": {
+      "message": "Startdatoen kan ikke være i fremtiden etter lokal tid ved laderen."
     },
     "report_target": {
       "message": "Velg én lader."
     },
-    "report_failed": {
-      "message": "Historikken er opptatt, utilgjengelig eller ufullstendig. Prøv igjen senere."
+    "storm_alert_opt_in_failed": {
+      "message": "Kunne ikke aktivere {count} stormvarsler igjen."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Returnerer hele økter og rapporterte kostnader etter lokal startdato på stedet.",
+      "fields": {
+        "end_date": {
+          "description": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager.",
+          "name": "Siste dag inkludert"
+        },
+        "start_date": {
+          "description": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager.",
+          "name": "Første dag"
+        }
+      },
+      "name": "Hent ladeøkter"
+    },
     "refresh_battery_schedules": {
       "description": "Hent planer og batteriinnstillinger fra Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Enheter",
           "description": "Enheter"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Hent ladeøkter",
-      "description": "Returnerer hele økter og rapporterte kostnader etter lokal startdato på stedet.",
-      "fields": {
-        "start_date": {
-          "name": "Første dag",
-          "description": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager."
-        },
-        "end_date": {
-          "name": "Siste dag inkludert",
-          "description": "Angi datoene i rekkefølge som ÅÅÅÅ-MM-DD, opptil 366 dager."
         }
       }
     }

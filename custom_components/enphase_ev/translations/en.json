@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "The battery-to-EV update could not be confirmed. Refresh settings before retrying."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Could not opt in to {count} Storm Alert(s)."
-    },
     "report_dates": {
       "message": "Use YYYY-MM-DD in order, up to 366 days."
+    },
+    "report_failed": {
+      "message": "History is busy, unavailable or incomplete. Try again later."
+    },
+    "report_future": {
+      "message": "The start date cannot be in the future at the charger site."
     },
     "report_target": {
       "message": "Select one charger."
     },
-    "report_failed": {
-      "message": "History is busy, unavailable or incomplete. Try again later."
+    "storm_alert_opt_in_failed": {
+      "message": "Could not opt in to {count} Storm Alert(s)."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Return full sessions and reported costs by site-local start date.",
+      "fields": {
+        "end_date": {
+          "description": "Use YYYY-MM-DD in order, up to 366 days.",
+          "name": "Last day (inclusive)"
+        },
+        "start_date": {
+          "description": "Use YYYY-MM-DD in order, up to 366 days.",
+          "name": "First day"
+        }
+      },
+      "name": "Get charging sessions"
+    },
     "refresh_battery_schedules": {
       "description": "Read schedules and battery settings from Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Devices",
           "description": "Devices"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Get charging sessions",
-      "description": "Return full sessions and reported costs by site-local start date.",
-      "fields": {
-        "start_date": {
-          "name": "First day",
-          "description": "Use YYYY-MM-DD in order, up to 366 days."
-        },
-        "end_date": {
-          "name": "Last day (inclusive)",
-          "description": "Use YYYY-MM-DD in order, up to 366 days."
         }
       }
     }

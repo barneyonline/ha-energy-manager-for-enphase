@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "La modification de l’utilisation de la batterie pour la recharge du véhicule électrique n’a pas pu être confirmée. Actualisez les paramètres et réessayez."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Impossible de réactiver {count} alerte(s) de tempête."
-    },
     "report_dates": {
       "message": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum."
+    },
+    "report_failed": {
+      "message": "Historique occupé, indisponible ou incomplet. Réessayez plus tard."
+    },
+    "report_future": {
+      "message": "La date de début ne peut pas être dans le futur à l’heure locale de la borne."
     },
     "report_target": {
       "message": "Sélectionnez une seule borne."
     },
-    "report_failed": {
-      "message": "Historique occupé, indisponible ou incomplet. Réessayez plus tard."
+    "storm_alert_opt_in_failed": {
+      "message": "Impossible de réactiver {count} alerte(s) de tempête."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Renvoie les sessions entières et les coûts déclarés selon la date de début locale du site.",
+      "fields": {
+        "end_date": {
+          "description": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum.",
+          "name": "Dernier jour inclus"
+        },
+        "start_date": {
+          "description": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum.",
+          "name": "Premier jour"
+        }
+      },
+      "name": "Obtenir les sessions de recharge"
+    },
     "refresh_battery_schedules": {
       "description": "Lire les programmes et les paramètres de la batterie depuis Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Appareils",
           "description": "Appareils"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Obtenir les sessions de recharge",
-      "description": "Renvoie les sessions entières et les coûts déclarés selon la date de début locale du site.",
-      "fields": {
-        "start_date": {
-          "name": "Premier jour",
-          "description": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum."
-        },
-        "end_date": {
-          "name": "Dernier jour inclus",
-          "description": "Saisissez les dates dans l’ordre au format AAAA-MM-JJ, sur 366 jours maximum."
         }
       }
     }

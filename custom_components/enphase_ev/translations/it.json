@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Non è stato possibile confermare la modifica dell’uso della batteria per la ricarica del veicolo elettrico. Aggiorna le impostazioni e riprova."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Impossibile riattivare {count} avvisi di tempesta."
-    },
     "report_dates": {
       "message": "Inserisci le date in ordine nel formato AAAA-MM-GG, fino a 366 giorni."
+    },
+    "report_failed": {
+      "message": "Cronologia occupata, non disponibile o incompleta. Riprova più tardi."
+    },
+    "report_future": {
+      "message": "La data di inizio non può essere futura secondo l’ora locale del caricatore."
     },
     "report_target": {
       "message": "Seleziona un solo caricatore."
     },
-    "report_failed": {
-      "message": "Cronologia occupata, non disponibile o incompleta. Riprova più tardi."
+    "storm_alert_opt_in_failed": {
+      "message": "Impossibile riattivare {count} avvisi di tempesta."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Restituisce sessioni complete e costi segnalati per data di inizio locale del sito.",
+      "fields": {
+        "end_date": {
+          "description": "Inserisci le date in ordine nel formato AAAA-MM-GG, fino a 366 giorni.",
+          "name": "Ultimo giorno incluso"
+        },
+        "start_date": {
+          "description": "Inserisci le date in ordine nel formato AAAA-MM-GG, fino a 366 giorni.",
+          "name": "Primo giorno"
+        }
+      },
+      "name": "Ottieni sessioni di ricarica"
+    },
     "refresh_battery_schedules": {
       "description": "Leggi le pianificazioni e le impostazioni della batteria da Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Dispositivi",
           "description": "Dispositivi"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Ottieni sessioni di ricarica",
-      "description": "Restituisce sessioni complete e costi segnalati per data di inizio locale del sito.",
-      "fields": {
-        "start_date": {
-          "name": "Primo giorno",
-          "description": "Inserisci le date in ordine nel formato AAAA-MM-GG, fino a 366 giorni."
-        },
-        "end_date": {
-          "name": "Ultimo giorno incluso",
-          "description": "Inserisci le date in ordine nel formato AAAA-MM-GG, fino a 366 giorni."
         }
       }
     }

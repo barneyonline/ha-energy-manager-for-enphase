@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Nepavyko patvirtinti baterijos naudojimo elektromobilio įkrovimui pakeitimo. Atnaujinkite nustatymus ir bandykite dar kartą."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Nepavyko vėl įjungti {count} audros įspėjimų."
-    },
     "report_dates": {
       "message": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų."
+    },
+    "report_failed": {
+      "message": "Istorija užimta, nepasiekiama arba neišsami. Bandykite vėliau."
+    },
+    "report_future": {
+      "message": "Pradžios data negali būti ateityje pagal įkroviklio vietos laiką."
     },
     "report_target": {
       "message": "Pasirinkite vieną įkroviklį."
     },
-    "report_failed": {
-      "message": "Istorija užimta, nepasiekiama arba neišsami. Bandykite vėliau."
+    "storm_alert_opt_in_failed": {
+      "message": "Nepavyko vėl įjungti {count} audros įspėjimų."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Grąžina visus seansus ir išlaidas pagal vietos pradžios datą.",
+      "fields": {
+        "end_date": {
+          "description": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų.",
+          "name": "Paskutinė diena imtinai"
+        },
+        "start_date": {
+          "description": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų.",
+          "name": "Pirmoji diena"
+        }
+      },
+      "name": "Gauti įkrovimo seansus"
+    },
     "refresh_battery_schedules": {
       "description": "Gauti grafikus ir akumuliatoriaus nustatymus iš „Enphase“.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Įrenginiai",
           "description": "Įrenginiai"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Gauti įkrovimo seansus",
-      "description": "Grąžina visus seansus ir išlaidas pagal vietos pradžios datą.",
-      "fields": {
-        "start_date": {
-          "name": "Pirmoji diena",
-          "description": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų."
-        },
-        "end_date": {
-          "name": "Paskutinė diena imtinai",
-          "description": "Įveskite datas eilės tvarka formatu MMMM-MM-DD, iki 366 dienų."
         }
       }
     }

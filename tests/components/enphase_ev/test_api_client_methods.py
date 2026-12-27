@@ -10412,6 +10412,8 @@ async def test_session_history_filter_criteria_builds_headers() -> None:
     args, kwargs = client._json.await_args
     assert args[0] == "GET"
     assert "filter_criteria" in args[1]
+    assert kwargs["retry_after_from_headers"] is True
+    assert kwargs["sensitive_response"] is True
     assert "requestId=req-2" in args[1]
     assert "username=2999" in args[1]
     assert kwargs["headers"]["Authorization"] == "Bearer EAUTH"

@@ -1666,7 +1666,10 @@ For [on-demand charging reports](charging-reports.md), the response-only admin
 action resolves one charger via ServiceRouter. SessionHistoryManager shares one
 in-flight range per entry, cancels it when the last caller leaves and tracks it
 for coordinator shutdown. Sequential optional reads share the transport budget,
-dispatch guards and retry deadlines. Range-specific errors leave daily data
+dispatch guards and retry deadlines. A simultaneous daily read and one-day
+report can share the same in-flight page when charger, dates, timezone, offset
+and limit match. They validate and normalize the response independently.
+Range-specific errors leave daily data
 alone. SessionReport uses SessionHistoryPages with a separate 40-page budget,
 checks echoed criteria and conflicting duplicates, then aggregates allowlisted
 fields by site-local start date. Report rows never enter the sensor cache,

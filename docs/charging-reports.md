@@ -27,7 +27,8 @@ sequence:
 ```
 
 Both dates are inclusive, in YYYY-MM-DD format, with a maximum of 366 calendar
-days. The site must have reported a valid time zone. The action converts each
+days. The first day cannot be in the future at the site. The site must have
+reported a valid time zone. The action converts each
 start instant to that zone, including daylight saving changes. A session
 starting at 23:59 on April 30 belongs entirely to April even if it ends in May.
 A start at midnight on May 1 belongs to May. Use consecutive, non-overlapping
@@ -72,15 +73,16 @@ sequence:
 
 The response contains a `sessions` list and a `summary` object. Missing values
 are null. Numeric amounts retain the precision returned by the JSON client.
-Zero is a valid reading.
+Zero is a valid reading. Signed session costs are preserved if supplied,
+including credits. Negative delivered energy is invalid.
 
 | Session field | Meaning |
 | --- | --- |
 | `session_id` | Provider session ID as a string |
 | `start`, `end` | ISO timestamps with local UTC offset. End may be null |
 | `energy_kwh`, `active_seconds` | Full reported energy and active duration, without daily estimates |
-| `cost`, `currency` | Reported amount, even when provisional, and explicit three-letter currency if available |
-| `cost_status`, `cost_calculated` | Recognized provider calculation state and boolean flag |
+| `cost`, `currency` | Reported amount, even when provisional, and explicit active or historical ISO 4217 currency if available |
+| `cost_status`, `cost_calculated` | Recognized provider calculation state and boolean flag. Estimated costs remain provisional |
 | `cost_final` | Calculation confirmed without conflicting status. Check the amount and currency separately |
 | `authentication_type` | Recognized method such as RFID or APP. Tokens, card identifiers and raw metadata are excluded |
 
@@ -102,7 +104,8 @@ corrections cannot be verified by the action. Completeness describes only the
 returned data. Recheck after settlement.
 
 A report stops with an error on a failed read, conflicting duplicate, invalid
-identity or timestamp, inconsistent pagination or a request needing more than
+identity or timestamp (including a session dated after its page request),
+inconsistent pagination or a request needing more than
 40 pages of 50 records. Try smaller periods for large histories. Wait before
 retrying a busy or rate-limited site. Concurrent identical calls share the
 read. Run different reports for the same entry sequentially.

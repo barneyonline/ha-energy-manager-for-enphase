@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Aku kasutamise muudatust elektriauto laadimiseks ei saanud kinnitada. Värskenda seadeid ja proovi uuesti."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "{count} tormihoiatusega ei saanud uuesti liituda."
-    },
     "report_dates": {
       "message": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
+    },
+    "report_failed": {
+      "message": "Ajalugu on hõivatud, kättesaamatu või puudulik. Proovi hiljem uuesti."
+    },
+    "report_future": {
+      "message": "Alguskuupäev ei tohi olla laadija kohaliku aja järgi tulevikus."
     },
     "report_target": {
       "message": "Vali üks laadija."
     },
-    "report_failed": {
-      "message": "Ajalugu on hõivatud, kättesaamatu või puudulik. Proovi hiljem uuesti."
+    "storm_alert_opt_in_failed": {
+      "message": "{count} tormihoiatusega ei saanud uuesti liituda."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Tagastab täielikud seansid ja kulud asukoha kohaliku alguskuupäeva järgi.",
+      "fields": {
+        "end_date": {
+          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva.",
+          "name": "Viimane päev (kaasa arvatud)"
+        },
+        "start_date": {
+          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva.",
+          "name": "Esimene päev"
+        }
+      },
+      "name": "Laadimisseansside päring"
+    },
     "refresh_battery_schedules": {
       "description": "Loe Enphase’ist aku ajakavad ja seaded.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Seadmed",
           "description": "Seadmed"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Laadimisseansside päring",
-      "description": "Tagastab täielikud seansid ja kulud asukoha kohaliku alguskuupäeva järgi.",
-      "fields": {
-        "start_date": {
-          "name": "Esimene päev",
-          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
-        },
-        "end_date": {
-          "name": "Viimane päev (kaasa arvatud)",
-          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
         }
       }
     }

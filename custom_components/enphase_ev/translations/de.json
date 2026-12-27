@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Die Änderung der Batterienutzung für EV-Laden konnte nicht bestätigt werden. Aktualisieren Sie die Einstellungen und versuchen Sie es erneut."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "{count} Sturmwarnungen konnten nicht wieder aktiviert werden."
-    },
     "report_dates": {
       "message": "Daten chronologisch als JJJJ-MM-TT eingeben, höchstens 366 Tage."
+    },
+    "report_failed": {
+      "message": "Der Verlauf ist ausgelastet, nicht verfügbar oder unvollständig. Später erneut versuchen."
+    },
+    "report_future": {
+      "message": "Das Startdatum darf am Standort der Ladestation nicht in der Zukunft liegen."
     },
     "report_target": {
       "message": "Eine Ladestation auswählen."
     },
-    "report_failed": {
-      "message": "Der Verlauf ist ausgelastet, nicht verfügbar oder unvollständig. Später erneut versuchen."
+    "storm_alert_opt_in_failed": {
+      "message": "{count} Sturmwarnungen konnten nicht wieder aktiviert werden."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Gibt vollständige Ladevorgänge und gemeldete Kosten nach lokalem Startdatum am Standort zurück.",
+      "fields": {
+        "end_date": {
+          "description": "Daten chronologisch als JJJJ-MM-TT eingeben, höchstens 366 Tage.",
+          "name": "Letzter Tag (einschließlich)"
+        },
+        "start_date": {
+          "description": "Daten chronologisch als JJJJ-MM-TT eingeben, höchstens 366 Tage.",
+          "name": "Erster Tag"
+        }
+      },
+      "name": "Ladevorgänge abrufen"
+    },
     "refresh_battery_schedules": {
       "description": "Zeitpläne und Batterieeinstellungen von Enphase abrufen.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Geräte",
           "description": "Geräte"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Ladevorgänge abrufen",
-      "description": "Gibt vollständige Ladevorgänge und gemeldete Kosten nach lokalem Startdatum am Standort zurück.",
-      "fields": {
-        "start_date": {
-          "name": "Erster Tag",
-          "description": "Daten chronologisch als JJJJ-MM-TT eingeben, höchstens 366 Tage."
-        },
-        "end_date": {
-          "name": "Letzter Tag (einschließlich)",
-          "description": "Daten chronologisch als JJJJ-MM-TT eingeben, höchstens 366 Tage."
         }
       }
     }

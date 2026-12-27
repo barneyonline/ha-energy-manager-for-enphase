@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Não foi possível confirmar a alteração do uso da bateria para carregamento do veículo elétrico. Atualize as configurações e tente novamente."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Não foi possível reativar {count} alerta(s) de tempestade."
-    },
     "report_dates": {
       "message": "Insira as datas em ordem no formato AAAA-MM-DD, até 366 dias."
+    },
+    "report_failed": {
+      "message": "O histórico está ocupado, indisponível ou incompleto. Tente novamente mais tarde."
+    },
+    "report_future": {
+      "message": "A data de início não pode estar no futuro no horário local do carregador."
     },
     "report_target": {
       "message": "Selecione um único carregador."
     },
-    "report_failed": {
-      "message": "O histórico está ocupado, indisponível ou incompleto. Tente novamente mais tarde."
+    "storm_alert_opt_in_failed": {
+      "message": "Não foi possível reativar {count} alerta(s) de tempestade."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Retorna sessões completas e custos informados pela data de início local da instalação.",
+      "fields": {
+        "end_date": {
+          "description": "Insira as datas em ordem no formato AAAA-MM-DD, até 366 dias.",
+          "name": "Último dia (inclusive)"
+        },
+        "start_date": {
+          "description": "Insira as datas em ordem no formato AAAA-MM-DD, até 366 dias.",
+          "name": "Primeiro dia"
+        }
+      },
+      "name": "Obter sessões de carregamento"
+    },
     "refresh_battery_schedules": {
       "description": "Ler programações e configurações da bateria no Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Dispositivos",
           "description": "Dispositivos"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Obter sessões de carregamento",
-      "description": "Retorna sessões completas e custos informados pela data de início local da instalação.",
-      "fields": {
-        "start_date": {
-          "name": "Primeiro dia",
-          "description": "Insira as datas em ordem no formato AAAA-MM-DD, até 366 dias."
-        },
-        "end_date": {
-          "name": "Último dia (inclusive)",
-          "description": "Insira as datas em ordem no formato AAAA-MM-DD, até 366 dias."
         }
       }
     }

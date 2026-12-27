@@ -3518,14 +3518,16 @@ class EnphaseCoordinator(
         )
 
     @property
+    def reported_site_timezone(self) -> str | None:
+        """Return only Enphase's site zone for date-sensitive history reads."""
+        return self.battery_timezone or coerce_optional_text(
+            self.inventory_state.cloud_metadata.get("timezone")
+        )
+
+    @property
     def site_timezone(self) -> str:
         """Use a reported site zone for schedules and tariffs, then Home Assistant."""
-        return (
-            self.battery_timezone
-            or coerce_optional_text(self.inventory_state.cloud_metadata.get("timezone"))
-            or self.hass.config.time_zone
-            or "UTC"
-        )
+        return self.reported_site_timezone or self.hass.config.time_zone or "UTC"
 
     def _site_timezone_name(self) -> str:
         return self.site_timezone
@@ -3533,9 +3535,7 @@ class EnphaseCoordinator(
     def _directional_battery_site_timezone(self) -> str | None:
         if not site_battery_device_available(self):
             return None
-        return self.battery_timezone or coerce_optional_text(
-            self.inventory_state.cloud_metadata.get("timezone")
-        )
+        return self.reported_site_timezone
 
     @staticmethod
     def _format_inverter_model_summary(model_counts: dict[str, int]) -> str | None:

@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "Modificarea utilizării bateriei pentru încărcarea vehiculului electric nu a putut fi confirmată. Actualizați setările și încercați din nou."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Nu s-au putut reactiva {count} alerte de furtună."
-    },
     "report_dates": {
       "message": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile."
+    },
+    "report_failed": {
+      "message": "Istoricul este ocupat, indisponibil sau incomplet. Încercați mai târziu."
+    },
+    "report_future": {
+      "message": "Data de început nu poate fi în viitor conform orei locale a încărcătorului."
     },
     "report_target": {
       "message": "Selectați un singur încărcător."
     },
-    "report_failed": {
-      "message": "Istoricul este ocupat, indisponibil sau incomplet. Încercați mai târziu."
+    "storm_alert_opt_in_failed": {
+      "message": "Nu s-au putut reactiva {count} alerte de furtună."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Returnează sesiunile complete și costurile raportate după data locală de început.",
+      "fields": {
+        "end_date": {
+          "description": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile.",
+          "name": "Ultima zi inclusiv"
+        },
+        "start_date": {
+          "description": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile.",
+          "name": "Prima zi"
+        }
+      },
+      "name": "Obține sesiunile de încărcare"
+    },
     "refresh_battery_schedules": {
       "description": "Citește programele și setările bateriei din Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Dispozitive",
           "description": "Dispozitive"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Obține sesiunile de încărcare",
-      "description": "Returnează sesiunile complete și costurile raportate după data locală de început.",
-      "fields": {
-        "start_date": {
-          "name": "Prima zi",
-          "description": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile."
-        },
-        "end_date": {
-          "name": "Ultima zi inclusiv",
-          "description": "Introduceți datele în ordine în format AAAA-LL-ZZ, cel mult 366 de zile."
         }
       }
     }

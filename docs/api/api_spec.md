@@ -978,7 +978,7 @@ Fields of interest:
 The [charging report action](../charging-reports.md) passes the inclusive
 site-local date range and timezone directly to this POST. It advances offset
 by the raw row count before deduplication and requires an explicit final
-`hasMore: false`. It checks optional echoed dates, offset and limit. The daily
+`hasMore: false`. It checks optional echoed dates, timezone, offset and limit. The daily
 reader retains its five-page budget. Reports allow 40 sequential pages of 50.
 A repeated page or missing termination fails the report.
 

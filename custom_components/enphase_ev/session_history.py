@@ -8,7 +8,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone as _tz, tzinfo
+from datetime import datetime, timedelta, timezone as _tz
 from typing import Any, Awaitable, Callable, Iterable, Iterator, Protocol, cast
 
 import aiohttp
@@ -28,7 +28,13 @@ from .const import EVSE_SESSION_HISTORY_DAY, EVSE_SESSION_HISTORY_PAYLOAD_FIELDS
 from .log_redaction import redact_identifier, redact_text
 from .runtime_helpers import current_local_time
 from .request_metrics import request_metrics_scope
-from .session_report import MAX_PAGES, PAGE_SIZE, SessionReport
+from .session_report import (
+    MAX_PAGES,
+    PAGE_SIZE,
+    HistoryPage,
+    ReportPeriod,
+    SessionReport,
+)
 from .session_history_pages import SessionHistoryPages, parse_session_timestamp
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,16 +81,27 @@ class SessionCacheEntry:
 
 
 @dataclass(slots=True)
+class _PageResponse:
+    """Preserve the request instant even when a report joins a daily read."""
+
+    started: datetime
+    payload: dict[str, Any]
+
+
+@dataclass(slots=True)
 class _SerialReadScope:
     epoch: object
     readers: int = 0
+    pages: dict[HistoryPage, asyncio.Future[_PageResponse | None]] = field(
+        default_factory=dict
+    )
     scheduled_days: set[str] = field(default_factory=set)
     retired: bool = False
 
 
 @dataclass(slots=True)
 class _ReportRead:
-    key: tuple[str, date, date, str]
+    key: tuple[str, ReportPeriod]
     task: asyncio.Task[dict[str, Any]]
     callers: int = 0
 
@@ -134,6 +151,7 @@ class SessionHistoryManager:
         self._serial_read_scopes: dict[str, _SerialReadScope] = {}
         self._runtime_epoch = object()
         self._runtime_active = runtime_active
+        # Both background enrichment and on-demand reports drain during reload.
         self._enrichment_tasks: set[asyncio.Task[Any]] = set()
         self._data_supplier = data_supplier
         self._publish_callback = publish_callback
@@ -934,32 +952,8 @@ class SessionHistoryManager:
                     self._note_service_unavailable(err)
                     self._set_unavailable_entry(sn, day_key, now_mono, err)
                     return []
-                except Unauthorized as err:
-                    self._logger.debug(
-                        "Session history criteria unauthorized for %s: %s",
-                        sn,
-                        self._redact_error(err),
-                    )
-                    self._set_unavailable_entry(sn, day_key, now_mono, err)
-                    return []
-                except aiohttp.ClientResponseError as err:
-                    self._logger.debug(
-                        "Session history criteria error for %s: %s (%s)",
-                        sn,
-                        err.status,
-                        self._redact_error(err.message),
-                    )
-                    if err.status == 429:
-                        self._note_service_unavailable(
-                            err, using_stale=bool(cached and cached.has_valid_cache)
-                        )
-                        if cached and cached.has_valid_cache:
-                            self._set_stale_reused_entry(sn, day_key, cached, err)
-                            return cached.sessions
-                    if err.status in (500, 502, 503, 504, 550):
-                        self._block_until[sn] = now_mono + self._failure_backoff
-                    self._set_unavailable_entry(sn, day_key, now_mono, err)
-                    return []
+                except (Unauthorized, aiohttp.ClientResponseError) as err:
+                    return self._daily_history_error(sn, day_key, now_mono, cached, err)
                 except Exception as err:  # noqa: BLE001
                     self._logger.debug(
                         "Session history criteria failed for %s: %s",
@@ -974,15 +968,13 @@ class SessionHistoryManager:
                     return []
 
         async def _fetch_page(offset: int, limit: int) -> object:
-            return await client.session_history(
+            response = await self._fetch_history_page(
+                scope,
+                client,
                 sn,
-                start_date=api_day,
-                end_date=api_day,
-                offset=offset,
-                limit=limit,
-                timezone=timezone_name,
-                request_id=str(uuid.uuid4()),
+                HistoryPage(api_day, api_day, timezone_name, offset, limit),
             )
+            return response.payload
 
         try:
             results = await self._async_read_session_pages(_fetch_page, scope)
@@ -1000,34 +992,8 @@ class SessionHistoryManager:
             self._note_service_unavailable(err)
             self._set_unavailable_entry(sn, day_key, now_mono, err)
             return []
-        except Unauthorized as err:
-            self._logger.debug(
-                "Session history unauthorized for %s on %s: %s",
-                sn,
-                api_day,
-                self._redact_error(err),
-            )
-            self._set_unavailable_entry(sn, day_key, now_mono, err)
-            return []
-        except aiohttp.ClientResponseError as err:
-            self._logger.debug(
-                "Session history server error for %s on %s: %s (%s)",
-                sn,
-                api_day,
-                err.status,
-                self._redact_error(err.message),
-            )
-            if err.status == 429:
-                self._note_service_unavailable(
-                    err, using_stale=bool(cached and cached.has_valid_cache)
-                )
-                if cached and cached.has_valid_cache:
-                    self._set_stale_reused_entry(sn, day_key, cached, err)
-                    return cached.sessions
-            if err.status in (500, 502, 503, 504, 550):
-                self._block_until[sn] = now_mono + self._failure_backoff
-            self._set_unavailable_entry(sn, day_key, now_mono, err)
-            return []
+        except (Unauthorized, aiohttp.ClientResponseError) as err:
+            return self._daily_history_error(sn, day_key, now_mono, cached, err)
         except Exception as err:  # noqa: BLE001
             self._logger.debug(
                 "Session history fetch failed for %s on %s: %s",
@@ -1062,15 +1028,107 @@ class SessionHistoryManager:
         )
         return sessions
 
-    async def async_report(
-        self, sn: str, start: date, end: date, zone: tzinfo
-    ) -> dict[str, Any]:
+    def _daily_history_error(
+        self,
+        sn: str,
+        day_key: str,
+        now_mono: float,
+        cached: SessionCacheEntry | None,
+        err: Unauthorized | aiohttp.ClientResponseError,
+    ) -> list[dict[str, Any]]:
+        """Share criteria and page cooldowns while preserving daily cache semantics."""
+        self._logger.debug(
+            "Session history request failed for %s on %s: %s",
+            redact_identifier(sn),
+            day_key,
+            getattr(err, "status", type(err).__name__),
+        )
+        if (
+            self._apply_history_cooldown(
+                sn, err, using_stale=bool(cached and cached.has_valid_cache)
+            )
+            and cached
+            and cached.has_valid_cache
+        ):
+            self._set_stale_reused_entry(sn, day_key, cached, err)
+            return cached.sessions
+        self._set_unavailable_entry(sn, day_key, now_mono, err)
+        return []
+
+    def _apply_history_cooldown(
+        self,
+        sn: str,
+        err: Unauthorized | aiohttp.ClientResponseError,
+        *,
+        report: bool = False,
+        using_stale: bool = False,
+    ) -> bool:
+        """Apply shared retry deadlines before another reader can dispatch."""
+        status = getattr(err, "status", None)
+        if status == 429 or retry_after_delay(err) is not None:
+            self._note_service_unavailable(err, report=report, using_stale=using_stale)
+            return True
+        if status in (500, 502, 503, 504, 550):
+            self._block_until[sn] = time.monotonic() + self._failure_backoff
+        return False
+
+    async def _fetch_history_page(
+        self,
+        scope: _SerialReadScope,
+        client: Any,
+        sn: str,
+        request: HistoryPage,
+    ) -> _PageResponse:
+        """Join an identical daily or report POST without sharing normalized state."""
+        while (pending := scope.pages.get(request)) is not None:
+            try:
+                shared = await asyncio.shield(pending)
+            except (aiohttp.ClientError, SessionHistoryUnavailable, Unauthorized):
+                # The owner already recorded any site-wide cooldown.
+                if self._service_backoff_active():
+                    raise _HistoryReadDeferred from None
+                raise
+            if shared is not None:
+                return shared
+            # A cancelled owner left no page. Check eligibility before taking over.
+            if self._service_backoff_active() or not self._scope_current(scope):
+                raise _HistoryReadDeferred
+        page: asyncio.Future[_PageResponse | None] = (
+            asyncio.get_running_loop().create_future()
+        )
+        started = datetime.now(_tz.utc)
+        scope.pages[request] = page
+        try:
+            payload: dict[str, Any] = await client.session_history(
+                sn,
+                start_date=request.first,
+                end_date=request.last,
+                offset=request.offset,
+                limit=request.limit,
+                timezone=request.zone,
+                request_id=str(uuid.uuid4()),
+            )
+        except asyncio.CancelledError:
+            page.set_result(None)
+            raise
+        except Exception as err:
+            page.set_exception(err)
+            page.exception()
+            raise
+        else:
+            response = _PageResponse(started, payload)
+            page.set_result(response)
+            return response
+        finally:
+            del scope.pages[request]
+
+    async def async_report(self, sn: str, period: ReportPeriod) -> dict[str, Any]:
         """Share identical reads and allow only one report at a time per entry."""
-        key = (sn, start, end, str(zone))
+        key = (sn, period)
         read = self._report
         if read is None:
             task = self._hass.async_create_task(
-                self._read_report(sn, SessionReport(start, end, zone)),
+                self._read_report(sn, SessionReport(period)),
                 eager_start=False,
             )
             # Coordinator cleanup and reload drain this set before closing the client.
@@ -1082,6 +1140,16 @@ class SessionHistoryManager:
         read.callers += 1
         try:
             return await asyncio.shield(read.task)
+        except (
+            Unauthorized,
+            _HistoryReadDeferred,
+            aiohttp.ClientError,
+            TimeoutError,
+            ValueError,
+            OverflowError,
+        ):
+            # Never propagate provider messages or malformed response data to HA.
+            raise SessionHistoryUnavailable from None
         finally:
             read.callers -= 1
             if not read.callers and self._report is read:
@@ -1101,29 +1169,19 @@ class SessionHistoryManager:
                     raise SessionHistoryUnavailable
                 try:
                     with self._guard_session_transport(scope):
-                        payload = await self._client_getter().session_history(
+                        response = await self._fetch_history_page(
+                            scope,
+                            self._client_getter(),
                             sn,
-                            start_date=report.first,
-                            end_date=report.last,
-                            timezone=str(report.zone),
-                            offset=report.offset,
-                            limit=PAGE_SIZE,
-                            request_id=str(uuid.uuid4()),
+                            report.request,
                         )
                 except SessionHistoryUnavailable as err:
                     self._note_service_unavailable(err, report=True)
                     raise
-                except Unauthorized as err:
-                    if retry_after_delay(err) is not None:
-                        self._note_service_unavailable(err, report=True)
+                except (Unauthorized, aiohttp.ClientResponseError) as err:
+                    self._apply_history_cooldown(sn, err, report=True)
                     raise
-                except aiohttp.ClientResponseError as err:
-                    if err.status == 429 or retry_after_delay(err) is not None:
-                        self._note_service_unavailable(err, report=True)
-                    elif err.status in (500, 502, 503, 504, 550):
-                        self._block_until[sn] = time.monotonic() + self._failure_backoff
-                    raise
-                if not report.add(payload):
+                if not report.add(response.payload, response.started):
                     break
             return report.result()
 
@@ -1135,7 +1193,7 @@ class SessionHistoryManager:
         """Fetch a complete page sequence unless a shared cooldown starts."""
         pages = SessionHistoryPages()
         offset = 0
-        limit = 50
+        limit = PAGE_SIZE
         try:
             for _ in range(5):
                 if self._service_backoff_active():
@@ -1244,7 +1302,7 @@ class SessionHistoryManager:
                 self._block_until.pop(sn, None)
 
     def clear(self) -> None:
-        """Drop cached state and cancel in-flight background enrichment tasks."""
+        """Drop cached state and cancel in-flight enrichment and report tasks."""
         self._runtime_epoch = object()
         self._report = None
         self._retire_session_reads(set())

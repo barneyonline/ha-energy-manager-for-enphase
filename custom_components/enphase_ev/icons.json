@@ -1,8 +1,5 @@
 {
   "services": {
-    "get_charging_sessions": {
-      "service": "mdi:history"
-    },
     "live_status_trial": {
       "service": "mdi:chart-line"
     },
@@ -23,6 +20,9 @@
     },
     "force_refresh": {
       "service": "mdi:refresh"
+    },
+    "get_charging_sessions": {
+      "service": "mdi:history"
     },
     "refresh_grid_profiles": {
       "service": "mdi:refresh"

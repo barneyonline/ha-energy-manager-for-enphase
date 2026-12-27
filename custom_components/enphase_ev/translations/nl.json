@@ -574,17 +574,20 @@
     "ev_battery_update_unconfirmed": {
       "message": "De wijziging van het batterijgebruik voor EV-laden kon niet worden bevestigd. Vernieuw de instellingen en probeer het opnieuw."
     },
-    "storm_alert_opt_in_failed": {
-      "message": "Kon {count} stormwaarschuwingen niet opnieuw inschakelen."
-    },
     "report_dates": {
       "message": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen."
+    },
+    "report_failed": {
+      "message": "De geschiedenis is bezet, niet beschikbaar of onvolledig. Probeer het later opnieuw."
+    },
+    "report_future": {
+      "message": "De begindatum mag volgens de lokale tijd van de lader niet in de toekomst liggen."
     },
     "report_target": {
       "message": "Selecteer één lader."
     },
-    "report_failed": {
-      "message": "De geschiedenis is bezet, niet beschikbaar of onvolledig. Probeer het later opnieuw."
+    "storm_alert_opt_in_failed": {
+      "message": "Kon {count} stormwaarschuwingen niet opnieuw inschakelen."
     }
   },
   "options": {
@@ -3831,6 +3834,20 @@
         }
       }
     },
+    "get_charging_sessions": {
+      "description": "Geeft volledige sessies en gemelde kosten op basis van de lokale startdatum van de locatie.",
+      "fields": {
+        "end_date": {
+          "description": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen.",
+          "name": "Laatste dag (inclusief)"
+        },
+        "start_date": {
+          "description": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen.",
+          "name": "Eerste dag"
+        }
+      },
+      "name": "Laadsessies ophalen"
+    },
     "refresh_battery_schedules": {
       "description": "Haal schema’s en batterijinstellingen op bij Enphase.",
       "fields": {
@@ -3999,20 +4016,6 @@
         "device_id": {
           "name": "Apparaten",
           "description": "Apparaten"
-        }
-      }
-    },
-    "get_charging_sessions": {
-      "name": "Laadsessies ophalen",
-      "description": "Geeft volledige sessies en gemelde kosten op basis van de lokale startdatum van de locatie.",
-      "fields": {
-        "start_date": {
-          "name": "Eerste dag",
-          "description": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen."
-        },
-        "end_date": {
-          "name": "Laatste dag (inclusief)",
-          "description": "Voer datums op volgorde in als JJJJ-MM-DD, maximaal 366 dagen."
         }
       }
     }
