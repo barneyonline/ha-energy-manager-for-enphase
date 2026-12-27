@@ -227,6 +227,7 @@ def test_switch_helper_fallbacks_and_retained_site_keys() -> None:
         storm_guard_state="enabled",
         storm_evse_enabled=True,
         savings_use_battery_switch_available=True,
+        battery_ai_grid_controls_managed=False,
         charge_from_grid_control_available=True,
         charge_from_grid_force_schedule_available=True,
         discharge_to_grid_schedule_available=True,

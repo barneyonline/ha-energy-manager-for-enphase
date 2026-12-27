@@ -705,6 +705,14 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   and `export_limit_changed` only before sending a write.
 
 - `battery_runtime.py` handles BatteryConfig controls, profile state, schedules, pending writes, and battery diagnostics payloads.
+  During a healthy coordinator refresh the locked AI Battery Reserve control
+  can retain its last published range for ten seconds beyond the Profile and
+  Settings deadlines. Site capabilities can expire between polls, so their
+  display allowance also includes one profile polling interval. The final
+  publication and every write still require fresh data from all three sources.
+  When the observed configured and live modes disagree, the next ordinary poll
+  can recheck Profile, Settings and battery status once each reading is at least
+  60 seconds old. Endpoint cooldowns still apply. Polling issues no writes.
   Each accepted profile or reserve write invalidates profile, settings, and live
   status reads already in flight. Their responses cannot confirm the new request
   or overwrite newer readback, including after pending intent has cleared. Reads

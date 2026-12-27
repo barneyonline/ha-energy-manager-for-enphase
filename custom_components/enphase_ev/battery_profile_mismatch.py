@@ -36,6 +36,11 @@ class BatteryProfileMismatch:
         self._reported = False
 
     @property
+    def observations_disagree(self) -> bool:
+        """Compare observed modes independently of repair eligibility."""
+        return bool(self.configured and self.live and self.live != self.configured)
+
+    @property
     def issue_id(self) -> str:
         entry = self.runtime.coordinator.config_entry
         assert entry is not None
@@ -115,7 +120,7 @@ class BatteryProfileMismatch:
                 "cost_savings",
                 "ai_optimisation",
             }
-            or self.configured == self.live
+            or not self.observations_disagree
         ):
             self.reset()
             return

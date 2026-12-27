@@ -563,6 +563,9 @@ class BatteryState:
     _battery_cfg_control_schedule_supported: bool | None = None
     _battery_cfg_control_force_schedule_supported: bool | None = None
     _battery_cfg_control: BatteryControlCapability | None = None
+    reported_cfg_schedule: bool | None = field(
+        default=None, metadata={"project": False}
+    )
     _battery_rbd_control: BatteryControlCapability | None = None
     _battery_power_match_control: BatteryControlCapability | None = None
     _battery_system_task: bool | None = None
