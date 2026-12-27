@@ -1800,7 +1800,8 @@ async def test_warmup_updates_service_status_when_cached_charger_data_is_unchang
         elif family == "evse_timeseries":
             await coord.refresh_runner.async_refresh_evse_timeseries_for_warmup()
         else:
-            coord._hems_auth_backoff_until = time.monotonic() + 60
+            coord._selected_type_keys = {"heatpump"}
+            coord.note_hems_auth_failure(api.Unauthorized(), endpoint="hems_devices")
             coord.publish_enrichment(data, only_when_changed=True)
 
         assert coord.data == data

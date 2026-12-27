@@ -3486,6 +3486,14 @@ class EnphaseSiteLastErrorCodeSensor(_SiteBaseEntity):
         return _cloud_device_info(self._coord.site_id)
 
 
+_HEMS_AUTH_TEXT_ATTRIBUTES = ("hems_auth_last_endpoint", "hems_auth_last_reason")
+_HEMS_AUTH_VALUE_ATTRIBUTES = (
+    "hems_auth_last_status",
+    "hems_auth_failure_count",
+    "hems_auth_backoff_until",
+)
+
+
 class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
     _attr_translation_key = "site_service_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -3496,6 +3504,8 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             "degraded_services",
             "degraded_endpoint_families",
             "endpoint_failure_details",
+            *_HEMS_AUTH_TEXT_ATTRIBUTES,
+            *_HEMS_AUTH_VALUE_ATTRIBUTES,
             "stale_sources",
             "suppressed_services",
             "retry_schedule",
@@ -3609,6 +3619,18 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             "metrics_available": metrics_available,
             "endpoint_failure_details": failure_details,
         }
+        if "hems_auth" in degraded_services:
+            for key in _HEMS_AUTH_TEXT_ATTRIBUTES:
+                attrs[key] = (
+                    redact_text(
+                        str(metrics.get(key) or ""),
+                        site_ids=(str(self._coord.site_id),),
+                        max_length=160,
+                    )
+                    or None
+                )
+            for key in _HEMS_AUTH_VALUE_ATTRIBUTES:
+                attrs[key] = metrics.get(key)
         for key in (
             "outage_started_utc",
             "stale_sources",

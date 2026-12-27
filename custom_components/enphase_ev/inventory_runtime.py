@@ -252,6 +252,8 @@ class InventoryRuntime:
         self._inverter_diagnostic_attempts: dict[str, float] = {}
         self.empty_power_report: EmptyPowerReport | None = None
         self._inverter_reports: dict[str, datetime] = {}
+        self._timestamped_power_serials: set[str] = set()
+        self._inverter_inventory_received_utc: datetime | None = None
         self._expired_inverter_power: dict[str, datetime] = {}
         self._inverter_array_source: object = None
         self._inverter_array_names: dict[str, str] = {}
@@ -3253,8 +3255,15 @@ class InventoryRuntime:
     def _parse_inverter_last_report(value: object) -> datetime | None:
         return parse_inverter_last_report(value)
 
+    @property
+    def inventory_only_report_received_utc(self) -> datetime | None:
+        """Use inventory receipt only until timestamped power is established."""
+        if self._timestamped_power_serials or not self._inverter_reports:
+            return None
+        return self._inverter_inventory_received_utc
+
     def _record_inverter_report(
-        self, serial: str, value: object, now: datetime
+        self, serial: str, value: object, now: datetime, *, power_sample: bool = False
     ) -> None:
         """Keep the latest provider report even after the power reading expires."""
         if isinstance(value, bool):
@@ -3262,6 +3271,8 @@ class InventoryRuntime:
         stamp = parse_inverter_last_report(value)
         if stamp is None or stamp > now or stamp.timestamp() <= 0:
             return
+        if power_sample:
+            self._timestamped_power_serials.add(serial)
         previous = self._inverter_reports.get(serial)
         if previous is None or stamp > previous:
             self._inverter_reports[serial] = stamp
@@ -3752,7 +3763,9 @@ class InventoryRuntime:
                     # interval may still contain the newest valid report time.
                     readings.setdefault(serial, (value, sampled_at))
                     if is_power and parse_inverter_watts(value) is not None:
-                        self._record_inverter_report(serial, sampled_at, now)
+                        self._record_inverter_report(
+                            serial, sampled_at, now, power_sample=True
+                        )
             has_more_pages = self._inverter_parameter_has_more_pages(payload, page)
             if (
                 requested_serials.issubset(readings)
@@ -4223,6 +4236,8 @@ class InventoryRuntime:
             self.empty_power_report = None
             self.inventory_state.overnight_power_candidates = frozenset()
             self._inverter_reports.clear()
+            self._timestamped_power_serials.clear()
+            self._inverter_inventory_received_utc = None
             self._expired_inverter_power.clear()
             self._update_shared_state(
                 _inverters_inventory_cache_until=None,
@@ -4356,6 +4371,7 @@ class InventoryRuntime:
             ]
         )
         if inventory_fetched_complete:
+            self._inverter_inventory_received_utc = received_at
             self.health.note_endpoint_family_success(inventory_family)
             self._set_shared_state_attr(
                 "_inverters_inventory_cache_until",
@@ -4701,6 +4717,7 @@ class InventoryRuntime:
             if self.empty_power_report
             else frozenset()
         )
+        self._timestamped_power_serials.intersection_update(inverter_data)
         for cache in (self._inverter_reports, self._expired_inverter_power):
             for removed_serial in cache.keys() - inverter_data.keys():
                 del cache[removed_serial]

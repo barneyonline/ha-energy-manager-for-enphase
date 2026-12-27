@@ -177,7 +177,7 @@ def test_hems_repair_context_without_inventory_view_callback(
     coord._selected_type_keys = None
     with monkeypatch.context() as context:
         context.setattr(coord, "inventory_view", SimpleNamespace())
-        assert not coord._hems_auth_repair_context_available()
+        assert not coord._heatpump_selected_or_established()
 
 
 async def test_clearing_inactive_hems_backoff_has_no_retry_timestamp(
@@ -477,7 +477,7 @@ def test_hems_auth_failure_without_optional_clear_issue_callback(
     object.__setattr__(
         config_entry, "options", {OPT_DEGRADED_SERVICE_REPAIR_ISSUES: True}
     )
-    monkeypatch.setattr(coord, "_hems_auth_repair_context_available", lambda: False)
+    monkeypatch.setattr(coord, "_heatpump_selected_or_established", lambda: False)
     with monkeypatch.context() as context:
         context.setattr(coord.diagnostics, "clear_hems_auth_degraded_issue", None)
         assert coord._note_hems_auth_failure(Unauthorized(), endpoint="hems_devices")

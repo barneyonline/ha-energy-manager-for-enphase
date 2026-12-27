@@ -12,6 +12,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .energy import HEMS_SITE_FLOWS
 from .ev_battery_preferences import preferences_for
 from .device_types import normalize_type_key
 from .inventory_payload_helpers import (
@@ -218,6 +219,9 @@ class DiscoverySnapshotManager:
         energy = getattr(self.coordinator, "energy", None)
         if energy is None:
             return channels
+        lifetime = getattr(energy, "hems_lifetime_snapshot", None)
+        if lifetime is not None:
+            channels.update(lifetime.pending_flows)
         flows = getattr(energy, "site_energy", None)
         if isinstance(flows, dict):
             for key in flows:
@@ -246,8 +250,7 @@ class DiscoverySnapshotManager:
                             continue
                     mapped = {
                         "heatpump": "heat_pump",
-                        "water_heater": "water_heater",
-                        "evse": "evse_charging",
+                        **HEMS_SITE_FLOWS,
                         "solar_production": "solar_production",
                         "consumption": "consumption",
                         "grid_import": "grid_import",
@@ -258,6 +261,13 @@ class DiscoverySnapshotManager:
                     channels.add(mapped)
         return channels
 
+    def known_site_energy_channels(self) -> set[str]:
+        """Include restored channels only until the first live discovery."""
+        channels = self.live_site_energy_channels()
+        if not self._state._site_energy_discovery_ready:
+            channels.update(self._state._restored_site_energy_channels)
+        return channels
+
     def site_energy_channel_known(self, flow_key: str) -> bool:
         try:
             key = str(flow_key).strip()
@@ -265,11 +275,7 @@ class DiscoverySnapshotManager:
             return False
         if not key:
             return False
-        if key in self.live_site_energy_channels():
-            return True
-        if self.coordinator._site_energy_discovery_ready:
-            return False
-        return key in self.coordinator._restored_site_energy_channels
+        return key in self.known_site_energy_channels()
 
     def gateway_router_discovery_ready(self) -> bool:
         return self.coordinator.inventory_runtime.gateway_router_inventory_ready
@@ -307,11 +313,8 @@ class DiscoverySnapshotManager:
 
     def capture(self) -> dict[str, object]:
         site_energy_channels = self.live_site_energy_channels()
-        if (
-            not site_energy_channels
-            and not self.coordinator._site_energy_discovery_ready
-        ):
-            site_energy_channels = set(self.coordinator._restored_site_energy_channels)
+        if not site_energy_channels and not self._state._site_energy_discovery_ready:
+            site_energy_channels = set(self._state._restored_site_energy_channels)
         router_records = self._router_records_for_discovery()
         snapshot = {
             "serial_order": self.coordinator.iter_serials(),
@@ -472,7 +475,7 @@ class DiscoverySnapshotManager:
 
         restored_channels = snapshot.get("site_energy_channels")
         if isinstance(restored_channels, list):
-            self.coordinator._restored_site_energy_channels = {
+            self._state._restored_site_energy_channels = {
                 str(item).strip() for item in restored_channels if str(item).strip()
             }
 
@@ -494,7 +497,7 @@ class DiscoverySnapshotManager:
         self.coordinator._discovery_snapshot_loaded = True
         self.coordinator._devices_inventory_ready = False
         self.coordinator._hems_inventory_ready = False
-        self.coordinator._site_energy_discovery_ready = False
+        self._state._site_energy_discovery_ready = False
         try:
             snapshot = await self._store.async_load()
         except Exception:  # noqa: BLE001
@@ -644,4 +647,4 @@ class DiscoverySnapshotManager:
         if energy is None:
             return
         if getattr(energy, "_site_energy_cache_ts", None) is not None:
-            self.coordinator._site_energy_discovery_ready = True
+            self._state._site_energy_discovery_ready = True
