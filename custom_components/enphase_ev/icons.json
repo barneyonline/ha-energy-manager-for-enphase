@@ -21,6 +21,9 @@
     "force_refresh": {
       "service": "mdi:refresh"
     },
+    "get_charging_sessions": {
+      "service": "mdi:history"
+    },
     "refresh_grid_profiles": {
       "service": "mdi:refresh"
     },

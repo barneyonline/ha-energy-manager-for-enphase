@@ -574,6 +574,18 @@
     "ev_battery_update_unconfirmed": {
       "message": "Aku kasutamise muudatust elektriauto laadimiseks ei saanud kinnitada. Värskenda seadeid ja proovi uuesti."
     },
+    "report_dates": {
+      "message": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva."
+    },
+    "report_failed": {
+      "message": "Ajalugu on hõivatud, kättesaamatu või puudulik. Proovi hiljem uuesti."
+    },
+    "report_future": {
+      "message": "Alguskuupäev ei tohi olla laadija kohaliku aja järgi tulevikus."
+    },
+    "report_target": {
+      "message": "Vali üks laadija."
+    },
     "storm_alert_opt_in_failed": {
       "message": "{count} tormihoiatusega ei saanud uuesti liituda."
     }
@@ -3821,6 +3833,20 @@
           "description": "Valikuline otsingutekst asukoha riigi piirkondade ja profiilide jaoks."
         }
       }
+    },
+    "get_charging_sessions": {
+      "description": "Tagastab täielikud seansid ja kulud asukoha kohaliku alguskuupäeva järgi.",
+      "fields": {
+        "end_date": {
+          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva.",
+          "name": "Viimane päev (kaasa arvatud)"
+        },
+        "start_date": {
+          "description": "Sisesta kuupäevad järjest kujul AAAA-KK-PP, kuni 366 päeva.",
+          "name": "Esimene päev"
+        }
+      },
+      "name": "Laadimisseansside päring"
     },
     "refresh_battery_schedules": {
       "description": "Loe Enphase’ist aku ajakavad ja seaded.",
