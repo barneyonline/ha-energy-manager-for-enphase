@@ -36,7 +36,12 @@ from .api_client.errors import (
     UnclassifiedForbiddenResponse,
     provider_status_received,
 )
-from .api_models import GatewayProfile, GridProfileApplyAcknowledgement
+from .api_models import (
+    ACTIVATION_SHARED_READ_RETRY_KEY,
+    GatewayProfile,
+    GatewayProfileFallback,
+    GridProfileApplyAcknowledgement,
+)
 from .endpoint_policies import (
     ACTIVATION_GRID_PROFILE_FAMILY as ACTIVATION_GRID_PROFILE_FAMILY,
     ACTIVATION_GRID_PROFILE_PORTAL_FAMILY as ACTIVATION_GRID_PROFILE_PORTAL_FAMILY,
@@ -80,6 +85,12 @@ _ACTIVATION_READ_FAILURES = (
 )
 
 
+class _GridStatusRead(Enum):
+    PORTAL_DISPLAY = auto()
+    VERIFIED_DEVICE = auto()
+    DEVICE_LIST = auto()
+
+
 class _GridRefreshOutcome(Enum):
     SKIP_DISCOVERY = auto()
     REFERENCE_ONLY = auto()
@@ -116,8 +127,8 @@ def clear_grid_profile_entry_writes(hass: HomeAssistant, entry_id: str) -> None:
             writes.pop(key)
 
 
-def _provider_wait_requested(error: Exception) -> bool:
-    """Provider throttles and explicit deadlines gate all Activation reads."""
+def _gateway_read_requires_shared_wait(error: Exception) -> bool:
+    """Share portal and inventory throttles, including a bare HTTP 429."""
     return getattr(error, "status", None) == 429 or bool(retry_after_delay(error))
 
 
@@ -428,7 +439,8 @@ class GridProfileRuntime:
         self._verify_inventory_before_each_write = False
         self._active_legacy_gateways: tuple[int | None, frozenset[str]] | None = None
         self._device_status_failed = False
-        self._device_status_denied_revision: int | None = None
+        self._device_status_denied_revision: tuple[int, int] | None = None
+        self._portal_needs_fallback = False
         self._retired_gateway_serials: set[str] = set()
         self._activation_record_retired_serials: set[str] = set()
         self.requested_profile_id: str | None = None
@@ -638,16 +650,24 @@ class GridProfileRuntime:
         return [profile.option_label for profile in self.filtered_profiles()]
 
     @property
+    def guided_apply_blocker(self) -> str | None:
+        """Return the form error that precludes a guided write."""
+        if self.pending_profile_id is not None:
+            return "control_change_pending"
+        if not self.write_access_available:
+            return "grid_profile_installer_required"
+        if self.write_retry_active:
+            return "grid_profile_apply_failed"
+        return None
+
+    @property
     def apply_available(self) -> bool:
-        if not (
+        return (
             self._runtime_active()
-            and self.write_access_available
-            and not self.write_retry_active
+            and self.guided_apply_blocker is None
             and self.staged_profile_id is not None
-            and self.pending_profile_id is None
-        ):
-            return False
-        return self.apply_gateway_serial is not None
+            and self.apply_gateway_serial is not None
+        )
 
     @property
     def apply_gateway_serial(self) -> str | None:
@@ -1632,7 +1652,11 @@ class GridProfileRuntime:
             self._mark_session_expired()
         elif self._is_access_denied(err):
             self._settings_fallback = None
-            self.support_state = SUPPORT_DENIED
+            self.support_state = (
+                SUPPORT_UNAVAILABLE
+                if family == ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+                else SUPPORT_DENIED
+            )
         else:
             self.support_state = SUPPORT_UNAVAILABLE
         self._note_activation_failure(family, retry_error or err)
@@ -1894,7 +1918,23 @@ class GridProfileRuntime:
             return True
         return isinstance(err, (ActivationAccessDenied, Unauthorized))
 
-    async def _async_read_grid_profile_status(self) -> bool:
+    def _status_auth_revision(self) -> tuple[int, int]:
+        """Settings can acquire a portal credential within the same login."""
+        return (
+            getattr(self.client, "credential_revision", 0),
+            getattr(self.client, "activation_auth_revision", 0),
+        )
+
+    def _record_status_access(self, result: _GridStatusRead) -> None:
+        """OAuth display alone cannot establish installer permissions."""
+        if result is _GridStatusRead.PORTAL_DISPLAY:
+            if not self.installer_access_confirmed:
+                self.support_state = SUPPORT_READ_ONLY
+            return
+        self.support_state = SUPPORT_CONFIRMED
+        self.installer_access_ever_confirmed = True
+
+    async def _async_read_grid_profile_status(self, *, force: bool) -> _GridStatusRead:
         controls = getattr(self.coordinator, "control_updates", None)
         control_tokens = controls.read_tokens() if controls is not None else None
         writes = self._entry_writes()
@@ -1917,7 +1957,26 @@ class GridProfileRuntime:
                     can_dispatch=self._legacy_read_can_dispatch,
                     still_requested=lambda: writes.pending is None,
                 )
-                if profile is not None:
+                self._portal_needs_fallback = isinstance(
+                    profile, GatewayProfileFallback
+                )
+                if isinstance(profile, GatewayProfileFallback):
+                    self._health.note_endpoint_family_success(
+                        ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+                    )
+                    if (
+                        not force
+                        and self._device_status_denied_revision
+                        == self._status_auth_revision()
+                    ):
+                        # Only the legacy list was denied. Keep polling OAuth
+                        # and re-evaluate the latest Settings display meanwhile.
+                        if self._sync_settings_profiles():
+                            self._mark_read_only()
+                        self._publish_state_update()
+                        raise ActivationReadDeferred("Legacy device list access denied")
+                    profile = None
+                elif profile is not None:
                     primary, ambiguous = self._profile_gateway_identity(portal=True)
                     if ambiguous or primary != profile.serial:
                         raise OptionalEndpointUnavailable(
@@ -1940,23 +1999,25 @@ class GridProfileRuntime:
             # A portal-only failure, including a rejected payload, must
             # leave the independent device-list confirmation path available.
             status_denied = self._is_access_denied(err)
-            if reading_portal and _provider_wait_requested(err):
-                # The caller retains the shared provider gate. Also report
-                # the failure against the endpoint that returned the wait.
+            if reading_portal and getattr(err, "status", None) in {401, 403, 404}:
+                # A shared wait does not turn a portal denial into an
+                # installer permission decision.
+                self._status_failure_family = ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+                if _gateway_read_requires_shared_wait(err):
+                    self._note_activation_failure(ACTIVATION_GRID_PROFILE_FAMILY, err)
+            elif reading_portal and _gateway_read_requires_shared_wait(err):
                 self._note_activation_failure(
                     ACTIVATION_GRID_PROFILE_PORTAL_FAMILY, err
                 )
             elif (
                 reading_portal
-                and (not status_denied or getattr(err, "status", None) in {403, 404})
+                and not status_denied
                 and not isinstance(err, ConfigEntryAuthFailed)
             ):
                 self._status_failure_family = ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
             self._active_legacy_gateways = None
             if status_denied and not reading_portal:
-                self._device_status_denied_revision = getattr(
-                    self.client, "credential_revision", 0
-                )
+                self._device_status_denied_revision = self._status_auth_revision()
             invalid_status = _is_activation_server_error(err) or (
                 intent_at_start is None
                 and isinstance(err, OptionalEndpointUnavailable)
@@ -1983,7 +2044,7 @@ class GridProfileRuntime:
             self._health.note_endpoint_family_success(
                 ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
             )
-            return True
+            return _GridStatusRead.PORTAL_DISPLAY
         self._device_status_denied_revision = None
         verified_primary = self._parse_activation_devices(
             devices,
@@ -2003,12 +2064,29 @@ class GridProfileRuntime:
         self._verify_inventory_before_each_write = False
         if verified_primary:
             self._device_status_failed = False
-        return verified_primary
+            return _GridStatusRead.VERIFIED_DEVICE
+        return _GridStatusRead.DEVICE_LIST
+
+    @property
+    def activation_read_wait(self) -> float:
+        """Return the remaining shared provider delay, excluding local backoff."""
+        return (
+            self._entry_writes().read_retries.get(ACTIVATION_SHARED_READ_RETRY_KEY, 0.0)
+            - time.monotonic()
+        )
+
+    def restore_activation_read_wait(self, remaining: float) -> None:
+        """Keep the longer of the restored and in-process provider deadlines."""
+        retries = self._entry_writes().read_retries
+        retries[ACTIVATION_SHARED_READ_RETRY_KEY] = max(
+            retries.get(ACTIVATION_SHARED_READ_RETRY_KEY, 0.0),
+            time.monotonic() + remaining,
+        )
 
     def _legacy_read_can_dispatch(self) -> bool:
         if self._entry_writes().submitting:
             raise ActivationReadDeferred("A Grid Profile write is in progress")
-        if self.write_retry_active:
+        if self.write_retry_active or self.activation_read_wait > 0:
             raise ActivationReadDeferred("Grid Profile reads are waiting to retry")
         return True
 
@@ -2082,12 +2160,16 @@ class GridProfileRuntime:
                 if self.pending_profile_id is None:
                     await self._async_prepare_control_auth()
                 with narrow_read_scope(allow_reauth=not settings_refreshed):
-                    await self._async_read_grid_profile_status()
+                    status_read = await self._async_read_grid_profile_status(
+                        force=force
+                    )
             except (ActivationReadDeferred, EnlightenReadSuperseded):
                 return self.browse()
             except _ACTIVATION_READ_FAILURES as err:
                 if settings_refreshed and self._is_access_denied(err):
-                    # Let normal readback recover authentication without delaying the acknowledgement.
+                    # Defer auth recovery without losing an explicit provider wait.
+                    if retry_after_delay(err):
+                        self._note_activation_failure(family, err)
                     self._publish_state_update()
                     return self.browse()
                 if (
@@ -2113,15 +2195,18 @@ class GridProfileRuntime:
                     if _is_activation_server_error(err):
                         fallback_error = err
                 else:
-                    if self._settings_fallback is None:
+                    if (
+                        self._settings_fallback is None
+                        and self._status_failure_family
+                        != ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+                    ):
                         self.support_state = SUPPORT_CONFIRMED
                     self._note_activation_failure(self._status_failure_family, err)
                 self._publish_state_update()
                 if fallback_error is None:
                     return self.browse()
             else:
-                self.support_state = SUPPORT_CONFIRMED
-                self.installer_access_ever_confirmed = True
+                self._record_status_access(status_read)
                 self._note_status_success(failure_revision)
                 self._publish_state_update()
                 return self.browse()
@@ -2204,8 +2289,8 @@ class GridProfileRuntime:
         if (
             not force
             and self.pending_profile_id is None
-            and self._device_status_denied_revision
-            == getattr(self.client, "credential_revision", 0)
+            and not self._portal_needs_fallback
+            and self._device_status_denied_revision == self._status_auth_revision()
             and (
                 self.support_state == SUPPORT_READ_ONLY
                 or (
@@ -2270,7 +2355,7 @@ class GridProfileRuntime:
                 self._health.note_endpoint_family_success(record_family)
                 self._activation_record_failed = False
         status_error: Exception | None = None
-        verified_primary_status = False
+        status_read = None
         record_requested_wait = record_error is not None and bool(
             retry_after_delay(record_error)
         )
@@ -2283,8 +2368,8 @@ class GridProfileRuntime:
                 async with self._device_status_lock():
                     if session_failure_revision != self._session_failure_revision:
                         return _GridRefreshOutcome.SKIP_DISCOVERY
-                    verified_primary_status = (
-                        await self._async_read_grid_profile_status()
+                    status_read = await self._async_read_grid_profile_status(
+                        force=force
                     )
                 successful_requests += 1
             except ActivationReadDeferred:
@@ -2312,6 +2397,12 @@ class GridProfileRuntime:
             self._note_activation_failure(record_family, record_error)
             errors.remove(record_error)
             record_error = None
+        verified_primary_status = status_read in (
+            _GridStatusRead.PORTAL_DISPLAY,
+            _GridStatusRead.VERIFIED_DEVICE,
+        )
+        if status_read is _GridStatusRead.VERIFIED_DEVICE:
+            self.installer_access_ever_confirmed = True
         if verified_primary_status:
             self._note_status_success(failure_revision)
         server_errors = [err for err in errors if _is_activation_server_error(err)]
@@ -2369,8 +2460,6 @@ class GridProfileRuntime:
                 )
                 self._publish_state_update()
                 return _GridRefreshOutcome.REFERENCE_ONLY
-            if verified_primary_status:
-                self.installer_access_ever_confirmed = True
             self._record_activation_failure(
                 denied_error,
                 retry_error=retry_error,
@@ -2406,8 +2495,6 @@ class GridProfileRuntime:
                 retry_error=retry_error,
                 family=record_family if record_only else family,
             )
-            if verified_primary_status:
-                self.installer_access_ever_confirmed = True
             if (
                 not verified_primary_status
                 and settings_denial is None
@@ -2423,8 +2510,8 @@ class GridProfileRuntime:
             return _GridRefreshOutcome.REFERENCE_ONLY
         if record_error is not None:
             self._note_activation_failure(record_family, record_error)
-        self.support_state = SUPPORT_CONFIRMED
-        self.installer_access_ever_confirmed = True
+        assert status_read is not None
+        self._record_status_access(status_read)
         if not verified_primary_status:
             self._note_status_success(failure_revision)
         self._publish_state_update()
@@ -2902,7 +2989,11 @@ class GridProfileRuntime:
             ):
                 return
             family = ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY
-            if not self._health.endpoint_family_can_refresh_readback(family):
+            if not self._health.endpoint_family_can_refresh_readback(
+                family
+            ) or not self._health.endpoint_family_can_refresh_readback(
+                ACTIVATION_GRID_PROFILE_FAMILY
+            ):
                 self._raise_unavailable(
                     "grid_profile_apply_failed",
                     "Grid profile apply failed.",
@@ -2920,7 +3011,7 @@ class GridProfileRuntime:
             except _ACTIVATION_READ_FAILURES as err:
                 # With no provider deadline, existing independent write evidence
                 # can still establish the target during a device-list outage.
-                if _provider_wait_requested(err):
+                if _gateway_read_requires_shared_wait(err):
                     # Persist the provider wait for both the originating
                     # inventory endpoint and the shared Activation gate.
                     self._note_activation_failure(family, err)

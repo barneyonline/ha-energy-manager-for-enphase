@@ -339,7 +339,8 @@ site. The client excludes those defaults before parsing the record.
 For normal display, Grid Profile shares the Export Limit OAuth exchange and
 gateway validation. It checks the single provisioned gateway against the
 runtime's primary identity. Only the serial, profile ID and optional name reach
-the display path. Export Limit retains its identity-only response.
+the display path. A portal display alone does not establish installer access
+or disable the Settings fallback. Export Limit retains its identity-only response.
 The sensor source `activation_status` identifies this path. Its `last_read_utc`
 is the cloud read time, with no guarantee of a fresh gateway observation.
 Portal reads expire cached device-list evidence. Old claims can still block
@@ -423,7 +424,9 @@ the endpoint wait for ordinary polling. Grid Profile catalogue and write
 readback requests retain their separate admission rules, including provider
 retry deadlines. A successful read clears the saved retry. Authentication failures,
 permission denials and successful response cache lifetimes are excluded.
-Older Grid Profile retry snapshots remain readable.
+For shared Grid Profile reads the snapshot also records the explicit provider
+deadline separately, so a forced refresh after restart can skip only local
+backoff. Older Grid Profile retry snapshots remain readable.
 
 IQ Gateway Connectivity uses the optional `site_today` family for the site-wide
 Data Update Pending attribute. Forcing device inventory refreshes the roster

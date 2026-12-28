@@ -14,6 +14,7 @@ import inspect
 import json
 import logging
 import random
+import weakref
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, time as dt_time, timedelta
@@ -191,6 +192,7 @@ from .device_types import (
 )
 from .endpoint_policies import (
     GRID_PROFILE_FAMILIES,
+    GRID_PROFILE_SHARED_WAIT_SOURCES,
     EndpointFamilyPolicy,
     build_endpoint_family_policies,
 )
@@ -639,6 +641,8 @@ class EnphaseCoordinator(
     _auth_settings_failures: int
     _auth_settings_available: bool | None
     _endpoint_family_health: dict[str, EndpointFamilyHealth]
+    _grid_shared_throttle_source: str | None = None
+    _grid_provider_until: float = 0.0
     _session_history_cache_ttl_value: float | None
     _last_error: str | None
     _backoff_until: float | None
@@ -1317,6 +1321,9 @@ class EnphaseCoordinator(
         self.diagnostics = CoordinatorDiagnostics(self)
         self.refresh_runner = RefreshRunner(self)
         self._endpoint_family_policies = self._build_endpoint_family_policies()
+        self._grid_throttle_origins: weakref.WeakKeyDictionary[Exception, str] = (
+            weakref.WeakKeyDictionary()
+        )
 
     def capture_reload_snapshot(self) -> ReloadSnapshot:
         """Capture detached discovery/telemetry before retiring this lifecycle."""
@@ -2271,6 +2278,9 @@ class EnphaseCoordinator(
             for name, state in self._endpoint_family_health.items()
             if state.last_status == 429 and (state.next_retry_mono or 0) > now
         }
+        if self._grid_shared_throttle_source in limited:
+            # Count only the source when this is the same provider response.
+            limited.discard(ACTIVATION_GRID_PROFILE_FAMILY)
         if family in limited:
             # Preserve the existing manual retry for an isolated failure.
             return len(limited) == 1 and self.endpoint_manual_bypass_active()
@@ -2469,6 +2479,13 @@ class EnphaseCoordinator(
         health.last_failure_utc = now_utc
         had_retry = self._has_persistent_failure(health)
         health.last_status = status
+        if status == 429 and isinstance(err, aiohttp.ClientResponseError):
+            # A single response may set two clocks. Compare by identity
+            # without retaining the exception, request headers or traceback.
+            if family in GRID_PROFILE_SHARED_WAIT_SOURCES:
+                self._grid_throttle_origins[err] = family
+            elif family == ACTIVATION_GRID_PROFILE_FAMILY:
+                self._grid_shared_throttle_source = self._grid_throttle_origins.get(err)
         health.transport_failure = is_transport_failure(cause)
         health.last_error = redact_text(err, site_ids=(self.site_id,))
         delay = self._endpoint_family_backoff_delay(family, health.consecutive_failures)
@@ -2523,7 +2540,13 @@ class EnphaseCoordinator(
             }
         )
         del self._endpoint_failure_history[:-ENDPOINT_FAILURE_HISTORY_LIMIT]
-        if had_retry or self._has_persistent_failure(health):
+        # Persist the transport wait independently of any permission decision.
+        provider_wait = family == ACTIVATION_GRID_PROFILE_FAMILY and retry_after_delay
+        if provider_wait:
+            self._grid_provider_until = max(
+                self._grid_provider_until, now_utc.timestamp() + provider_wait
+            )
+        if had_retry or self._has_persistent_failure(health) or provider_wait:
             self.discovery_snapshot.schedule_save(reuse_inventory=True)
         self._record_endpoint_family_transition(
             family,
@@ -2965,11 +2988,14 @@ class EnphaseCoordinator(
 
     def endpoint_retry_snapshot(self) -> dict[str, object]:
         """Export only independent provider deadlines for this entry."""
-        return {
+        snapshot: dict[str, object] = {
             family: retry
             for family in self._retry_families()
             if (retry := self._endpoint_retry(family)) is not None
         }
+        if self._grid_provider_until > dt_util.utcnow().timestamp():
+            snapshot["activation_read_until"] = self._grid_provider_until
+        return snapshot
 
     def _endpoint_retry(self, family: str) -> dict[str, object] | None:
         health = self._endpoint_family_health.get(family)
@@ -2980,18 +3006,36 @@ class EnphaseCoordinator(
             or not self._has_persistent_failure(health)
         ):
             return None
-        return {
+        retry: dict[str, object] = {
             "status": "transport" if health.transport_failure else health.last_status,
             "support_state": health.support_state,
             "failures": health.consecutive_failures,
             "until": health.next_retry_utc.isoformat(),
         }
+        if (
+            family == ACTIVATION_GRID_PROFILE_FAMILY
+            and health.last_status == 429
+            and self._grid_shared_throttle_source
+        ):
+            retry["source"] = self._grid_shared_throttle_source
+        return retry
 
     def restore_endpoint_retry(
         self, saved: object, *, legacy_grid_profile: bool = False
     ) -> None:
         """Restore only transient provider failures, never credentials or access."""
         if isinstance(saved, dict):
+            provider_until = saved.get("activation_read_until")
+            now = dt_util.utcnow().timestamp()
+            if isinstance(provider_until, float) and now < provider_until < float(
+                "inf"
+            ):
+                self._grid_provider_until = max(
+                    self._grid_provider_until, provider_until
+                )
+                self.grid_profile_runtime.restore_activation_read_wait(
+                    provider_until - now
+                )
             families = (
                 (
                     ACTIVATION_GRID_PROFILE_FAMILY,
@@ -3029,6 +3073,14 @@ class EnphaseCoordinator(
             return
         if deadline.tzinfo is None:
             return
+        if family == ACTIVATION_GRID_PROFILE_FAMILY:
+            source = saved.get("source")
+            self._grid_shared_throttle_source = (
+                source
+                if isinstance(source, str)
+                and source in GRID_PROFILE_SHARED_WAIT_SOURCES
+                else None
+            )
         self._endpoint_family_state(family).restore_retry(
             deadline,
             status=status if isinstance(status, int) else None,

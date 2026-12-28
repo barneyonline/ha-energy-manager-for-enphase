@@ -2330,7 +2330,7 @@ async def test_superseded_grid_settings_preflight_leaves_current_state_intact(st
         ).support_state == SUPPORT_UNAVAILABLE
     elif step == "read-only":
         runtime.support_state = SUPPORT_READ_ONLY
-        runtime._device_status_denied_revision = 0
+        runtime._device_status_denied_revision = (0, 0)
         assert (await runtime.async_refresh()).support_state == SUPPORT_READ_ONLY
     else:
         assert (

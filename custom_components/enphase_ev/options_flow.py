@@ -1430,15 +1430,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 errors[CONF_GRID_PROFILE_ID] = "grid_profile_profile_invalid"
             else:
                 runtime.set_staged_profile(profile_id)
-                try:
-                    # Only fetch missing evidence here. Apply verifies topology
-                    # immediately before writing, including after confirmation.
-                    if runtime.apply_gateway_serial is None:
-                        await runtime.async_prepare_write_inventory()
-                except ServiceValidationError as err:
-                    errors["base"] = err.translation_key or "grid_profile_apply_failed"
-                else:
-                    return await self.async_step_grid_profile_confirm()
+                return await self.async_step_grid_profile_confirm()
 
         return self.async_show_form(
             step_id="grid_profile_select",
@@ -1456,6 +1448,18 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
         await self._async_prime_grid_profile_labels()
         if runtime.support_state == SUPPORT_SESSION_EXPIRED:
             return self.async_abort(reason="grid_profile_session_expired")
+        # A background portal refresh can expire the evidence while the
+        # form is open. Reacquire it before comparing the confirmed gateway.
+        errors: dict[str, str] = {}
+        if (
+            runtime.apply_gateway_serial is None
+            and runtime.guided_apply_blocker is None
+        ):
+            try:
+                await runtime.async_prepare_write_inventory()
+            except ServiceValidationError as err:
+                errors["base"] = err.translation_key or "grid_profile_apply_failed"
+
         profile = runtime.profile_for_id_in_region(
             runtime.staged_profile_id,
             runtime.staged_region_code,
@@ -1470,14 +1474,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             runtime.apply_gateway_serial,
             profile.option_label,
         )
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            if runtime.pending_profile_id is not None:
-                errors["base"] = "control_change_pending"
-            elif not runtime.write_access_available:
-                errors["base"] = "grid_profile_installer_required"
-            elif runtime.write_retry_active:
-                errors["base"] = "grid_profile_apply_failed"
+        if user_input is not None and not errors:
+            if blocker := runtime.guided_apply_blocker:
+                errors["base"] = blocker
             elif not runtime.apply_available:
                 errors["base"] = "grid_profile_gateway_required"
             elif not user_input.get(CONF_GRID_PROFILE_CONFIRM_APPLY):
@@ -1494,9 +1493,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                         )
                     )
                 except ServiceValidationError as err:
-                    errors["base"] = getattr(
-                        err, "translation_key", "grid_profile_apply_failed"
-                    )
+                    errors["base"] = err.translation_key or "grid_profile_apply_failed"
                 else:
                     self._grid_profile_applied_label = confirmation.label
                     return await self.async_step_grid_profile_applied()

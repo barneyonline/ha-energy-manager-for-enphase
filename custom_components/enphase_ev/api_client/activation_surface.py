@@ -14,7 +14,12 @@ import aiohttp
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from yarl import URL
 
-from ..api_models import GatewayProfile, GridProfileApplyAcknowledgement
+from ..api_models import (
+    ACTIVATION_SHARED_READ_RETRY_KEY,
+    GatewayProfile,
+    GatewayProfileFallback,
+    GridProfileApplyAcknowledgement,
+)
 from ..cloud_retry import retry_after_delay, retry_after_seconds, transient_read_error
 from ..const import (
     ACTIVATION_REFERENCE_DATA_URL,
@@ -464,7 +469,7 @@ async def async_get_activation_record(self: EnphaseEVClient) -> JsonDict:
         url,
         params={"expand": "owner,host"},
         headers=self._activation_headers,
-        retry_family="legacy",
+        retry_family=ACTIVATION_SHARED_READ_RETRY_KEY,
     )
     if not export_limit_surface.matches_activation_site(record, str(self._site)):
         raise OptionalEndpointUnavailable("Activation record belongs to another site")
@@ -477,14 +482,14 @@ async def async_get_activation_record(self: EnphaseEVClient) -> JsonDict:
 
 async def async_get_activation_profile_status(
     self: EnphaseEVClient,
-) -> GatewayProfile | None:
+) -> GatewayProfile | GatewayProfileFallback | None:
     """Return display data only. Never expose status as write acknowledgement."""
     if not self._activation_token:
         return None
     payload = await _with_activation_read_retry(
         self,
         export_limit_surface.gateway_status_urls(self),
-        "legacy",
+        ACTIVATION_SHARED_READ_RETRY_KEY,
         lambda: export_limit_surface.read_gateway_status_payload(self, "grid profile"),
     )
     if (
@@ -493,11 +498,11 @@ async def async_get_activation_profile_status(
         and len(payload["envoys"]) > 1
     ):
         # Keep using the device list for multi-gateway installations.
-        return None
+        return GatewayProfileFallback.MULTIPLE_GATEWAYS
     gateway = export_limit_surface.verified_gateway_row(payload, str(self._site))
     profile_id = gateway.get("grid_profile_id")
     if not isinstance(profile_id, str) or not profile_id.strip():
-        return None
+        return GatewayProfileFallback.MISSING_PROFILE
     name = gateway.get("grid_profile_name")
     return GatewayProfile(
         gateway["serial_number"], profile_id, name if isinstance(name, str) else None
@@ -516,7 +521,7 @@ async def async_get_activation_device_list(self: EnphaseEVClient) -> JsonDict:
         "GET",
         url,
         headers=self._activation_headers,
-        retry_family="legacy",
+        retry_family=ACTIVATION_SHARED_READ_RETRY_KEY,
         refresh_without_token=True,
     )
     if isinstance(result, dict):

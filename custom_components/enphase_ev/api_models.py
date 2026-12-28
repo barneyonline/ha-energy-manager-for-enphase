@@ -2,9 +2,13 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum, auto
 
 type CookieJar = dict[str, str]
 type HeaderMap = dict[str, str]
+
+# Metadata, gateway status and device-list reads share one transport delay.
+ACTIVATION_SHARED_READ_RETRY_KEY = "legacy"
 
 # Map stable entity keys to the fields used by the capture response.
 LIVE_STATUS_FIELDS = {
@@ -54,6 +58,13 @@ class TextResponse:
     url: str
     headers: HeaderMap
     location: str | None = None
+
+
+class GatewayProfileFallback(Enum):
+    """Successful status reads that still need the legacy device list."""
+
+    MULTIPLE_GATEWAYS = auto()
+    MISSING_PROFILE = auto()
 
 
 @dataclass(slots=True, frozen=True)
