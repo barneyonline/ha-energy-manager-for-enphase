@@ -5191,6 +5191,8 @@ async def test_charge_mode_retry_and_recovery(coordinator_factory, monkeypatch):
     assert not runtime.charge_mode_control_ready("EV1")
     assert runtime._auto_resume_blocked("EV1")
     assert not coord.scheduler_backoff_active()
+    assert "scheduler" in coord.collect_site_metrics()["degraded_services"]
+    assert coord.scheduler_diagnostics()["chargers_awaiting_preference"] == 1
     with pytest.raises(ServiceValidationError):
         await runtime.async_set_charge_mode("EV1", "SCHEDULED_CHARGING")
     coord.client.set_charge_mode.assert_not_awaited()
@@ -5207,6 +5209,7 @@ async def test_charge_mode_retry_and_recovery(coordinator_factory, monkeypatch):
     assert coord.client.charge_mode.await_count == 5
     assert runtime.charge_mode_control_ready("EV1")
     assert sensor.native_value == "SCHEDULED_CHARGING"
+    assert "scheduler" not in coord.collect_site_metrics()["degraded_services"]
     assert "preference_readback_stale" not in sensor.extra_state_attributes
 
 
@@ -5226,3 +5229,124 @@ async def test_charge_mode_write_outage_survives_reload_and_prunes(coordinator_f
     assert not runtime.charge_mode_lookup_candidates([sn])
     runtime.prune_serial_runtime_state([])
     assert runtime.charge_mode_control_ready(sn)
+
+
+async def test_targeted_settings_reads_on_long_polls(
+    coordinator_factory, monkeypatch, hass
+):
+    from custom_components.enphase_ev import evse_runtime
+    from custom_components.enphase_ev.const import AUTH_RFID_SETTING
+    from custom_components.enphase_ev.switch import (
+        AppAuthenticationSwitch,
+        RfidAuthenticationSwitch,
+    )
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    coord.data = {sn: {"app_auth_supported": True, "rfid_auth_supported": True}}
+    coord._configured_slow_poll_interval = 300
+    coord.update_interval = timedelta(seconds=300)
+    runtime = coord.evse_runtime
+    now = time.monotonic()
+    monkeypatch.setattr(evse_runtime, "time", SimpleNamespace(monotonic=lambda: now))
+    timer = Mock(side_effect=lambda *args: Mock())
+    monkeypatch.setattr(evse_runtime, "async_call_later", timer)
+
+    def settings(value):
+        return [
+            {"key": key, "value": value, "status": 1}
+            for key in (AUTH_APP_SETTING, AUTH_RFID_SETTING)
+        ]
+
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[settings("disabled"), settings("enabled"), TimeoutError()]
+    )
+    await runtime.async_resolve_auth_settings([sn])
+    _, delay, fire = timer.call_args.args
+    assert delay == pytest.approx(270)
+    now += 260
+    await runtime.async_resolve_auth_settings([sn])
+    coord.client.charger_auth_settings.assert_awaited_once_with(sn)
+    now += 10
+    fire(dt_util.utcnow())
+    await hass.async_block_till_done()
+    now += 40
+    for switch in (
+        AppAuthenticationSwitch(coord, sn),
+        RfidAuthenticationSwitch(coord, sn),
+    ):
+        assert switch.available and switch.is_on
+    assert coord.client.charger_auth_settings.await_count == 2
+    now += 230
+    timer.call_args.args[2](dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert not runtime.app_auth_control_ready(sn)
+    assert not runtime.rfid_auth_control_ready(sn)
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.coordinator.time", evse_runtime.time
+    )
+    coord.client.charge_mode = AsyncMock(
+        side_effect=[SchedulerUnavailable("private"), "MANUAL_CHARGING"]
+    )
+    await runtime.async_resolve_charge_modes([sn])
+    assert not runtime.charge_mode_control_ready(sn)
+    source = coord.evse_diagnostics_payloads()["charger_runtime_sources"][0]["sources"]
+    assert source["preference_readback_stale"] is True
+    assert source["last_confirmed_mode"] is None
+    assert source["preference_retry_in_seconds"] == 60
+    assert "private" not in str(source)
+    _, delay, fire = timer.call_args.args
+    assert delay == 60
+    now += delay
+    fire(dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert runtime.charge_mode_control_ready(sn)
+    assert runtime.cached_charge_mode_preference(sn) == "MANUAL_CHARGING"
+    assert not coord.evse_diagnostics_payloads()["charger_runtime_sources"]
+    assert coord.client.charge_mode.await_count == 2
+    assert coord.update_interval == timedelta(seconds=300)
+
+
+async def test_settings_timer_lifecycle_and_backoff(
+    coordinator_factory, monkeypatch, hass
+):
+    from custom_components.enphase_ev import evse_runtime
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    coord.data = {sn: {}}
+    runtime = coord.evse_runtime
+    timer = Mock(side_effect=lambda *args: Mock())
+    monkeypatch.setattr(evse_runtime, "async_call_later", timer)
+    coord.client.charge_mode = AsyncMock()
+    coord.update_interval = timedelta(seconds=300)
+    runtime._note_charge_mode_failure(
+        sn, _client_response_error(429, headers={"Retry-After": "420"})
+    )
+    timer.assert_not_called()
+    runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
+    runtime._note_charge_mode_failure(sn, TimeoutError())
+    cancel = runtime._settings_timers[("mode", sn)]
+    runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
+    cancel.assert_called_once()
+    for scope in ("site", "scheduler"):
+        runtime._schedule_settings_read("mode", sn, 60)
+        coord._backoff_until = time.monotonic() + 200 if scope == "site" else None
+        coord._scheduler_backoff_until = time.monotonic() + 200
+        timer.call_args.args[2](dt_util.utcnow())
+        await hass.async_block_till_done()
+    coord.client.charge_mode.assert_not_awaited()
+    runtime._schedule_settings_read("auth", sn, 270)
+    cancel = runtime._settings_timers[("auth", sn)]
+    runtime._schedule_settings_read("auth", sn, 270)
+    cancel.assert_called_once()
+    runtime._schedule_settings_read("mode", "removed", 60)
+    removed = runtime._settings_timers[("mode", "removed")]
+    runtime.prune_serial_runtime_state([sn])
+    removed.assert_called_once()
+    cancel = runtime._settings_timers[("auth", sn)]
+    coord.mark_runtime_stopped()
+    cancel.assert_called_once()
+    runtime._schedule_settings_read("auth", sn, 270)
+    assert not runtime._settings_timers

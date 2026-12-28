@@ -417,6 +417,7 @@ class EvseRuntime:
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
         self._profile_revision = object()
         self._charge_mode_submitting: dict[str, asyncio.Event] = {}
+        self._settings_timers: dict[tuple[str, str], Callable[[], None]] = {}
         self._charge_mode_retry_at: dict[str, float] = {}
         self._charge_mode_scheduler_received_at: dict[str, datetime] = {}
         self._charge_mode_status_readbacks: dict[str, tuple[str, datetime]] = {}
@@ -1018,6 +1019,7 @@ class EvseRuntime:
             coord._serial_order = [sn for sn in serial_order if sn in keep_serials]
         else:
             coord._serial_order = [sn for sn in keep_serials]
+        self.cancel_settings_timers(keep_serials)
         self.state.prune(keep_serials)
         self.prune_smart_charging_goals(keep_serials)
         self._native_default_charge_serials.intersection_update(keep_serials)
@@ -2657,14 +2659,65 @@ class EvseRuntime:
             )
         )
 
+    def cancel_settings_timers(self, keep: set[str] | None = None) -> None:
+        """Retire scheduled reads on removal or entry unload."""
+        for key in tuple(self._settings_timers):
+            if not keep or key[1] not in keep:
+                self._settings_timers.pop(key)()
+
+    def _schedule_settings_read(self, family: str, sn: str, delay: float) -> None:
+        """Share targeted reads with regular polls without moving the site poll."""
+        coord = self.coordinator
+        key = (family, sn)
+        if previous := self._settings_timers.pop(key, None):
+            previous()
+        if not coord.runtime_active:
+            return
+
+        async def refresh() -> None:
+            if (
+                not coord.runtime_active
+                or coord.cloud_retry_delay
+                or coord._auth_block_active()
+                or sn not in (coord.data or {})
+            ):
+                return
+            with runtime_read_scope(lambda: coord.runtime_active):
+                if family == "mode":
+                    if coord.scheduler_backoff_active():
+                        return
+                    await self.async_resolve_charge_modes([sn])
+                else:
+                    await self.async_resolve_auth_settings([sn])
+            data = dict(coord.data or {})
+            if sn in data and family == "auth":
+                data[sn] = dict(data[sn])
+                apply_evse_settings_payload(
+                    data[sn], auth=self.resolve_cached_auth_settings([sn]).get(sn)
+                )
+            coord.publish_enrichment(data)
+
+        @_callback
+        def start(_now: datetime) -> None:
+            self._settings_timers.pop(key, None)
+            coord.track_entry_background_task(
+                coord.hass.async_create_task(
+                    refresh(), name=f"enphase_ev_{family}_read"
+                )
+            )
+
+        self._settings_timers[key] = async_call_later(coord.hass, delay, start)
+
     def _note_charge_mode_failure(self, sn: str, err: Exception) -> None:
-        """Retry on a regular poll without stalling other scheduler endpoints."""
+        """Allow one early retry before returning to normal poll backoff."""
         interval = max(60, self.slow_interval_floor())
-        delay = interval * (2 if sn in self._charge_mode_retry_at else 1)
+        delay = 2 * interval if sn in self._charge_mode_retry_at else 60
         retry = max(float(delay), retry_after_delay(err) or 0.0)
         self._charge_mode_retry_at[sn] = max(
             self._charge_mode_retry_at.get(sn, 0.0), time.monotonic() + retry
         )
+        if retry < interval:
+            self._schedule_settings_read("mode", sn, retry)
         _LOGGER.debug(
             "Charge mode unavailable for %s, retry in %s seconds",
             redact_identifier(sn),
@@ -2913,6 +2966,21 @@ class EvseRuntime:
                 cache[sn] = (*settings_row, cache[sn][-1])
         else:
             cache[sn] = (*settings_row, now)
+            if (
+                coord._configured_slow_poll_interval
+                >= AUTH_SETTINGS_CACHE_TTL - SETTINGS_POLL_LATENCY_S
+            ):
+                self._schedule_settings_read(
+                    "auth",
+                    sn,
+                    max(
+                        0.0,
+                        now
+                        + AUTH_SETTINGS_CACHE_TTL
+                        - 2 * SETTINGS_POLL_LATENCY_S
+                        - time.monotonic(),
+                    ),
+                )
         # A settled RFID reading can outlive the shared app cache, or arrive
         # before any app reading. A subsequent combined read supersedes it.
         if app_pending and rfid_enabled is not None:
@@ -3119,6 +3187,8 @@ class EvseRuntime:
     def _cache_scheduler_charge_mode(
         self, sn: str, mode: str, cached_at: float
     ) -> None:
+        if cancel := self._settings_timers.pop(("mode", sn), None):
+            cancel()
         self._charge_mode_retry_at.pop(sn, None)
         self.state._charge_mode_cache[sn] = (mode, cached_at)
         self._charge_mode_scheduler_received_at[sn] = dt_util.utcnow()
@@ -3721,6 +3791,8 @@ class EvseRuntime:
         )
 
     def _reusable_auth_settings(self, serial: str, now: float) -> AuthSettings | None:
+        if ("auth", serial) in self._settings_timers:
+            return self._fresh_auth_settings(serial, now)
         return self._fresh_auth_settings(
             serial, self._settings_renewal_horizon(now, AUTH_SETTINGS_CACHE_TTL)
         )

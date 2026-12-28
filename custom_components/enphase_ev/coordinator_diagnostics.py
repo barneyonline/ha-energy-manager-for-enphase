@@ -1239,6 +1239,11 @@ class CoordinatorDiagnostics:
             )
             if metrics.get(available_key) is False
         ]
+        if (
+            coord.evse_runtime.capture_charge_mode_cooldowns()
+            and "scheduler" not in degraded_services
+        ):
+            degraded_services.append("scheduler")
         if tariff_service_status == "degraded":
             degraded_services.append(TARIFF_ENDPOINT_FAMILY)
         if hems.service_retry_utc is not None:

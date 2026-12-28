@@ -367,3 +367,18 @@ async def test_older_preference_cannot_restore_cleared_goals(goal_reader):
     finish.set()
     await pending
     assert goals.enabled is None
+
+
+@pytest.mark.parametrize("code", ["500", 503, "429", 408])
+async def test_preference_error_envelope_is_an_outage(goal_reader, code):
+    client, _ = goal_reader
+    client._json = AsyncMock(
+        return_value={
+            "data": None,
+            "error": {"code": code, "displayMessage": "private"},
+        }
+    )
+    with pytest.raises(
+        api.SchedulerUnavailable, match=f"^Charge mode preference error {code}$"
+    ):
+        await client.charge_mode("SN")

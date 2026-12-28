@@ -10,18 +10,25 @@ Regular polls renew authentication settings and scheduler charge mode when
 the next poll could miss the five-minute cache deadline. The renewal window
 allows one slow interval plus 15 seconds for latency, including when
 charging stops during a fast poll. Readings younger than 15 seconds are
-reused during refresh bursts. Poll intervals approaching or exceeding five
-minutes can still leave a gap between confirmed readings. Control checks use
-the original expiry and require successful readback.
+reused during refresh bursts. For slow intervals of at least
+285 seconds, a targeted authentication read runs 270 seconds after acquisition.
+It shares in-flight lookups with regular polls and leaves the site update
+interval unchanged. Control checks still require a successful readback
+within five minutes. A slow or failed renewal can still cause a gap.
 
 Each charger tracks Charge Mode preference failures separately from Green
 Charging settings and schedule reads. A transient failure blocks selection
 and automatic resume until the preference endpoint confirms a mode. The
 Charge Mode sensor exposes `preference_readback_stale` and
 `last_confirmed_mode` during recovery. The latter can be null and never
-authorizes a write. Regular polls retry after one slow interval (at least
-60 seconds), then two intervals for subsequent failures. Longer provider
-Retry-After deadlines take precedence. Reload preserves the retry deadline.
+authorizes a write. The first retry is eligible after
+60 seconds. A targeted read runs if the slow interval is longer than the
+retry delay. Repeated failures wait for two slow intervals (at least 120
+seconds) and a regular poll. Longer provider Retry-After deadlines take
+precedence. A preference failure degrades scheduler health while other
+scheduler endpoints remain independent. Diagnostics count affected chargers
+in `scheduler.chargers_awaiting_preference` and report the remaining wait in
+`evse.charger_runtime_sources[].sources.preference_retry_in_seconds`. Reload preserves the retry deadline.
 Removing the charger clears it.
 
 Charger Status and Electrical Phase allow up to 15 seconds for the next

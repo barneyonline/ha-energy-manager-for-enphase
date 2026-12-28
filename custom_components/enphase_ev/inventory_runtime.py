@@ -250,6 +250,7 @@ class InventoryRuntime:
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
+        self._last_power_response: dict[str, object] | None = None
         self.empty_power_report: EmptyPowerReport | None = None
         self._inverter_reports: dict[str, datetime] = {}
         self._timestamped_power_serials: set[str] = set()
@@ -3912,6 +3913,7 @@ class InventoryRuntime:
                 telemetry_health.cache_stale = True
                 telemetry_health.using_cached_data = bool(cached_by_serial)
         if not serials:
+            self._last_power_response = None
             self.empty_power_report = None
             return cached_by_serial
         rate_limited = (
@@ -4102,6 +4104,18 @@ class InventoryRuntime:
                     (serial, canonical)
                     for serial in set(serials) - result.authoritative_serials
                 )
+            if canonical == "power" and result.error is None:
+                sun = coord.hass.states.get("sun.sun")
+                self._last_power_response = {
+                    "received_utc": dt_util.utcnow().isoformat(),
+                    "sun_state": sun.state if sun else None,
+                    "empty_intervals": result.empty_day,
+                    "requested_inverters": len(serials),
+                    "inverters_with_power": sum(
+                        parse_inverter_watts(value) is not None
+                        for value, _ in result.readings.values()
+                    ),
+                }
             if canonical == "power" and result.empty_day:
                 empty_report = EmptyPowerReport(result.authoritative_serials, now_mono)
             if result.authoritative_serials:
@@ -4233,6 +4247,7 @@ class InventoryRuntime:
         coord = self.coordinator
         now = time.monotonic()
         if not self.include_inverters:
+            self._last_power_response = None
             self.empty_power_report = None
             self.inventory_state.overnight_power_candidates = frozenset()
             self._inverter_reports.clear()
@@ -4934,6 +4949,7 @@ class InventoryRuntime:
             "inventory_payload": getattr(self, "_inverters_inventory_payload", None),
             "status_payload": getattr(self, "_inverter_status_payload", None),
             "production_payload": getattr(self, "_inverter_production_payload", None),
+            "last_successful_power_response": self._last_power_response,
             "production_cache_key": cache_key,
             "production_cache_remaining_seconds": cache_remaining_s,
             "production_cache_age_seconds": cache_age_s,

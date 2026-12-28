@@ -1348,6 +1348,7 @@ class EnphaseCoordinator(
 
         self._runtime_stopped = True
         self.evse_runtime.prune_smart_charging_goals(set())
+        self.evse_runtime.cancel_settings_timers()
         self.evse_runtime.cancel_charger_read_expiry()
         if self.startup_readiness is not None:
             self.startup_readiness.stop()
@@ -3827,6 +3828,9 @@ class EnphaseCoordinator(
             backoff_ends = backoff_ends.isoformat()
         return {
             "available": self.scheduler_available,
+            "chargers_awaiting_preference": len(
+                self.evse_runtime.capture_charge_mode_cooldowns()
+            ),
             "last_error": self.scheduler_last_error,
             "failures": getattr(self, "_scheduler_failures", None),
             "backoff_until_monotonic": getattr(self, "_scheduler_backoff_until", None),
@@ -3896,6 +3900,7 @@ class EnphaseCoordinator(
                 continue
             charger_support_sources.append({"serial": serial, "sources": sources})
         charger_runtime_sources = []
+        retries = dict(self.evse_runtime.capture_charge_mode_cooldowns())
         for serial, snapshot in sorted((self.data or {}).items()):
             if not isinstance(snapshot, dict):
                 continue
@@ -3913,6 +3918,13 @@ class EnphaseCoordinator(
             last_set_amps = self.last_set_amps.get(serial)
             if last_set_amps is not None:
                 runtime_sources["last_set_amps"] = last_set_amps
+            if serial in retries:
+                runtime_sources.update(
+                    self.evse_runtime.charge_mode_failure_attributes(serial)
+                )
+                runtime_sources["preference_retry_in_seconds"] = max(
+                    0, round(retries[serial] - time.monotonic())
+                )
             if runtime_sources:
                 charger_runtime_sources.append(
                     {"serial": serial, "sources": runtime_sources}
