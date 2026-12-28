@@ -1430,7 +1430,15 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 errors[CONF_GRID_PROFILE_ID] = "grid_profile_profile_invalid"
             else:
                 runtime.set_staged_profile(profile_id)
-                return await self.async_step_grid_profile_confirm()
+                try:
+                    # Only fetch missing evidence here. Apply verifies topology
+                    # immediately before writing, including after confirmation.
+                    if runtime.apply_gateway_serial is None:
+                        await runtime.async_prepare_write_inventory()
+                except ServiceValidationError as err:
+                    errors["base"] = err.translation_key or "grid_profile_apply_failed"
+                else:
+                    return await self.async_step_grid_profile_confirm()
 
         return self.async_show_form(
             step_id="grid_profile_select",

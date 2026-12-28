@@ -84,6 +84,7 @@ from .api_client import vpp_surface as api_vpp_surface
 from .api_models import (
     AuthTokens as AuthTokens,
     ChargerInfo as ChargerInfo,
+    GatewayProfile,
     GridProfileApplyAcknowledgement,
     LiveChargerPower,
     LivePowerReading,
@@ -1923,9 +1924,7 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_activation_surface.async_get_activation_record(self)
 
-    async def async_get_activation_profile_status(
-        self,
-    ) -> tuple[str, str, str | None] | None:
+    async def async_get_activation_profile_status(self) -> GatewayProfile | None:
         """Read the provisioned gateway's current profile for display."""
         return await api_activation_surface.async_get_activation_profile_status(self)
 

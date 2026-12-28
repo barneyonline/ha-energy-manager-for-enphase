@@ -3828,6 +3828,15 @@ async def test_options_flow_grid_profile_stages_profile_before_confirm(hass) -> 
     )
     assert runtime.staged_query == ""
 
+    with patch.object(
+        runtime,
+        "async_prepare_write_inventory",
+        side_effect=ServiceValidationError(translation_key="grid_profile_apply_failed"),
+    ):
+        failed = await handler.async_step_grid_profile_select(
+            {CONF_GRID_PROFILE_ID: "agf:test"}
+        )
+        assert failed["errors"] == {"base": "grid_profile_apply_failed"}
     result = await handler.async_step_grid_profile_select(
         {CONF_GRID_PROFILE_ID: "agf:test"}
     )
@@ -3922,9 +3931,11 @@ async def test_options_flow_grid_profile_available_apply_requires_confirmation(
             CONF_GRID_PROFILE_COMMONLY_USED: COMMONLY_USED_OPTION,
         }
     )
-    result = await handler.async_step_grid_profile_select(
-        {CONF_GRID_PROFILE_ID: "agf:test"}
-    )
+    with patch.object(runtime, "async_prepare_write_inventory") as inventory:
+        result = await handler.async_step_grid_profile_select(
+            {CONF_GRID_PROFILE_ID: "agf:test"}
+        )
+        inventory.assert_not_awaited()
 
     assert CONF_GRID_PROFILE_CONFIRM_APPLY in {
         key.schema for key in result["data_schema"].schema

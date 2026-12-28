@@ -320,27 +320,34 @@ def test_battery_endpoint_family_failure_reports_degraded_service(
     assert "battery_status" in metrics["degraded_services"]
 
 
+@pytest.mark.parametrize(
+    "family",
+    [
+        "activation_grid_profile",
+        "activation_grid_profile_inventory",
+        "activation_grid_profile_portal",
+    ],
+)
+@pytest.mark.parametrize(
+    "err",
+    [
+        OptionalEndpointUnavailable("Activation access denied"),
+        aiohttp.ClientResponseError(None, (), status=503),
+    ],
+)
 def test_grid_profile_failure_does_not_degrade_service(
-    coordinator_factory, monkeypatch
+    coordinator_factory, monkeypatch, family, err
 ) -> None:
     coord = coordinator_factory()
     monkeypatch.setattr(coord_mod.random, "uniform", lambda _a, _b: 1.0)
 
-    err = OptionalEndpointUnavailable("Activation access denied")
-    assert (
-        coord._note_endpoint_family_failure("activation_grid_profile", err) is True
-    )  # noqa: SLF001
+    assert coord._note_endpoint_family_failure(family, err) is True  # noqa: SLF001
 
     metrics = coord.collect_site_metrics()
-    assert (
-        metrics["endpoint_family_health"]["activation_grid_profile"][
-            "consecutive_failures"
-        ]
-        == 1
-    )
+    assert metrics["endpoint_family_health"][family]["consecutive_failures"] == 1
     assert metrics["degraded_endpoint_families"] == []
-    assert "activation_grid_profile" not in metrics["degraded_services"]
-    assert "activation_grid_profile" not in metrics["endpoint_failure_details"]
+    assert family not in metrics["degraded_services"]
+    assert family not in metrics["endpoint_failure_details"]
 
 
 def test_grid_mode_status_uses_fresh_cache_before_reporting_degraded(

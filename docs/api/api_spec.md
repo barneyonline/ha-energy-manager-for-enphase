@@ -8353,6 +8353,11 @@ signed-in check returned HTTP 200 for both this record and the OAuth status
 read. In both responses the site-level current and requested IDs agreed with
 each other and differed from the sole matching gateway's profile ID.
 
+The integration has no equivalent of the portal's `use_activation_backend_ms`
+flag. It uses the verified metadata route directly. When portal status supplies
+the display, consult the device list separately before writing to check for
+conflicting or missing gateway metadata.
+
 Use the verified `envoys[]` status row for routine display. Without a Manager
 token, with multiple gateways, or with no profile ID on a verified gateway,
 use the device list. While a change is pending, read the device list directly.

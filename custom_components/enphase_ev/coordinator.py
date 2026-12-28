@@ -189,7 +189,11 @@ from .device_types import (
     normalize_type_key,
     parse_type_identifier,
 )
-from .endpoint_policies import EndpointFamilyPolicy, build_endpoint_family_policies
+from .endpoint_policies import (
+    GRID_PROFILE_FAMILIES,
+    EndpointFamilyPolicy,
+    build_endpoint_family_policies,
+)
 from .energy import (
     DEVICE_LIFETIME_CHANNELS,
     HEMS_LIFETIME_ENDPOINT,
@@ -225,6 +229,7 @@ from .export_limit_runtime import ExportLimitRuntime
 from .grid_profile_runtime import (
     ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
     ACTIVATION_GRID_PROFILE_FAMILY,
+    ACTIVATION_GRID_PROFILE_PORTAL_FAMILY,
     ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
     GridProfileRuntime,
 )
@@ -2011,13 +2016,8 @@ class EnphaseCoordinator(
             )
         )
         if not grid_profile_enabled or not grid_profile_was_enabled:
-            self._endpoint_family_health.pop(ACTIVATION_GRID_PROFILE_FAMILY, None)
-            self._endpoint_family_health.pop(
-                ACTIVATION_GRID_PROFILE_RECORD_FAMILY, None
-            )
-            self._endpoint_family_health.pop(
-                ACTIVATION_GRID_PROFILE_CATALOG_FAMILY, None
-            )
+            for family in GRID_PROFILE_FAMILIES:
+                self._endpoint_family_health.pop(family, None)
         if not grid_profile_enabled:
             metadata_task = self._grid_profile_metadata_task
             if metadata_task is not None and not metadata_task.done():
@@ -4754,6 +4754,18 @@ class EnphaseCoordinator(
                     ):
                         await runtime.async_resume_cooldown(health.last_status)
                         return
+                    portal = self._endpoint_family_state(
+                        ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+                    )
+                    if (
+                        runtime.pending_profile_id is None
+                        and portal.cooldown_active
+                        and self._endpoint_family_wait_active(
+                            ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+                        )
+                    ):
+                        await runtime.async_resume_cooldown(portal.last_status)
+                        force = False
                     # A record outage must not suppress healthy device status.
                     if self._endpoint_family_state(
                         ACTIVATION_GRID_PROFILE_RECORD_FAMILY

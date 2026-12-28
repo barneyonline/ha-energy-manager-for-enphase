@@ -14,7 +14,7 @@ import aiohttp
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from yarl import URL
 
-from ..api_models import GridProfileApplyAcknowledgement
+from ..api_models import GatewayProfile, GridProfileApplyAcknowledgement
 from ..cloud_retry import retry_after_delay, retry_after_seconds, transient_read_error
 from ..const import (
     ACTIVATION_REFERENCE_DATA_URL,
@@ -168,7 +168,7 @@ async def async_prepare_activation_auth(
                 ):
                     payload = await _with_activation_read_retry(
                         self,
-                        url,
+                        (url,),
                         "settings",
                         lambda: self._text(
                             "GET",
@@ -404,7 +404,7 @@ async def _activation_read_payload(
 ) -> object:
     return await _with_activation_read_retry(
         client,
-        url,
+        (url,),
         retry_family,
         lambda: client._activation_payload(method, url, headers=headers, **kwargs),
     )
@@ -412,7 +412,7 @@ async def _activation_read_payload(
 
 async def _with_activation_read_retry[ResponseT](
     client: EnphaseEVClient,
-    url: str,
+    urls: tuple[str, ...],
     retry_family: str,
     fetch: Callable[[], Awaitable[ResponseT]],
 ) -> ResponseT:
@@ -424,7 +424,7 @@ async def _with_activation_read_retry[ResponseT](
 
     if not can_dispatch():
         raise ActivationReadDeferred("Activation reads are waiting to retry")
-    endpoint = URL(url)
+    endpoints = {(endpoint.origin(), endpoint.path) for endpoint in map(URL, urls)}
     observed_retry = False
 
     def record_delay(delay: float) -> None:
@@ -437,8 +437,7 @@ async def _with_activation_read_retry[ResponseT](
     def observe_headers(response: aiohttp.ClientResponse) -> None:
         if (
             response.status >= 400
-            and response.url.origin() == endpoint.origin()
-            and response.url.path == endpoint.path
+            and (response.url.origin(), response.url.path) in endpoints
         ):
             if delay := retry_after_seconds(response.headers.get("Retry-After")):
                 record_delay(delay)
@@ -467,53 +466,26 @@ async def async_get_activation_record(self: EnphaseEVClient) -> JsonDict:
         headers=self._activation_headers,
         retry_family="legacy",
     )
-    if any(
-        str(record[key]) != str(self._site)
-        for key in ("system_id", "site_id")
-        if key in record
-    ):
+    if not export_limit_surface.matches_activation_site(record, str(self._site)):
         raise OptionalEndpointUnavailable("Activation record belongs to another site")
     # Site defaults can disagree with the only provisioned gateway. Preserve
     # nested device records and the inventory needed for write validation.
     return {
-        key: value for key, value in record.items() if key not in _SITE_PROFILE_FIELDS
+        key: value for key, value in record.items() if "profile" not in key.casefold()
     }
-
-
-_SITE_PROFILE_FIELDS = frozenset(
-    {
-        "grid_profile",
-        "grid_profile_id",
-        "gridProfileId",
-        "current_grid_profile_id",
-        "currentGridProfileId",
-        "grid_profile_name",
-        "gridProfileName",
-        "current_grid_profile_name",
-        "currentGridProfileName",
-        "requested_profile",
-        "requested_profile_name",
-        "requested_grid_profile_id",
-        "requestedGridProfileId",
-        "requested_grid_profile_name",
-        "requestedGridProfileName",
-        "requested_profile_id",
-    }
-)
 
 
 async def async_get_activation_profile_status(
     self: EnphaseEVClient,
-) -> tuple[str, str, str | None] | None:
+) -> GatewayProfile | None:
     """Return display data only. Never expose status as write acknowledgement."""
     if not self._activation_token:
         return None
-    path = export_limit_surface.gateway_status_path(str(self._site))
     payload = await _with_activation_read_retry(
         self,
-        export_limit_surface._ACTIVATION_API + path,
+        export_limit_surface.gateway_status_urls(self),
         "legacy",
-        lambda: export_limit_surface._read_activation_json(self, path, "grid profile"),
+        lambda: export_limit_surface.read_gateway_status_payload(self, "grid profile"),
     )
     if (
         isinstance(payload, dict)
@@ -527,7 +499,9 @@ async def async_get_activation_profile_status(
     if not isinstance(profile_id, str) or not profile_id.strip():
         return None
     name = gateway.get("grid_profile_name")
-    return gateway["serial_number"], profile_id, name if isinstance(name, str) else None
+    return GatewayProfile(
+        gateway["serial_number"], profile_id, name if isinstance(name, str) else None
+    )
 
 
 async def async_get_activation_device_list(self: EnphaseEVClient) -> JsonDict:

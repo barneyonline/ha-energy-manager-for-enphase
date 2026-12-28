@@ -57,6 +57,15 @@ class TextResponse:
 
 
 @dataclass(slots=True, frozen=True)
+class GatewayProfile:
+    """Gateway identity and its observed display fields, without write claims."""
+
+    serial: str
+    profile_id: str
+    profile_name: str | None
+
+
+@dataclass(slots=True, frozen=True)
 class GridProfileApplyAcknowledgement:
     """An accepted Grid Profile write that requests deferred readback."""
 

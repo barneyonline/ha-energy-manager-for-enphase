@@ -8,7 +8,7 @@ import json
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, call as mock_call
 
 import aiohttp
 from homeassistant.util import dt as dt_util
@@ -615,9 +615,11 @@ async def test_activation_record_requires_an_object():
         await client.async_get_activation_record()
 
 
-@pytest.mark.parametrize("portal", [False, True])
+@pytest.mark.parametrize(
+    "portal,throttled", [(False, False), (True, False), (True, True)]
+)
 async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
-    monkeypatch, loopback_sockets, portal
+    monkeypatch, loopback_sockets, portal, throttled
 ):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
@@ -639,6 +641,9 @@ async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
     async def respond(_request):
         sent.set()
         await release.wait()
+        if throttled:
+            assert _request.path == "/api/v4/oauth2_token"
+            return web.Response(status=429, headers={"Retry-After": "120"})
         return web.Response(status=403)
 
     app = web.Application()
@@ -673,7 +678,12 @@ async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
             await status
 
         assert client._activation_token == "new.header.signature"
-        assert client.async_prepare_activation_auth.await_count == (2 if portal else 1)
+        expected = [mock_call(force=False)]
+        if portal:
+            expected.append(mock_call(force=False, propagate_transient=True))
+        assert client.async_prepare_activation_auth.await_args_list == expected
+        if throttled:
+            assert client._activation_read_retry_until["legacy"] > time.monotonic()
         assert runtime.support_state == SUPPORT_UNKNOWN
         assert coordinator.failures == []
 
@@ -4757,10 +4767,6 @@ async def test_grid_portal_reads_use_separate_credentials_and_ignore_site_defaul
             return_value={"country_regions": {}}
         )
         coordinator = _FakeCoordinator(client)
-        coordinator.inventory_view.verified_primary_gateway_identity = lambda: (
-            "test-envoy",
-            False,
-        )
         runtime = GridProfileRuntime(coordinator)
         await runtime.async_refresh(force=True, load_profiles=False)
         assert calls == [metadata, exchange, status]

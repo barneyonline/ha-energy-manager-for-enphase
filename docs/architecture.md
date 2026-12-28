@@ -177,8 +177,8 @@ after reload. It polls at the configured fast interval for ten minutes after a
 write, then at the standard interval; an unconfirmed-request repair survives
 reload and is cleared on matching readback, disabling the feature or entry removal.
 Reads use direct settings matched to the active gateway. If the dashboard
-inventory returns HTTP 5xx without a retry deadline, Export Limit alone
-can use the Activation v4 status GET. It requires a single normal gateway
+inventory returns HTTP 5xx without a retry deadline, Export Limit can use the Activation
+v4 status GET for its direct settings lookup. It requires a single normal gateway
 with a positive numeric ID and matching serial in the gateway list and
 provisioning record. Direct settings must match that ID and site. Activation
 v5 settings must match that serial. The final check before submission
@@ -340,6 +340,17 @@ For normal display, Grid Profile shares the Export Limit OAuth exchange and
 gateway validation. It checks the single provisioned gateway against the
 runtime's primary identity. Only the serial, profile ID and optional name reach
 the display path. Export Limit retains its identity-only response.
+The sensor source `activation_status` identifies this path. Its `last_read_utc`
+is the cloud read time, with no guarantee of a fresh gateway observation.
+Portal reads expire cached device-list evidence. Old claims can still block
+conflicting topology or suppress a disputed part number until replaced.
+They cannot establish a write target. Before applying a change,
+the runtime checks the device list for independent topology evidence and
+conflicts. This pre-write inventory check has its own cooldown so local
+failures leave OAuth display, metadata and pending confirmation available.
+OAuth transport errors, server outages and invalid gateway responses
+have an independent cooldown.
+Provider-requested waits remain shared. Existing outage rules still require a verified target.
 When the Settings token is absent, multiple gateways are present or a verified
 row has no profile ID, the existing device list remains available. A pending
 change goes directly to the device list without an OAuth status request.
