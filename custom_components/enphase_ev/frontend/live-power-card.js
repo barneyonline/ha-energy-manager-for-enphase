@@ -655,14 +655,17 @@ class EnphaseLivePowerCard extends HTMLElement {
     const source = state.attributes.source ?? "polling";
     const live = state.state === "on" && source === "live_status";
     const stamp = grid?.attributes[FRAME_TIMESTAMP];
-    const validGrid = grid && hass.connection?.connected !== false &&
-      !["unknown", "unavailable"].includes(grid.state);
+    const connected = hass.connection?.connected !== false;
+    // An unknown aggregate can still carry a valid, coherent v2 live frame.
+    // The backend owns frame expiry; do not combine phases with a separate sample.
+    const liveFrame = live && connected && grid && grid.state !== "unavailable" &&
+      grid.attributes.source === "live_status" && Number.isFinite(Date.parse(stamp))
+      ? grid : undefined;
+    const validGrid = connected && grid && !["unknown", "unavailable"].includes(grid.state);
     const currentGrid = validGrid && (live
-      ? grid.attributes.source === "live_status" && Boolean(stamp)
+      ? liveFrame === grid
       : !["live_status", "mqtt_sample"].includes(grid.attributes.source)) ? grid : undefined;
-    // The grid sensor carries one coherent v2 phase snapshot. Never combine
-    // phases with a separate polling or charger sample.
-    const phases = live && currentGrid ? currentGrid.attributes.phase_measurements : undefined;
+    const phases = liveFrame?.attributes.phase_measurements;
     const available = PHASES.filter((phase) => phaseAvailable(phases, phase));
     if (!available.length) this.resetPhaseView();
     else {
@@ -676,17 +679,17 @@ class EnphaseLivePowerCard extends HTMLElement {
       this.phaseSelect.value = this.phaseView;
       this.renderPhaseTable(phases);
     }
-    if (!live || !currentGrid) this.footer.hidden = true;
+    if (!liveFrame) this.footer.hidden = true;
     const selected = this.phaseView;
     const chargerIds = entities.charger_power ?? [];
     const power = chargerIds.length === 1 ? contextState(hass, chargerIds[0]) : undefined;
-    const currentPower = power && hass.connection?.connected !== false && (live
-      ? power.attributes.source === "live_status" && Boolean(stamp) && power.attributes.sampled_at_utc === stamp
+    const currentPower = power && connected && (live
+      ? liveFrame && power.attributes.source === "live_status" && power.attributes.sampled_at_utc === stamp
       : !["live_status", "mqtt_sample"].includes(power.attributes.source)) ? power : undefined;
     const phaseReading = (field) => {
       const value = phaseValue(phases, selected, field);
       return value === undefined ? undefined : {
-        ...currentGrid, state: String(value), attributes: { unit_of_measurement: "W" },
+        ...liveFrame, state: String(value), attributes: { unit_of_measurement: "W" },
       };
     };
     const gridNode = this.readings.grid_w;
