@@ -389,6 +389,7 @@ def parse_site_limit(payload: Any) -> SiteLimit:
 
 
 _ACTIVATION_API = "https://api.enphaseenergy.com"
+_OAUTH_PATH = "/api/v4/oauth2_token"
 
 
 async def _read_activation_json(
@@ -452,9 +453,7 @@ async def _fetch_activation_json(
 
     _mark_stage("oauth")
     token = (
-        await fetch(
-            "/api/v4/oauth2_token", {"Authorization": manager, "enlm-token": manager}
-        )
+        await fetch(_OAUTH_PATH, {"Authorization": manager, "enlm-token": manager})
     ).strip()
     if not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, re.ASCII):
         raise OptionalEndpointUnavailable("Invalid Activation session")
@@ -469,14 +468,31 @@ async def _fetch_activation_json(
         raise OptionalEndpointUnavailable("Invalid Activation response") from None
 
 
-async def read_gateway_status(client: EnphaseEVClient) -> dict[str, object]:
-    """Read the single provisioned gateway using Activation's independent status API."""
-    payload = await _read_activation_json(
-        client,
-        f"/api/gateway/v4/systems/{client._site}/status"
-        "?exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en",
-        "gateway identity",
+def _gateway_status_path(site: str) -> str:
+    """Use the same Activation inventory query for both gateway reads."""
+    return (
+        f"/api/gateway/v4/systems/{site}/status"
+        "?exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en"
     )
+
+
+def gateway_status_urls(client: EnphaseEVClient) -> tuple[str, str]:
+    """Observe retry deadlines for both the exchange and the status read."""
+    return _ACTIVATION_API + _OAUTH_PATH, _ACTIVATION_API + _gateway_status_path(
+        str(client._site)
+    )
+
+
+async def read_gateway_status_payload(client: EnphaseEVClient, stage: str) -> object:
+    """Fetch OAuth status before projecting the consumer-specific fields."""
+    return await _read_activation_json(
+        client, _gateway_status_path(str(client._site)), stage
+    )
+
+
+async def read_gateway_status(client: EnphaseEVClient) -> dict[str, object]:
+    """Expose only verified identity to Export Limit."""
+    payload = await read_gateway_status_payload(client, "gateway identity")
     return parse_gateway_status(payload, str(client._site))
 
 
@@ -491,6 +507,23 @@ def _inactive_gateway(record: dict[str, Any]) -> bool:
 
 
 def parse_gateway_status(payload: Any, site_id: str) -> dict[str, object]:
+    """Keep the Export Limit identity contract independent of profile display."""
+    gateway = verified_gateway_row(payload, site_id)
+    return {
+        "envoys": [
+            {"id": gateway["envoy_id"], "serial_number": gateway["serial_number"]}
+        ]
+    }
+
+
+def matches_activation_site(payload: dict[str, Any], site_id: str) -> bool:
+    """Reject any supplied site identifier that contradicts the request."""
+    return all(
+        str(payload.get(key, site_id)) == site_id for key in ("site_id", "system_id")
+    )
+
+
+def verified_gateway_row(payload: Any, site_id: str) -> dict[str, Any]:
     """Require consistent inventory, provisioning and status before using the ID."""
     try:
         envoys = payload["envoys"]
@@ -505,8 +538,7 @@ def parse_gateway_status(payload: Any, site_id: str) -> dict[str, object]:
         gateway_id = gateway["envoy_id"]
         if (
             payload.get("errors")
-            or str(payload.get("site_id", site_id)) != site_id
-            or str(payload.get("system_id", site_id)) != site_id
+            or not matches_activation_site(payload, site_id)
             or gateway["status"] != "normal"
             or _inactive_gateway(gateway)
             or _inactive_gateway(registration)
@@ -536,7 +568,7 @@ def parse_gateway_status(payload: Any, site_id: str) -> dict[str, object]:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise OptionalEndpointUnavailable("Unverified Activation gateway") from None
-    return {"envoys": [{"id": gateway_id, "serial_number": serial}]}
+    return gateway
 
 
 async def read_settings(client: EnphaseEVClient) -> object:

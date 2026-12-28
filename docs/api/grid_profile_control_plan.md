@@ -7,7 +7,7 @@ This plan covers the v1 grid-profile feature implemented against Enphase cloud A
 - Let the authenticated Enphase write endpoint decide access for a confirmed change when installer status is inconclusive. The Current Grid Profile sensor can display a gateway-matched classic Settings label during a device-status outage or an initial Activation metadata server failure.
 - Browse and search profiles only within the derived user/site country.
 - Use Activation reference data for country-scoped region options.
-- Use Activation records for Gateway metadata and device status for current and requested profiles. During a legacy outage, dashboard inventory can verify one active Gateway. An explicit ensemble value from its phase map or a matching device-status row can authorize an attempt. Profile readback still requires the exact selected and requested status fields.
+- Use Activation records for Gateway metadata and verified OAuth gateway status for current display. Before a write, check the device list for independent topology evidence. Use the device list alone to confirm pending requests. During a legacy outage, dashboard inventory can verify one active Gateway. An explicit ensemble value from its phase map or a matching device-status row can authorize an attempt. Profile readback still requires the exact selected and requested status fields.
 - A successful device-status response can restore profile reads while the record is still unavailable. Verified phase-map topology remains eligible for later writes.
 - Stage profile selections in Home Assistant and apply only through the confirmed Options flow or a `set_grid_profile` call with `confirm: true`.
 - Treat cloud HTTP success from `PUT /envoys` as accepted/pending, not local completion.
@@ -15,7 +15,8 @@ This plan covers the v1 grid-profile feature implemented against Enphase cloud A
 ## Endpoint Set
 
 - `GET https://api.enphaseenergy.com/api/v4/details/reference_data`
-- `GET /service/activation_backend/api/gateway/v4/activations/<site_id>?expand=owner,host`
+- `GET /service/activation_backend_ms/api/v4/activations/<site_id>?expand=owner,host`
+- `GET https://api.enphaseenergy.com/api/gateway/v4/systems/<site_id>/status`
 - `GET /service/activation_backend/api/gateway/v4/systems/<site_id>/devices/list`
 - `POST /service/activation_backend_ms/api/v4/systems/<site_id>/grid_profiles_filtered`
 - `PUT /service/activation_backend/api/gateway/v4/systems/<site_id>/envoys`

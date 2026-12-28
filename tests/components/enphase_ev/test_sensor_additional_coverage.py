@@ -102,7 +102,10 @@ async def test_async_setup_entry_registers_entities(
         return_value="Australia A Region (1.3.12)"
     )
     coord.grid_profile_runtime.current_profile_attributes = MagicMock(
-        return_value={"profile_id": "agf:current"}
+        return_value={
+            "profile_id": "agf:current",
+            "last_read_utc": "2026-12-28T01:00:00+00:00",
+        }
     )
     coord.export_limit_runtime = SimpleNamespace(
         enabled=True,
@@ -135,7 +138,11 @@ async def test_async_setup_entry_registers_entities(
     )
     assert grid_profile.available
     assert grid_profile.native_value == "Australia A Region (1.3.12)"
-    assert grid_profile.extra_state_attributes == {"profile_id": "agf:current"}
+    assert grid_profile.extra_state_attributes == {
+        "profile_id": "agf:current",
+        "last_read_utc": "2026-12-28T01:00:00+00:00",
+    }
+    assert "last_read_utc" in grid_profile._unrecorded_attributes
     coord.grid_profile_runtime.support_state = "read_only_available"
     assert grid_profile.available
 
@@ -445,6 +452,7 @@ async def test_grid_profile_sensor_discovers_settings_fallback_on_runtime_update
     for method in (
         "async_get_activation_reference_data",
         "async_get_activation_record",
+        "async_get_activation_profile_status",
         "async_get_activation_device_list",
     ):
         monkeypatch.setattr(

@@ -8,14 +8,23 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 
-from custom_components.enphase_ev.api_client.errors import ActivationSessionExpired
+from homeassistant.exceptions import ServiceValidationError
+
+from custom_components.enphase_ev.api_models import GatewayProfile
+from custom_components.enphase_ev.api_client.errors import (
+    ActivationAccessDenied,
+    ActivationSessionExpired,
+)
 from custom_components.enphase_ev.grid_profile_runtime import (
     ACTIVATION_GRID_PROFILE_FAMILY,
+    ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY,
+    ACTIVATION_GRID_PROFILE_PORTAL_FAMILY,
     ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
     ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
     GridProfileRuntime,
 )
 
+from .test_control_updates import _set_grid_profile_gateway_inventory
 from .test_grid_profile_runtime import _FakeGridProfileClient
 
 
@@ -89,6 +98,8 @@ async def test_grid_profile_restart_respects_provider_deadline(
     client.async_get_activation_device_list.assert_not_awaited()
     client.async_get_activation_record.assert_not_awaited()
     health.next_retry_mono = 0
+    runtime._entry_writes().read_retries.clear()
+    restored._grid_provider_until = 0.0
     await restored.async_refresh_grid_profile_metadata()
     client.async_get_activation_device_list.assert_awaited_once()
     assert await restored.async_cleanup_runtime_state()
@@ -209,3 +220,154 @@ async def test_recovery_during_interrupted_endpoint_retry_save(
         coord.note_endpoint_family_success(family)
         assert await coord.async_cleanup_runtime_state()
     assert "endpoint_retry" not in await store.async_load()
+
+
+async def test_portal_outage_restart_restores_settings_and_reads_metadata(
+    grid_profile_coordinator_factory,
+):
+    original = grid_profile_coordinator_factory(serials=[])
+    family = ACTIVATION_GRID_PROFILE_PORTAL_FAMILY
+    original.note_endpoint_family_failure(family, _activation_error(503))
+    client = _FakeGridProfileClient()
+    client.settings_grid_profiles = [("122532006376", "Matching profile")]
+    client.async_get_activation_profile_status = AsyncMock()
+    client.async_get_activation_record = AsyncMock(
+        return_value=client.activation_record
+    )
+    restored = _coordinator_with_client(grid_profile_coordinator_factory, client)
+    restored.restore_endpoint_retry(original.endpoint_retry_snapshot())
+    _set_grid_profile_gateway_inventory(restored, "122532006376")
+    assert restored._endpoint_family_state(family).cooldown_active
+    await restored.async_refresh_grid_profile_metadata(force=True, startup=True)
+    client.async_get_activation_record.assert_awaited_once()
+    assert restored.grid_profile_runtime.current_profile_display() == "Matching profile"
+    assert restored._endpoint_family_state(family).cooldown_active
+    client.async_get_activation_profile_status.assert_not_awaited()
+    assert await restored.async_cleanup_runtime_state()
+
+
+async def test_inventory_retry_after_persists_for_shared_activation_reads(
+    grid_profile_coordinator_factory,
+):
+    client = _FakeGridProfileClient()
+    client.async_get_activation_profile_status = AsyncMock(
+        return_value=GatewayProfile("122532006376", "agf:common", "Current")
+    )
+    original = _coordinator_with_client(grid_profile_coordinator_factory, client)
+    await original.grid_profile_runtime.async_refresh(force=True)
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=_activation_error(503, retry_after=7200)
+    )
+    with pytest.raises(ServiceValidationError):
+        await original.grid_profile_runtime.async_prepare_write_inventory()
+    saved = original.endpoint_retry_snapshot()
+    assert saved[ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY]["status"] == 503
+    assert saved[ACTIVATION_GRID_PROFILE_FAMILY]["status"] == 503
+    replacement = _FakeGridProfileClient()
+    replacement.async_get_activation_record = AsyncMock()
+    replacement.async_get_activation_profile_status = AsyncMock()
+    restored = _coordinator_with_client(grid_profile_coordinator_factory, replacement)
+    restored.restore_endpoint_retry(saved)
+    await restored.async_refresh_grid_profile_metadata(force=True, startup=True)
+    assert 7100 < restored.grid_profile_runtime.activation_read_wait <= 7201
+    await restored.grid_profile_runtime.async_refresh(force=True, load_profiles=False)
+    replacement.async_get_activation_record.assert_not_awaited()
+    replacement.async_get_activation_profile_status.assert_not_awaited()
+    assert replacement.activation_device_requests == 0
+    assert await restored.async_cleanup_runtime_state()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        ACTIVATION_GRID_PROFILE_PORTAL_FAMILY,
+        ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
+        ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY,
+    ],
+)
+async def test_one_grid_profile_throttle_keeps_other_site_reads_available(
+    grid_profile_coordinator_factory, source
+):
+    coord = grid_profile_coordinator_factory(serials=[])
+    error = _activation_error(429, retry_after=600)
+    coord.note_endpoint_family_failure(source, error)
+    coord.note_endpoint_family_failure(ACTIVATION_GRID_PROFILE_FAMILY, error)
+    assert coord.endpoint_family_should_run("battery_status")
+    assert coord.endpoint_family_should_run("system_events")
+    assert not coord.endpoint_family_should_run(source)
+    assert not coord.endpoint_family_should_run(ACTIVATION_GRID_PROFILE_FAMILY)
+    restored = grid_profile_coordinator_factory(serials=[])
+    restored.restore_endpoint_retry(coord.endpoint_retry_snapshot())
+    assert restored.endpoint_family_should_run("battery_status")
+    assert await restored.async_cleanup_runtime_state()
+    coord.note_endpoint_family_failure("system_events", _activation_error(429))
+    assert not coord.endpoint_family_should_run("battery_status")
+    assert await coord.async_cleanup_runtime_state()
+
+
+async def test_independent_grid_profile_throttles_defer_site_reads(
+    grid_profile_coordinator_factory,
+):
+    client = _FakeGridProfileClient()
+    client.async_get_activation_record = AsyncMock(side_effect=_activation_error(429))
+    client.async_get_activation_device_list = AsyncMock(
+        side_effect=_activation_error(429)
+    )
+    coord = _coordinator_with_client(grid_profile_coordinator_factory, client)
+    await coord.grid_profile_runtime.async_refresh(force=True, load_profiles=False)
+    client.async_get_activation_device_list.assert_awaited_once()
+    assert not coord.endpoint_family_should_run("battery_status")
+    restored = grid_profile_coordinator_factory(serials=[])
+    restored.restore_endpoint_retry(coord.endpoint_retry_snapshot())
+    assert not restored.endpoint_family_should_run("system_events")
+    assert await restored.async_cleanup_runtime_state()
+    assert await coord.async_cleanup_runtime_state()
+
+
+async def test_portal_bare_throttle_blocks_inventory_probe(
+    grid_profile_coordinator_factory,
+):
+    client = _FakeGridProfileClient()
+    client.async_get_activation_profile_status = AsyncMock(
+        side_effect=_activation_error(429)
+    )
+    coord = _coordinator_with_client(grid_profile_coordinator_factory, client)
+    runtime = coord.grid_profile_runtime
+    await runtime.async_refresh(force=True, load_profiles=False)
+    with pytest.raises(ServiceValidationError) as caught:
+        await runtime.async_prepare_write_inventory()
+    assert caught.value.translation_key == "grid_profile_apply_failed"
+    assert not client.activation_device_requests
+    assert await coord.async_cleanup_runtime_state()
+
+
+async def test_restart_keeps_only_provider_wait_for_access_denial(
+    grid_profile_coordinator_factory,
+):
+    denied = ActivationAccessDenied("Device list denied")
+    denied.__cause__ = _activation_error(403, retry_after=120)
+    first = _FakeGridProfileClient()
+    first.async_get_activation_device_list = AsyncMock(side_effect=denied)
+    original = _coordinator_with_client(grid_profile_coordinator_factory, first)
+    current = original.grid_profile_runtime
+    current._set_pending_profile("agf:common", "122532006376", explicit=False)
+    await current.async_refresh_device_status(settings_refreshed=True)
+    first.async_get_activation_device_list.assert_awaited_once()
+    assert current.pending_profile_id == "agf:common"
+    saved = original.endpoint_retry_snapshot()
+    current._clear_pending_profile()
+    assert set(saved) == {"activation_read_until"}
+    client = _FakeGridProfileClient()
+    client.async_get_activation_record = AsyncMock()
+    client.async_get_activation_profile_status = AsyncMock()
+    restored = _coordinator_with_client(grid_profile_coordinator_factory, client)
+    restored.restore_endpoint_retry(saved)
+    runtime = restored.grid_profile_runtime
+    assert 110 < runtime.activation_read_wait <= 121
+    assert restored.endpoint_retry_snapshot() == saved
+    assert runtime.write_access_available
+    await runtime.async_refresh(force=True, load_profiles=False)
+    client.async_get_activation_record.assert_not_awaited()
+    client.async_get_activation_profile_status.assert_not_awaited()
+    assert client.activation_device_requests == 0
+    assert await restored.async_cleanup_runtime_state()

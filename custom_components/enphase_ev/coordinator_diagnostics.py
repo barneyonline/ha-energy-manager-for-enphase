@@ -33,6 +33,7 @@ from .coordinator_refresh_metrics import (
     refresh_performance_history_summary,
     refresh_performance_summary,
 )
+from .endpoint_policies import GRID_PROFILE_STATUS_FAMILIES
 from .export_limit_runtime import ExportLimitRuntime
 from .log_redaction import redact_text
 from .runtime_helpers import grid_control_available
@@ -55,7 +56,7 @@ _DEGRADED_SERVICE_REPAIR_ISSUES: tuple[tuple[str, str], ...] = (
 _DEGRADED_SERVICE_REPAIR_ISSUE_IDS = frozenset(
     issue_id for _flag_attr, issue_id in _DEGRADED_SERVICE_REPAIR_ISSUES
 )
-_NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES = frozenset({"activation_grid_profile"})
+_NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES = frozenset(GRID_PROFILE_STATUS_FAMILIES)
 _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES = frozenset(
     {"inverter_parameter_telemetry"}
 )

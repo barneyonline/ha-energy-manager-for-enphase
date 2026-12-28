@@ -16,6 +16,30 @@ from .const import (
 )
 from .tariff import TARIFF_SUCCESS_TTL_S
 
+ACTIVATION_GRID_PROFILE_FAMILY = "activation_grid_profile"
+ACTIVATION_GRID_PROFILE_PORTAL_FAMILY = "activation_grid_profile_portal"
+ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY = "activation_grid_profile_inventory"
+ACTIVATION_GRID_PROFILE_RECORD_FAMILY = "activation_grid_profile_record"
+ACTIVATION_GRID_PROFILE_CATALOG_FAMILY = "activation_grid_profile_catalog"
+
+GRID_PROFILE_STATUS_FAMILIES = (
+    ACTIVATION_GRID_PROFILE_FAMILY,
+    ACTIVATION_GRID_PROFILE_PORTAL_FAMILY,
+    ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY,
+)
+# These reads record provider deadlines on both the source and the
+# shared Activation gate, which count as one site-wide throttle.
+GRID_PROFILE_SHARED_WAIT_SOURCES = (
+    ACTIVATION_GRID_PROFILE_PORTAL_FAMILY,
+    ACTIVATION_GRID_PROFILE_INVENTORY_FAMILY,
+    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
+)
+GRID_PROFILE_FAMILIES = (
+    *GRID_PROFILE_STATUS_FAMILIES,
+    ACTIVATION_GRID_PROFILE_RECORD_FAMILY,
+    ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class EndpointFamilyPolicy:
@@ -168,9 +192,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             suppress_after_failures=3,
             support_state_on_success=True,
         ),
-        "activation_grid_profile": grid_profile_policy,
-        "activation_grid_profile_record": grid_profile_policy,
-        "activation_grid_profile_catalog": grid_profile_policy,
+        **dict.fromkeys(GRID_PROFILE_FAMILIES, grid_profile_policy),
         "dry_contact_settings": EndpointFamilyPolicy(
             success_ttl_s=300.0,
             stale_after_s=900.0,

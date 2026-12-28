@@ -3446,6 +3446,9 @@ class _GridProfileSensor(_SiteBaseEntity):
 
 
 class EnphaseCurrentGridProfileSensor(_GridProfileSensor):
+    _unrecorded_attributes = _GridProfileSensor._unrecorded_attributes | {
+        "last_read_utc"
+    }
     _attr_entity_category = None
     _attr_translation_key = "current_grid_profile"
     _attr_icon = "mdi:transmission-tower-export"

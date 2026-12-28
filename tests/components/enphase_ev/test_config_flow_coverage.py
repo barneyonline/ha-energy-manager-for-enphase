@@ -3588,7 +3588,16 @@ async def test_options_grid_profile_reconfirms_changed_selection(hass, changed):
         runtime.catalog_cache[("AU", "ACT", True)][1].append(
             GridProfile(profile_id, "New Grid Profile", "ACT, AU", "AU", "ACT")
         )
-        runtime.set_staged_profile(profile_id)
+        targets = runtime.gateway_targets
+        runtime.gateway_targets = {}
+
+        async def refresh_and_restage():
+            runtime.gateway_targets = targets
+            runtime.set_staged_profile(profile_id)
+
+        runtime.async_prepare_write_inventory = AsyncMock(
+            side_effect=refresh_and_restage
+        )
 
     result = await handler.async_step_grid_profile_confirm(
         {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
@@ -3828,6 +3837,15 @@ async def test_options_flow_grid_profile_stages_profile_before_confirm(hass) -> 
     )
     assert runtime.staged_query == ""
 
+    with patch.object(
+        runtime,
+        "async_prepare_write_inventory",
+        side_effect=ServiceValidationError(translation_key="grid_profile_apply_failed"),
+    ):
+        failed = await handler.async_step_grid_profile_select(
+            {CONF_GRID_PROFILE_ID: "agf:test"}
+        )
+        assert failed["errors"] == {"base": "grid_profile_apply_failed"}
     result = await handler.async_step_grid_profile_select(
         {CONF_GRID_PROFILE_ID: "agf:test"}
     )
@@ -3922,9 +3940,11 @@ async def test_options_flow_grid_profile_available_apply_requires_confirmation(
             CONF_GRID_PROFILE_COMMONLY_USED: COMMONLY_USED_OPTION,
         }
     )
-    result = await handler.async_step_grid_profile_select(
-        {CONF_GRID_PROFILE_ID: "agf:test"}
-    )
+    with patch.object(runtime, "async_prepare_write_inventory") as inventory:
+        result = await handler.async_step_grid_profile_select(
+            {CONF_GRID_PROFILE_ID: "agf:test"}
+        )
+        inventory.assert_not_awaited()
 
     assert CONF_GRID_PROFILE_CONFIRM_APPLY in {
         key.schema for key in result["data_schema"].schema
@@ -3955,9 +3975,19 @@ async def test_options_flow_grid_profile_available_apply_requires_confirmation(
     runtime.async_apply_grid_profile.assert_not_awaited()
     runtime._entry_writes().write_retry_at = 0.0
 
-    result = await handler.async_step_grid_profile_confirm(
-        {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
-    )
+    targets = runtime.gateway_targets
+    runtime.gateway_targets = {}
+
+    async def recover_inventory():
+        runtime.gateway_targets = targets
+
+    with patch.object(
+        runtime, "async_prepare_write_inventory", side_effect=recover_inventory
+    ) as inventory:
+        result = await handler.async_step_grid_profile_confirm(
+            {CONF_GRID_PROFILE_CONFIRM_APPLY: True}
+        )
+        inventory.assert_awaited_once()
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "grid_profile_applied"
