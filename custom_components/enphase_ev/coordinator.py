@@ -81,6 +81,7 @@ from .api import (
     runtime_read_scope,
     is_scheduler_unavailable_error,
 )
+from .api_client.errors import TokenRefreshUnavailable
 from .auth_refresh_runtime import AuthRefreshRuntime, ManualAuthRefreshResult
 from .serial_entity_metadata import charger_entity_serial_from_unique_id
 from .startup_readiness import StartupReadiness
@@ -113,6 +114,7 @@ from .const import (
     CONF_AUTH_BLOCK_REASON,
     CONF_AUTH_BLOCKED_UNTIL,
     CONF_AUTH_REFRESH_SUSPENDED_UNTIL,
+    CONF_AUTH_TOKEN_RETRY,
     CONF_COOKIE,
     DEFAULT_CHARGE_LEVEL_SETTING,
     CONF_EAUTH,
@@ -1349,6 +1351,14 @@ class EnphaseCoordinator(
         self._grid_throttle_origins: weakref.WeakKeyDictionary[Exception, str] = (
             weakref.WeakKeyDictionary()
         )
+
+        retry = config.get(CONF_AUTH_TOKEN_RETRY)
+        if isinstance(retry, dict):
+            deadline = self._coerce_utc_datetime(retry.get("until"))
+            if deadline is not None:
+                self.auth_refresh_runtime.restore_token_retry(
+                    deadline, pending=retry.get("pending") is True
+                )
 
     def capture_reload_snapshot(self) -> ReloadSnapshot:
         """Capture detached discovery/telemetry before retiring this lifecycle."""
@@ -6772,13 +6782,28 @@ class EnphaseCoordinator(
             reason="auth_refresh_suspension",
         )
 
-    def _persist_auth_refresh_counters(self) -> None:
-        """Persist cumulative stored-credential authentication counters."""
+    def _persist_auth_refresh_state(self, *, session: AuthTokens | None = None) -> None:
+        """Save login counters and a partial session without clearing auth blocks."""
 
         config_entry = getattr(self, "config_entry", None)
         if not config_entry:
             return
         merged = dict(config_entry.data)
+        retry = self.auth_refresh_runtime.token_retry_state()
+        if retry is None:
+            merged.pop(CONF_AUTH_TOKEN_RETRY, None)
+        else:
+            merged[CONF_AUTH_TOKEN_RETRY] = retry
+        if session and session.cookie:
+            merged[CONF_COOKIE] = session.cookie
+            if not session.access_token:
+                merged.pop(CONF_ACCESS_TOKEN, None)
+                merged.pop(CONF_EAUTH, None)
+                merged.pop(CONF_TOKEN_EXPIRES_AT, None)
+            if session.session_id:
+                merged[CONF_SESSION_ID] = session.session_id
+            else:
+                merged.pop(CONF_SESSION_ID, None)
         merged.update(
             {
                 CONF_AUTH_REFRESH_ATTEMPT_COUNT: self._auth_refresh_attempt_count,
@@ -7015,6 +7040,7 @@ class EnphaseCoordinator(
 
         if not isinstance(err, EnphaseLoginWallUnauthorized):
             return False
+        self._raise_if_token_cooldown_active()
         if not self._auth_refresh_rejected_active():
             return False
         if self._auth_block_active():
@@ -7500,6 +7526,13 @@ class EnphaseCoordinator(
 
         return await self.auth_refresh_runtime.async_run_auto_refresh()
 
+    def _raise_if_token_cooldown_active(self) -> None:
+        """Treat an incomplete login as transient even after all login-wall variants fail."""
+        if retry_after := self.auth_refresh_runtime.token_retry_remaining():
+            raise TokenRefreshUnavailable(
+                "Enphase did not return an access token", retry_after=retry_after
+            )
+
     async def _handle_client_unauthorized(self) -> bool:
         """Handle client Unauthorized responses and retry when possible."""
 
@@ -7519,6 +7552,7 @@ class EnphaseCoordinator(
             self.diagnostics.create_auth_block_issue()
             raise self._auth_block_update_failed()
 
+        self._raise_if_token_cooldown_active()
         self.diagnostics.clear_reauth_issue()
 
         raise ConfigEntryAuthFailed
@@ -7593,6 +7627,7 @@ class EnphaseCoordinator(
         merged = dict(self.config_entry.data)
         updates = {
             CONF_COOKIE: tokens.cookie or "",
+            CONF_AUTH_TOKEN_RETRY: None,
             CONF_EAUTH: tokens.access_token,
             CONF_ACCESS_TOKEN: tokens.access_token,
             CONF_SESSION_ID: tokens.session_id,

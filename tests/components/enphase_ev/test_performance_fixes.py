@@ -948,7 +948,7 @@ async def test_lifetime_reauth_follows_shared_runtime_lifecycle(
     monkeypatch.setattr(auth_refresh_runtime, "async_authenticate", authenticate)
     monkeypatch.setattr(coord.client, "_request_session", request_session)
     monkeypatch.setattr(coord, "_persist_tokens", persist_tokens)
-    monkeypatch.setattr(coord, "_persist_auth_refresh_counters", persist_counters)
+    monkeypatch.setattr(coord, "_persist_auth_refresh_state", persist_counters)
     monkeypatch.setattr(coord.diagnostics, "clear_reauth_issue", clear_repair)
     revision = coord.client.credential_revision
     refresh = asyncio.create_task(coord.energy._async_refresh_site_energy())

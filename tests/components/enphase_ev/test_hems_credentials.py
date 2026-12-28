@@ -293,7 +293,11 @@ async def test_cookie_only_refresh_keeps_only_same_session_access(
         "custom_components.enphase_ev.auth_refresh_runtime.async_authenticate",
         AsyncMock(return_value=(refreshed, [])),
     )
-    assert await coord.auth_refresh_runtime.async_run_auto_refresh()
+    assert not await coord.auth_refresh_runtime.async_run_auto_refresh()
+    coord.auth_refresh_runtime.cancel_pending_refresh()
+    assert coord._auth_refresh_last_failure_reason == "token_unavailable"
+    assert coord._auth_refresh_failure_count == 1
+    assert coord._auth_refresh_success_count == 0
     assert coord._tokens.access_token == read.client._eauth == expected
     assert read.client._h.get("e-auth-token") == expected
     assert refreshed.token_expires_at == (FUTURE if expected else None)

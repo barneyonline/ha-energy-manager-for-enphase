@@ -2102,6 +2102,66 @@ async def test_login_wall_preserves_battery_variant_without_stored_credentials(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["_json", "_text_response", "battery"])
+async def test_partial_token_refresh_preserves_login_wall(
+    coordinator_factory, monkeypatch, surface
+):
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from custom_components.enphase_ev import auth_refresh_runtime
+    from .test_api_client_methods import _login_wall_response
+
+    from .test_hems_credentials import ACCESS, MANAGER
+
+    coord = coordinator_factory()
+    cookie = f"enlighten_manager_token_production={MANAGER}"
+    coord._tokens = api.AuthTokens(cookie=cookie, access_token=ACCESS)
+    coord._email = "synthetic@example.test"
+    coord._remember_password = True
+    coord._stored_password = "synthetic-password"
+    session = _FakeSession(
+        [_login_wall_response(), _FakeResponse(status=200, json_body={"ok": True})]
+    )
+    coord.client = api.EnphaseEVClient(session, "SITE", ACCESS, cookie)
+    coord.client.set_reauth_callback(coord._handle_client_unauthorized)
+    login = AsyncMock(return_value=(api.AuthTokens(cookie=cookie), []))
+    monkeypatch.setattr(auth_refresh_runtime, "async_authenticate", login)
+
+    async def request():
+        return await getattr(coord.client, surface)(
+            "GET", "https://example.test/service/test"
+        )
+
+    try:
+        if surface == "battery":
+            result = await coord.client._battery_config_request(
+                "GET",
+                "https://example.test/service/batteryConfig/api/v1/siteSettings/SITE",
+                endpoint_family="profile",
+                cache_on_success=True,
+            )
+            assert result == {"ok": True}
+            assert "e-auth-token" not in session.calls[0][2]["headers"]
+            assert session.calls[1][2]["headers"]["e-auth-token"] == MANAGER
+            assert coord.client._eauth == ACCESS
+        else:
+            with pytest.raises(
+                UpdateFailed, match="did not return an access token"
+            ) as caught:
+                await coord.refresh_runner.async_run_refresh_call(
+                    "test", "test", request
+                )
+            assert isinstance(
+                caught.value.__context__, api.EnphaseLoginWallUnauthorized
+            )
+            assert 0 < caught.value.retry_after <= 300
+        login.assert_awaited_once()
+        assert coord._auth_refresh_last_failure_reason == "token_unavailable"
+        assert not coord._auth_block_active()
+    finally:
+        coord.auth_refresh_runtime.cancel_pending_refresh()
+
+
+@pytest.mark.asyncio
 async def test_login_wall_preserves_rejected_refresh_cooldown(
     coordinator_factory,
     monkeypatch,

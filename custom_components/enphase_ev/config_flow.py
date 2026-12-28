@@ -35,6 +35,7 @@ from .const import (
     CONF_AUTH_BLOCK_REASON,
     CONF_AUTH_BLOCKED_UNTIL,
     CONF_AUTH_REFRESH_SUSPENDED_UNTIL,
+    CONF_AUTH_TOKEN_RETRY,
     CONF_COOKIE,
     CONF_EAUTH,
     CONF_EMAIL,
@@ -640,6 +641,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                 else:
                     merged[key] = value
             merged.pop(CONF_AUTH_REFRESH_SUSPENDED_UNTIL, None)
+            merged.pop(CONF_AUTH_TOKEN_RETRY, None)
             merged.pop(CONF_AUTH_BLOCKED_UNTIL, None)
             merged.pop(CONF_AUTH_BLOCK_REASON, None)
             merged.pop(CONF_HEMS_AUTH_BACKOFF_UNTIL, None)
