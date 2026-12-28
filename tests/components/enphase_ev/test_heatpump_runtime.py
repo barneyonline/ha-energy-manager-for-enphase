@@ -4435,3 +4435,39 @@ async def test_expired_runtime_preserves_report_for_same_pump(
     )
     coord.heatpump_runtime._heatpump_runtime_device_uid = lambda: "HP-2"
     assert not sensor.available
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["hems_heatpump_state", "hems_energy_consumption"])
+async def test_heatpump_auth_retry_after_is_endpoint_specific(
+    coordinator_factory, site_retry_clock, endpoint
+):
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+
+    coord = coordinator_factory(serials=[])
+    _seed_heatpump_auth_test_topology(coord)
+    coord.client._hems_site_supported = True
+    fetch = AsyncMock(side_effect=[HttpUnauthorized(retry_after="86400"), {"data": {}}])
+    setattr(coord.client, endpoint, fetch)
+    runtime = coord.heatpump_runtime
+    refresh = (
+        runtime._async_refresh_heatpump_runtime_state
+        if endpoint == "hems_heatpump_state"
+        else runtime._async_refresh_heatpump_daily_consumption
+    )
+    await refresh(force=True)
+    assert coord._hems_auth_circuit_active()
+    coord._clear_hems_auth_circuit()
+    assert not coord.skip_hems_polling_due_to_auth_circuit(endpoint="hems_devices")
+    site_retry_clock.value += 86399
+    await refresh(force=endpoint == "hems_energy_consumption")
+    fetch.assert_awaited_once()
+    error = (
+        coord.heatpump_runtime_state_last_error
+        if endpoint == "hems_heatpump_state"
+        else runtime.heatpump_daily_split_last_error
+    )
+    assert error == "hems_provider_retry_after"
+    site_retry_clock.value += 1
+    await refresh(force=endpoint == "hems_energy_consumption")
+    assert fetch.await_count == 2

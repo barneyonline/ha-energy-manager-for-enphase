@@ -8,10 +8,11 @@ from typing import Protocol
 from homeassistant.core import HomeAssistant
 
 from .api import EnphaseEVClient
+from .api_client.transport import TokenRetryPolicy
 from .api_models import AuthTokens
 
 
-class AuthRefreshHost(Protocol):
+class AuthRefreshHost(TokenRetryPolicy, Protocol):
     """Explicit legacy coordinator services; mutable recovery state is runtime-owned."""
 
     hass: HomeAssistant

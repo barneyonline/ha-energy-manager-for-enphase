@@ -4792,3 +4792,189 @@ async def test_grid_portal_reads_use_separate_credentials_and_ignore_site_defaul
         assert await client.async_get_export_limit_gateway() == {
             "envoys": [{"id": 200, "serial_number": "test-envoy"}]
         }
+
+
+@pytest.mark.asyncio
+async def test_login_token_rate_limit_defers_session_renewal(
+    monkeypatch, coordinator_factory, hass
+):
+    from pytest_homeassistant.common import MockConfigEntry
+    from custom_components.enphase_ev.const import DOMAIN
+    from custom_components.enphase_ev.vpp_session import STATE_KEY
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    session = FakeSession(
+        [
+            FakeResponse(json_body={"session_id": "sid123"}),
+            FakeResponse(status=429, headers={"Retry-After": "7200.5"}),
+            FakeResponse(json_body={"sites": [{"id": 1}]}),
+        ]
+    )
+    before = now.timestamp()
+    tokens, _ = await api.async_authenticate(session, "user@example.com", "secret")
+    assert tokens.access_token is None
+    assert tokens.token_retry_at == before + 7200.5
+    coord = coordinator_factory()
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    coord.config_entry = entry
+    coord._persist_tokens(tokens)
+    assert entry.data[STATE_KEY]["next_attempt"] == tokens.token_retry_at
+    tokens.token_retry_at = before + 30
+    coord._persist_tokens(tokens)
+    assert entry.data[STATE_KEY]["next_attempt"] >= before + 7200.5
+
+
+@pytest.mark.asyncio
+async def test_token_service_unavailable_preserves_retry_after(monkeypatch):
+    from .api_test_helpers import FakeResponse, FakeSession
+
+    unavailable = FakeResponse(status=503, json_body={})
+    unavailable.headers["Retry-After"] = "3600.5"
+    sites = FakeResponse(status=200, json_body={"sites": [{"id": 1}]})
+    sites.headers["Content-Type"] = "application/json"
+    sites.raise_for_status = Mock()
+    session = FakeSession([unavailable, sites])
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    before = now.timestamp()
+    tokens, _ = await api_authentication._build_tokens_and_sites(
+        session, "user@example.com", "session", timeout=10
+    )
+    assert tokens.token_retry_at == before + 3600.5
+    assert not tokens.access_token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "failure"),
+    [
+        (401, "credentials"),
+        (403, "credentials"),
+        (429, "site_401"),
+        (429, "site_timeout"),
+        (429, "sessions"),
+        (429, "body_timeout"),
+        (503, "site_timeout"),
+        (429, "no_wait"),
+    ],
+)
+async def test_failed_auto_login_still_defers_session_renewal(
+    monkeypatch, coordinator_factory, hass, status, failure
+):
+    from pytest_homeassistant.common import MockConfigEntry
+    from custom_components.enphase_ev import auth_refresh_runtime
+    from custom_components.enphase_ev.const import DOMAIN
+    from custom_components.enphase_ev.vpp_session import STATE_KEY
+
+    token = FakeResponse(
+        status=status,
+        headers={} if failure == "no_wait" else {"Retry-After": "7200"},
+        text_body="Too many active sessions" if failure == "sessions" else "",
+    )
+    site = FakeResponse(status=401)
+    if failure == "site_timeout":
+        site = FakeResponse()
+        site.json = AsyncMock(side_effect=TimeoutError)
+    if failure == "body_timeout":
+
+        async def stalled_body():
+            async with asyncio.timeout(0):
+                await asyncio.sleep(0)
+
+        token.text = stalled_body
+    session = FakeSession(
+        [FakeResponse(json_body={"session_id": "sid123"}), token, site]
+    )
+    monkeypatch.setattr(
+        auth_refresh_runtime, "async_get_clientsession", lambda hass: session
+    )
+    coord = coordinator_factory()
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    coord.config_entry = entry
+    coord._email = "user@example.com"
+    coord._stored_password = "synthetic"
+    before = dt_util.utcnow().timestamp()
+    assert not await coord.auth_refresh_runtime.async_run_auto_refresh()
+    assert session.calls[1][1] == api.SELF_TOKEN_URL
+    if failure == "no_wait":
+        assert STATE_KEY not in entry.data
+    else:
+        assert entry.data[STATE_KEY]["next_attempt"] >= before + 7200
+    if failure == "sessions":
+        assert (
+            coord.auth_refresh_runtime.state._auth_refresh_last_failure_reason
+            == "too_many_active_sessions"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_wait", ["before", "queued", None])
+async def test_auto_login_skips_only_provider_throttled_token_mint(
+    monkeypatch, coordinator_factory, hass, provider_wait
+):
+    from pytest_homeassistant.common import MockConfigEntry
+    from custom_components.enphase_ev import auth_refresh_runtime
+    from custom_components.enphase_ev.const import CONF_AUTH_TOKEN_RETRY, DOMAIN
+    from custom_components.enphase_ev.vpp_session import STATE_KEY
+
+    from datetime import timedelta
+
+    now = dt_util.utcnow()
+    deadline = now.timestamp() + 600.5
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+
+    async def delayed_body():
+        nonlocal now
+        now += timedelta(seconds=5)
+        return ""
+
+    limited = FakeResponse(status=429, headers={"Retry-After": "600.5"})
+    limited.text = delayed_body
+    state = {"next_attempt": deadline}
+    if provider_wait == "before":
+        state["provider_retry_at"] = deadline
+    entry = MockConfigEntry(domain=DOMAIN, data={STATE_KEY: state})
+    entry.add_to_hass(hass)
+    coord = coordinator_factory()
+    coord.config_entry = entry
+    coord._tokens = api.AuthTokens(cookie="old=1", access_token="previous")
+    coord._email = "user@example.com"
+    coord._stored_password = "synthetic"
+    if provider_wait == "queued":
+        guard = api_common._enlighten_read_request_guard
+
+        @asynccontextmanager
+        async def acquire(method, url):
+            async with guard(method, url):
+                if url == api.SELF_TOKEN_URL:
+                    coord.apply_discovery_deadlines(deadline)
+                yield
+
+        monkeypatch.setattr(api_common, "_enlighten_read_request_guard", acquire)
+
+    session = FakeSession(
+        [
+            FakeResponse(json_body={"session_id": "sid123"}),
+            *([] if provider_wait else [limited]),
+            FakeResponse(json_body={}),
+        ]
+    )
+    monkeypatch.setattr(
+        auth_refresh_runtime, "async_get_clientsession", lambda hass: session
+    )
+    # A partial login preserves both the one-shot login retry and the
+    # independent provider deadline, even when token minting was skipped.
+    assert not await coord.auth_refresh_runtime.async_run_auto_refresh()
+    coord.auth_refresh_runtime.cancel_pending_refresh()
+    assert coord._auth_refresh_last_failure_reason == "token_unavailable"
+    assert entry.data[CONF_AUTH_TOKEN_RETRY]["pending"] is True
+    urls = [url for _, url, _ in session.calls]
+    assert urls == [
+        api.LOGIN_URL,
+        *([] if provider_wait else [api.SELF_TOKEN_URL]),
+        api.SITE_SEARCH_URL,
+    ]
+    assert entry.data[STATE_KEY]["provider_retry_at"] == deadline

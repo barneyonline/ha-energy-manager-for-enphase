@@ -2851,6 +2851,29 @@ async def test_inventory_runtime_hems_devices_auth_failure_uses_circuit(
 
 
 @pytest.mark.asyncio
+async def test_hems_inventory_retry_after_survives_clearing_auth_pause(
+    coordinator_factory, site_retry_clock
+):
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+
+    coord = coordinator_factory()
+    runtime = coord.inventory_runtime
+    coord.client._hems_site_supported = True
+    coord.client.hems_devices = AsyncMock(
+        side_effect=[HttpUnauthorized(retry_after="7200"), {"data": {}}]
+    )
+    await runtime._async_refresh_hems_devices(force=True)
+    assert coord._hems_auth_circuit_active()
+    coord._clear_hems_auth_circuit()
+    site_retry_clock.value += 7199
+    await runtime._async_refresh_hems_devices(force=False)
+    coord.client.hems_devices.assert_awaited_once()
+    site_retry_clock.value += 1
+    await runtime._async_refresh_hems_devices(force=False)
+    assert coord.client.hems_devices.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_inventory_runtime_refreshable_fetcher_falls_back_when_uninspectable(
     coordinator_factory,
 ) -> None:

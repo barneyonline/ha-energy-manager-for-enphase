@@ -62,6 +62,9 @@ from .availability import (
 )
 from .cloud_incident import CloudIncident, stale_sources, transient_failure
 from .cloud_retry import (
+    HEMS_BEARER_ENDPOINTS,
+    active_hems_deadlines,
+    hems_retry_delay,
     ReadCooldown,
     is_transport_failure,
     retry_after_delay,
@@ -120,6 +123,7 @@ from .const import (
     CONF_EAUTH,
     CONF_EMAIL,
     CONF_HEMS_AUTH_BACKOFF_UNTIL,
+    CONF_HEMS_RETRY_DEADLINES,
     CONF_HEMS_AUTH_FAILURE_COUNT,
     CONF_HEMS_AUTH_LAST_ENDPOINT,
     CONF_HEMS_AUTH_LAST_FAILURE_UTC,
@@ -317,6 +321,7 @@ from .scalar_helpers import (
 )
 from . import system_dashboard_helpers as sd_helpers
 from .system_events import SystemEventsRuntime
+from .vpp_session import preserve_login_deadlines, token_provider_wait_active
 from .vpp_runtime import (
     VPP_ENROLLMENT_ENDPOINT_FAMILY,
     VPP_EVENTS_ENDPOINT_FAMILY,
@@ -374,13 +379,11 @@ _LOGGER = logging.getLogger(__name__)
 _CallbackT = TypeVar("_CallbackT", bound=Callable[..., object])
 _HEATPUMP_HEMS_AUTH_ENDPOINTS = frozenset(
     {
-        "hems_devices",
+        *HEMS_BEARER_ENDPOINTS,
         "hems_support_preflight",
         "show_livestream",
         "heat_pump_events",
         "iq_er_events",
-        "hems_heatpump_state",
-        "hems_energy_consumption",
     }
 )
 
@@ -1152,6 +1155,8 @@ class EnphaseCoordinator(
         self._auth_refresh_suspended_until_utc = auth_refresh_suspended_until
         self._auth_blocked_until_utc = auth_blocked_until
         self._auth_block_reason = auth_block_reason
+        self._hems_retry_deadlines: dict[str, float] = {}
+        self._restore_hems_deadlines(config.get(CONF_HEMS_RETRY_DEADLINES))
         self._hems_auth_failure_count = hems_auth_failure_count
         self._hems_auth_last_failure_utc = hems_auth_last_failure_utc
         self._hems_auth_last_success_utc = hems_auth_last_success_utc
@@ -6816,6 +6821,32 @@ class EnphaseCoordinator(
             reason="auth_refresh_counters",
         )
 
+    def _restore_hems_deadlines(self, raw: object) -> None:
+        now = dt_util.utcnow().timestamp()
+        for endpoint, until in active_hems_deadlines(raw, now).items():
+            self._hems_retry_deadlines[endpoint] = max(
+                self._hems_retry_deadlines.get(endpoint, 0.0),
+                time.monotonic() + (until - now),
+            )
+
+    def token_retry_active(self) -> bool:
+        """Only provider waits block token minting during stored-credential login."""
+        return token_provider_wait_active(
+            self.config_entry.data if self.config_entry else {}
+        )
+
+    def apply_discovery_deadlines(
+        self, token_retry_at: float | None, inventory_retry_at: float = 0.0
+    ) -> None:
+        """Publish provider waits without adopting credentials from a pending flow."""
+        if self.runtime_active and self.config_entry:
+            data = dict(self.config_entry.data)
+            preserve_login_deadlines(data, token_retry_at, inventory_retry_at)
+            self._restore_hems_deadlines(data.get(CONF_HEMS_RETRY_DEADLINES))
+            self._async_update_config_entry_data_internal(
+                data, reason="discovery_deadlines"
+            )
+
     def _persist_hems_auth_circuit_state(self) -> None:
         """Persist optional HEMS auth circuit metadata on the config entry."""
 
@@ -6823,7 +6854,15 @@ class EnphaseCoordinator(
         if not config_entry:
             return
         merged = dict(config_entry.data)
+        now_mono = time.monotonic()
+        now_utc = dt_util.utcnow().timestamp()
+        deadlines = {
+            endpoint: now_utc + (until - now_mono)
+            for endpoint, until in self._hems_retry_deadlines.items()
+            if until > now_mono
+        }
         updates = {
+            CONF_HEMS_RETRY_DEADLINES: deadlines or None,
             CONF_HEMS_AUTH_BACKOFF_UNTIL: (
                 self._hems_auth_backoff_ends_utc.isoformat()
                 if isinstance(self._hems_auth_backoff_ends_utc, datetime)
@@ -7244,6 +7283,21 @@ class EnphaseCoordinator(
 
         self._note_hems_auth_success(endpoint=endpoint)
 
+    def hems_backoff_until(self, endpoint: str) -> float | None:
+        """Return the effective monotonic deadline without restarting the wait."""
+        auth_until: float | None = getattr(self, "_hems_auth_backoff_until", None)
+        deadlines: dict[str, float] = getattr(self, "_hems_retry_deadlines", {})
+        return max(auth_until or 0.0, deadlines.get(endpoint, 0.0)) or None
+
+    def hems_backoff_reason(self, endpoint: str) -> str:
+        """Distinguish endpoint throttling from the shared authentication pause."""
+        if (
+            self._hems_provider_wait_active(endpoint)
+            and not self._hems_auth_circuit_active()
+        ):
+            return "hems_provider_retry_after"
+        return "HEMS auth backoff active"
+
     def skip_hems_polling_due_to_auth_circuit(self, *, endpoint: str) -> bool:
         """Expose HEMS authentication admission to feature runtimes."""
 
@@ -7258,6 +7312,13 @@ class EnphaseCoordinator(
         """Open the optional HEMS auth circuit for HEMS-only auth failures."""
 
         details = self._hems_auth_exception_details(err)
+        # A replay can also be throttled without an authentication failure.
+        if endpoint in HEMS_BEARER_ENDPOINTS and (wait := hems_retry_delay(err)):
+            self._hems_retry_deadlines[endpoint] = max(
+                self._hems_retry_deadlines.get(endpoint, 0.0), time.monotonic() + wait
+            )
+            if details is None:
+                self._persist_hems_auth_circuit_state()
         if details is None:
             return False
         status, reason = details
@@ -7265,7 +7326,6 @@ class EnphaseCoordinator(
             int(getattr(self, "_hems_auth_failure_count", 0) or 0) + 1
         )
         now = dt_util.utcnow()
-        # Provider deadlines remain scoped to the endpoint that returned them.
         delay = self._hems_auth_backoff_delay_s()
         self._hems_auth_last_failure_utc = now
         self._hems_auth_last_endpoint = redact_text(
@@ -7383,9 +7443,16 @@ class EnphaseCoordinator(
         if persist and had_state:
             self._persist_hems_auth_circuit_state()
 
+    def _hems_provider_wait_active(self, endpoint: str) -> bool:
+        """Whether Enphase has deferred this endpoint independently of authentication."""
+        deadlines: dict[str, float] = getattr(self, "_hems_retry_deadlines", {})
+        return deadlines.get(endpoint, 0.0) > time.monotonic()
+
     def _skip_hems_polling_due_to_auth_circuit(self, *, endpoint: str) -> bool:
         """Return True when a HEMS poll should fail fast due to active backoff."""
 
+        if self._hems_provider_wait_active(endpoint):
+            return True
         remaining = self._hems_auth_backoff_remaining_s()
         if remaining is None:
             return False
@@ -7656,6 +7723,7 @@ class EnphaseCoordinator(
                 merged.pop(key, None)
             else:
                 merged[key] = value
+        preserve_login_deadlines(merged, tokens.token_retry_at)
         self._clear_auth_refresh_rejection_state()
         self._auth_refresh_suspended_until_utc = None
         self._auth_blocked_until_utc = None

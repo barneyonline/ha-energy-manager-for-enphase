@@ -718,6 +718,8 @@ def _is_hems_invalid_site_error(err: aiohttp.ClientResponseError) -> bool:
     except Exception:
         return False
 
+    if getattr(err, "enphase_error_status", None) == "INVALID_SITE":
+        return True
     message = str(err.message or "").strip()
     if not message:
         return False

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -6687,3 +6688,180 @@ async def test_legacy_inverter_selection_survives_incomplete_discovery(
     assert result["data_schema"]({})[CONF_TYPE_MICROINVERTER] is (
         include_inverters is not False
     )
+
+
+@pytest.mark.asyncio
+async def test_login_entry_carries_token_endpoint_deadline(hass):
+    from custom_components.enphase_ev.vpp_session import STATE_KEY
+
+    flow = _make_flow(hass)
+    flow._auth_tokens = AuthTokens(cookie="session=test", token_retry_at=4102444800)
+    flow._selected_site_id = "12345"
+    flow._sites = {"12345": "Garage"}
+    result = await flow._finalize_login_entry([], 30)
+    assert result["data"][STATE_KEY]["next_attempt"] == 4102444800
+
+
+@pytest.mark.asyncio
+async def test_hems_discovery_deadline_carries_into_entry_and_reconfiguration(
+    hass, monkeypatch
+):
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+    from custom_components.enphase_ev.const import CONF_HEMS_RETRY_DEADLINES
+
+    flow = _make_flow(hass)
+    flow._auth_tokens = TOKENS
+    flow._selected_site_id = "12345"
+    flow._sites = {"12345": "Garage"}
+    fetch = AsyncMock(side_effect=HttpUnauthorized(retry_after="7200"))
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.api.EnphaseEVClient.hems_devices", fetch
+    )
+    monkeypatch.setattr(
+        config_flow, "async_fetch_devices_inventory", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        config_flow, "async_fetch_inverters_inventory", AsyncMock(return_value={})
+    )
+    await flow._ensure_available_type_keys()
+    flow._reset_discovery_cache()
+    await flow._ensure_available_type_keys()
+    fetch.assert_awaited_once()
+    result = await flow._finalize_login_entry([], 30)
+    data = result["data"]
+    until = data[CONF_HEMS_RETRY_DEADLINES]["hems_devices"]
+    assert until > config_flow.dt_util.utcnow().timestamp()
+
+    entry = MockConfigEntry(domain=DOMAIN, data=data, unique_id="12345")
+    entry.add_to_hass(hass)
+    duplicate = _make_flow(hass)
+    duplicate._auth_tokens = TOKENS
+    duplicate._selected_site_id = "12345"
+    await duplicate._ensure_available_type_keys()
+    fetch.assert_awaited_once()
+
+    reconfigure = _make_flow(hass)
+    reconfigure._reconfigure_entry = entry
+    reconfigure._auth_tokens = TOKENS
+    reconfigure._selected_site_id = "12345"
+    await reconfigure._ensure_available_type_keys()
+    fetch.assert_awaited_once()
+    reconfigure._hems_inventory_deadlines["12345"] = until - 1
+    merged = dict(entry.data)
+    reconfigure._preserve_login_deadlines(merged, "12345", TOKENS)
+    assert merged[CONF_HEMS_RETRY_DEADLINES]["hems_devices"] == until
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_discovery_waits_before_submission_keep_entry_credentials(
+    hass, coordinator_factory, monkeypatch, loaded
+):
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+    from custom_components.enphase_ev.const import CONF_HEMS_RETRY_DEADLINES
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+    from custom_components.enphase_ev.vpp_session import STATE_KEY
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="12345",
+        data={
+            CONF_SITE_ID: "12345",
+            CONF_COOKIE: "old=1",
+            CONF_HEMS_RETRY_DEADLINES: {"hems_devices": float("inf")},
+        },
+    )
+    entry.add_to_hass(hass)
+    coord = coordinator_factory(config=dict(entry.data))
+    coord.config_entry = entry
+    if loaded:
+        entry.runtime_data = EnphaseRuntimeData(coord)
+    flow = _make_flow(hass)
+    flow._reconfigure_entry = entry
+    flow._selected_site_id = "12345"
+    flow._sites = {"12345": "Garage"}
+    flow._auth_tokens = AuthTokens(cookie="new=1", token_retry_at=4102444800)
+    monkeypatch.setattr(
+        config_flow, "async_fetch_devices_inventory", AsyncMock(return_value={})
+    )
+
+    async def check_wait_before_inverter_result(*args):
+        await asyncio.sleep(0)
+        assert entry.data[CONF_HEMS_RETRY_DEADLINES]["hems_devices"] < 4102444800
+        return {}
+
+    monkeypatch.setattr(
+        config_flow,
+        "async_fetch_inverters_inventory",
+        check_wait_before_inverter_result,
+    )
+    monkeypatch.setattr(
+        config_flow,
+        "async_fetch_hems_devices",
+        AsyncMock(side_effect=HttpUnauthorized(retry_after="7200")),
+    )
+    await flow._ensure_available_type_keys()
+    assert not flow._inverter_inventory_unknown
+    assert entry.data[CONF_COOKIE] == "old=1"
+    assert entry.data[STATE_KEY]["next_attempt"] == 4102444800
+    assert (
+        config_flow.dt_util.utcnow().timestamp()
+        < entry.data[CONF_HEMS_RETRY_DEADLINES]["hems_devices"]
+        < 4102444800
+    )
+    if loaded:
+        coord.client.hems_devices = AsyncMock()
+        await coord.inventory_runtime._async_refresh_hems_devices(force=True)
+        coord.client.hems_devices.assert_not_awaited()
+        coord.mark_runtime_stopped()
+        coord.apply_discovery_deadlines(None)
+        flow._hems_inventory_deadlines["12345"] = 4102444800
+        flow._publish_discovery_deadlines("12345", flow._auth_tokens)
+        assert entry.data[CONF_COOKIE] == "old=1"
+        assert entry.data[CONF_HEMS_RETRY_DEADLINES]["hems_devices"] == 4102444800
+        restored = coordinator_factory(config=dict(entry.data))
+        assert restored.skip_hems_polling_due_to_auth_circuit(endpoint="hems_devices")
+        monkeypatch.setattr(hass.config_entries, "async_get_entry", lambda _: None)
+        flow._hems_inventory_deadlines["12345"] += 1
+        flow._publish_discovery_deadlines("12345", flow._auth_tokens)
+        assert entry.data[CONF_HEMS_RETRY_DEADLINES]["hems_devices"] == 4102444800
+
+
+@pytest.mark.asyncio
+@pytest.mark.no_enphase_session_stubs
+async def test_reconfigure_stops_replay_when_runtime_receives_provider_wait(hass):
+    from custom_components.enphase_ev.const import CONF_HEMS_RETRY_DEADLINES
+    from .api_test_helpers import FakeResponse, FakeSession, make_token
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_SITE_ID: "12345"}, unique_id="12345"
+    )
+    entry.add_to_hass(hass)
+    flow = _make_flow(hass)
+    flow._reconfigure_entry = entry
+    manager = make_token({"user_id": "account", "exp": 4102444800})
+    tokens = AuthTokens(
+        cookie=f"enlighten_manager_token_production={manager}",
+        access_token=make_token({"data": {"userId": "account"}, "exp": 4102444800}),
+    )
+
+    class DeferredResponse(FakeResponse):
+        async def __aexit__(self, *args):
+            hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    **entry.data,
+                    CONF_HEMS_RETRY_DEADLINES: {"hems_devices": 4102444800},
+                },
+            )
+            return await super().__aexit__(*args)
+
+    session = FakeSession(
+        [
+            DeferredResponse(status=401, json_body={}),
+            FakeResponse(status=200, json_body={}),
+        ]
+    )
+    assert await flow._async_discover_hems(session, "12345", tokens) is None
+    assert len(session.calls) == 1
+    assert CONF_HEMS_RETRY_DEADLINES in entry.data

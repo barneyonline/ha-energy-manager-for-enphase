@@ -21,7 +21,7 @@ from ..log_redaction import (
     redact_site_id,
     redact_text,
 )
-from .header_surface import hems_needs_session_token, hems_retry_headers
+from .header_surface import HemsRetry, hems_needs_session_token, hems_retry_headers
 from .vpp_auth import select_vpp_fallback
 from .errors import (
     EnphaseLoginWallUnauthorized,
@@ -273,7 +273,7 @@ async def _json(
     vpp_token_fallback = bool(kwargs.pop("vpp_token_fallback", False))
     hems_token_fallback = bool(kwargs.pop("hems_token_fallback", False))
     credential_revision = self.credential_revision if hems_token_fallback else None
-    rejected_hems_auth: tuple[str | None, int] | None = None
+    hems_retry: HemsRetry | None = None
     attempt = 0
     request_label = _request_label(method, url)
     safe_request_label = redact_text(
@@ -289,24 +289,24 @@ async def _json(
         endpoint = ""
     if on_dispatch is None:
         on_dispatch = evse_write_authorizer(method, endpoint)
-    renewed = False
     while True:
         # Release the rejected response and read slot before session I/O.
         if (
-            rejected_hems_auth is not None
+            hems_retry is not None
             and self.hems_session_renewal
-            and hems_needs_session_token(self)
+            and hems_needs_session_token(self, hems_retry)
         ):
             check_enlighten_read_admission()
-            rejected, revision = rejected_hems_auth
             if (
-                not rejected
-                or revision != self.credential_revision
-                or not await self.hems_session_renewal(revision)
+                hems_retry.revision != self.credential_revision
+                or not await self.hems_session_renewal(hems_retry)
             ):
                 raise HttpUnauthorized()
-            rejected_hems_auth = (rejected, self.credential_revision)
-            renewed = True
+            hems_retry = HemsRetry(
+                hems_retry.rejected_authorization,
+                self.credential_revision,
+                renewed=True,
+            )
         base_headers = dict(self._h)
         if callable(extra_headers):
             attempt_headers = extra_headers()
@@ -324,12 +324,10 @@ async def _json(
                     **({"guarded_write": True} if on_dispatch is not None else {}),
                 ) as request_session:
                     check_enlighten_read_admission()
-                    if rejected_hems_auth is not None:
+                    if hems_retry is not None:
                         # Recheck expiry and credential revision after response cleanup
                         # and any wait for read admission, immediately before dispatch.
-                        alternate = hems_retry_headers(
-                            self, *rejected_hems_auth, renewed=renewed
-                        )
+                        alternate = hems_retry_headers(self, hems_retry)
                         if alternate is None:
                             raise HttpUnauthorized()
                         base_headers = alternate
@@ -431,7 +429,7 @@ async def _json(
                                 and method == "GET"
                                 and allow_replay
                             ):
-                                rejected_hems_auth = (
+                                hems_retry = HemsRetry(
                                     base_headers.get("Authorization"),
                                     credential_revision,
                                 )
@@ -474,7 +472,11 @@ async def _json(
                                         ("/start_charging", "/stop_charging")
                                     )
                                 )
-                                or retry_after_seconds(retry_after) is not None
+                                or (
+                                    (header_wait := retry_after_seconds(retry_after))
+                                    is not None
+                                    and (not hems_token_fallback or header_wait > 0)
+                                )
                             ):
                                 raise make_response_error(r, None)
                             if (

@@ -32,6 +32,7 @@ class AuthTokens:
     access_token: str | None = None
     token_expires_at: int | None = None
     raw_cookies: CookieJar | None = None
+    token_retry_at: float | None = None
 
 
 @dataclass(slots=True)

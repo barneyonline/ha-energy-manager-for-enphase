@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
 from homeassistant.util import dt as dt_util
@@ -345,35 +346,41 @@ def _hems_auth_context(self: EnphaseEVClient) -> tuple[str | None, str | None]:
     return bearer, _jwt_user_id(bearer)
 
 
-def hems_needs_session_token(self: EnphaseEVClient) -> bool:
-    """A previously renewed token can expire or duplicate the manager bearer."""
+def hems_needs_session_token(self: EnphaseEVClient, retry: HemsRetry) -> bool:
+    """Renew only if there is no distinct live access token for the replay."""
     return (
         not self._eauth
-        or self._eauth == self._bearer()
+        or retry.rejects(self._eauth)
         or _expiry_state(self._eauth, dt_util.utcnow().timestamp()) == "expired"
     )
 
 
+@dataclass(frozen=True, slots=True)
+class HemsRetry:
+    """Bind a single retry to the credentials selected for its dispatch."""
+
+    rejected_authorization: str | None = field(repr=False)
+    revision: int
+    renewed: bool = False
+
+    def rejects(self, token: str | None) -> bool:
+        """Match the bearer actually sent, excluding an omitted header."""
+        return bool(token) and self.rejected_authorization == f"Bearer {token}"
+
+
 def hems_retry_headers(
-    self: EnphaseEVClient,
-    rejected_authorization: str | None,
-    revision: int,
-    *,
-    renewed: bool = False,
+    self: EnphaseEVClient, retry: HemsRetry
 ) -> dict[str, str] | None:
     """Recheck the selected snapshot immediately before the single replay."""
     manager = self._bearer()
     if (
-        revision != self.credential_revision
-        or rejected_authorization == f"Bearer {self._eauth}"
-        or (
-            not renewed
-            and (not manager or rejected_authorization != f"Bearer {manager}")
-        )
+        retry.revision != self.credential_revision
+        or retry.rejects(self._eauth)
+        or (not retry.renewed and (not retry.rejects(manager)))
     ):
         return None
     # Session renewal may rotate the manager cookie to the new access token.
-    alternate = _select_hems_bearer(self, retry=True, renewed=renewed)
+    alternate = _select_hems_bearer(self, retry=True, renewed=retry.renewed)
     if not alternate:
         return None
     return _build_hems_headers(self, alternate, _jwt_user_id(alternate))

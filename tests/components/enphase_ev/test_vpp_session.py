@@ -19,6 +19,7 @@ from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from custom_components.enphase_ev.api import EnphaseEVClient, Unauthorized
+from custom_components.enphase_ev.api_client.header_surface import HemsRetry
 from custom_components.enphase_ev.api_models import AuthTokens
 from custom_components.enphase_ev.const import (
     BASE_URL,
@@ -26,6 +27,7 @@ from custom_components.enphase_ev.const import (
     CONF_COOKIE,
     CONF_EAUTH,
     CONF_SESSION_ID,
+    CONF_SITE_ID,
     DOMAIN,
     OPT_VPP_EVENTS_ENABLED,
     SELF_TOKEN_URL,
@@ -37,7 +39,7 @@ from custom_components.enphase_ev.vpp_session import (
     VppSessionRenewal,
     _cookies,
     _identity,
-    _retry_deadline,
+    _retry_deadlines,
 )
 
 MANAGER = "enlighten_manager_token_production"
@@ -504,14 +506,33 @@ def test_malformed_cookie_snapshot(header):
 
 @pytest.mark.parametrize(
     "value",
-    [None, "invalid", "NaN", "-1", "600", "3600", "Wed, 01 Jan 2031 00:00:00 GMT"],
+    [
+        None,
+        "invalid",
+        "NaN",
+        "-1",
+        "600",
+        "3600",
+        "3600.5",
+        "Wed, 01 Jan 2031 00:00:00 GMT",
+    ],
 )
 def test_retry_after(value):
     now = datetime(2030, 1, 1, tzinfo=UTC).timestamp()
-    deadline = _retry_deadline(value, now)
+    deadline, provider = _retry_deadlines(value, now)
     assert deadline >= now + 900
     if value == "3600":
-        assert deadline == now + 3600
+        assert deadline == provider == now + 3600
+    elif value == "3600.5":
+        assert deadline == provider == now + 3600.5
+    elif value == "600":
+        assert deadline == now + 900
+        assert provider == now + 600
+
+
+def test_retry_after_asctime_uses_utc():
+    now = datetime(2030, 1, 1, tzinfo=UTC).timestamp()
+    assert _retry_deadlines("Tue Jan  1 01:00:00 2030", now) == (now + 3600, now + 3600)
 
 
 async def test_renewal_then_runtime_uses_raw_stateless_gs_headers(context):
@@ -742,11 +763,14 @@ async def test_retry_after_preserves_current_state_during_replacement(
             else current_delay
         ),
     }
+    current_state["provider_retry_at"] = current_state["next_attempt"]
     ctx.coord.config_entry.data[STATE_KEY] = dict(current_state)
     ctx.response.release.set()
     assert not await task
     assert ctx.coord.config_entry.data[STATE_KEY] == {
         **current_state,
+        "provider_retry_at": now.timestamp()
+        + max(3600, current_delay if isinstance(current_delay, int) else 0),
         "next_attempt": now.timestamp()
         + max(3600, current_delay if isinstance(current_delay, int) else 0),
     }
@@ -781,6 +805,7 @@ async def test_retry_after_handles_replaced_entry_or_missing_state(
     if replacement in ("removed_state", "invalid_state"):
         assert ctx.coord.config_entry.data[STATE_KEY] == {
             "next_attempt": now.timestamp() + 3600,
+            "provider_retry_at": now.timestamp() + 3600,
         }
         assert len(ctx.writes) == 2
     else:
@@ -887,6 +912,7 @@ async def test_retired_refresh_cannot_persist_renewal_or_start_gs_requests(
         before_data[STATE_KEY] = {
             **before_data[STATE_KEY],
             "next_attempt": now.timestamp() + 3600,
+            "provider_retry_at": now.timestamp() + 3600,
         }
     assert dict(entry.data) == before_data
     assert coord._tokens is before_tokens
@@ -1021,6 +1047,16 @@ async def test_renewal_diagnostics_reject_unbounded_persisted_state(context, dea
     assert ctx.renewal.diagnostics() == result
 
 
+async def test_unrepresentable_token_wait_does_not_block_renewal(context):
+    entry = context.coord.config_entry
+    entry.data[STATE_KEY] = {"next_attempt": 1e30, "provider_retry_at": 1e30}
+    context.response.headers["Retry-After"] = "3600"
+    assert await context.renewal.async_prepare()
+    state = entry.data[STATE_KEY]
+    assert dt_util.utcnow().timestamp() < state["next_attempt"] < 253402300800
+    assert state["provider_retry_at"] == state["next_attempt"]
+
+
 async def test_renewal_diagnostics_capture_transport_error(context):
     ctx = context
     ctx.response.error = aiohttp.ClientError("synthetic-private")
@@ -1083,66 +1119,204 @@ async def test_diagnostics_redact_unknown_reason_for_current_suspension(context)
     assert "synthetic-private" not in json.dumps(result)
 
 
-@pytest.mark.no_enphase_session_stubs
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        "renew",
-        "rotate",
-        "same",
-        "rejected",
-        "limited",
-        "wrong_account",
-        "expired",
-        "duplicate",
-    ],
-)
-async def test_hems_session_recovery(context, scenario):
+def prepare_hems_rejection(context, manager, access=None):
     from .api_test_helpers import FakeResponse, FakeSession
 
-    ctx = context
-    client = ctx.coord.client
-    manager = jwt(seconds=1800)
+    client = context.coord.client
     cookie = f"_enlighten_4_session=synthetic-session; {MANAGER}={manager}"
-    client.update_credentials(
-        eauth={"expired": jwt(), "duplicate": manager}.get(scenario, "")
+    client.update_credentials(eauth=access or "")
+    replace_credentials(context, cookie=cookie)
+    client.hems_session_renewal = context.renewal.async_prepare
+    client._s = FakeSession(
+        [
+            FakeResponse(status=401, json_body={}),
+            FakeResponse(status=200, json_body={"data": {}}),
+        ]
     )
-    replace_credentials(ctx, cookie=cookie)
-    client.hems_session_renewal = ctx.renewal.async_prepare
-    first = FakeResponse(status=401, json_body={})
-    client._s = FakeSession([first, FakeResponse(status=200, json_body={"data": {}})])
-    token = ctx.response.payload["token"]
-    if scenario == "rotate":
-        ctx.response.rotation = {MANAGER: token}
-    elif scenario == "same":
-        ctx.response.payload = {"token": manager}
-    elif scenario == "rejected":
-        ctx.response.status = 401
-    elif scenario == "limited":
-        first.headers["Retry-After"] = "120"
-    elif scenario == "wrong_account":
-        ctx.response.payload = {"token": jwt(account="other", seconds=3600)}
+    return client
 
-    if scenario in ("renew", "rotate", "expired", "duplicate"):
+
+@pytest.mark.parametrize(
+    "access_kind,rotate",
+    [
+        ("absent", False),
+        ("absent", True),
+        ("expired", False),
+        ("duplicate", False),
+        ("primary", False),
+    ],
+)
+async def test_hems_session_recovery(context, access_kind, rotate):
+    manager = jwt(seconds=-60 if access_kind == "primary" else 1800)
+    access = {"expired": jwt(), "duplicate": manager, "primary": jwt(seconds=1200)}.get(
+        access_kind
+    )
+    client = prepare_hems_rejection(context, manager, access)
+    token = context.response.payload["token"]
+    if rotate:
+        context.response.rotation = {MANAGER: token}
+
+    await client.hems_devices()
+    original, retry = client._s.calls
+    primary = access if access_kind == "primary" else manager
+    assert original[2]["headers"]["Authorization"] == f"Bearer {primary}"
+    assert retry[2]["headers"]["Authorization"] == f"Bearer {token}"
+    assert retry[2]["headers"]["e-auth-token"] == token
+    assert context.coord.config_entry.data[CONF_ACCESS_TOKEN] == token
+    assert context.coord._tokens.access_token == token
+    assert client._hems_credential_diagnostics["fallback_attempted"]
+    assert len(context.calls) == 1
+    client._reauth_cb.assert_not_awaited()
+
+
+@pytest.mark.parametrize("access_first", [False, True])
+async def test_hems_rejects_echo_without_persisting_or_disclosing_it(
+    context, access_first
+):
+    manager = jwt(seconds=-60 if access_first else 1800)
+    access = jwt(seconds=1200) if access_first else None
+    client = prepare_hems_rejection(context, manager, access)
+    context.response.payload = {"token": access or manager}
+    with pytest.raises(Unauthorized):
         await client.hems_devices()
-        original, retry = client._s.calls
-        assert original[2]["headers"]["Authorization"] == f"Bearer {manager}"
-        assert retry[2]["headers"]["Authorization"] == f"Bearer {token}"
-        assert retry[2]["headers"]["e-auth-token"] == token
-        assert ctx.coord.config_entry.data[CONF_ACCESS_TOKEN] == token
-        assert ctx.coord._tokens.access_token == token
-        assert client._hems_credential_diagnostics["fallback_attempted"]
+    assert len(client._s.calls) == len(context.calls) == 1
+    assert (
+        context.coord.config_entry.data.get(CONF_ACCESS_TOKEN)
+        == client._eauth
+        == access
+    )
+    diagnostics = context.renewal.diagnostics()
+    assert diagnostics["last_outcome"] == "failed"
+    assert diagnostics["last_reason"] == "unchanged_token"
+    assert manager not in json.dumps(diagnostics)
+    assert (access or manager) not in json.dumps(diagnostics)
+    client._reauth_cb.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "failure,attempts", [("session", 1), ("retry_after", 0), ("wrong_account", 1)]
+)
+async def test_hems_failure_never_replays_or_logs_in(context, failure, attempts):
+    client = prepare_hems_rejection(context, jwt(seconds=1800))
+    if failure == "session":
+        context.response.status = 401
+    elif failure == "retry_after":
+        client._s._responses[0].headers["Retry-After"] = "120"
     else:
-        with pytest.raises(Unauthorized):
-            await client.hems_devices()
-        assert len(client._s.calls) == 1
-    assert len(ctx.calls) == (0 if scenario == "limited" else 1)
+        context.response.payload = {"token": jwt(account="other", seconds=3600)}
+    with pytest.raises(Unauthorized):
+        await client.hems_devices()
+    assert len(client._s.calls) == 1
+    assert len(context.calls) == attempts
     client._reauth_cb.assert_not_awaited()
 
 
 async def test_hems_renewal_rechecks_revision_inside_lock(context):
     client = context.coord.client
     replace_credentials(context, access=jwt(seconds=3600))
-    assert not await context.renewal.async_prepare(client.credential_revision - 1)
-    assert not await context.renewal.async_prepare(client.credential_revision)
+    assert not await context.renewal.async_prepare(
+        HemsRetry(None, client.credential_revision - 1)
+    )
+    assert not await context.renewal.async_prepare(
+        HemsRetry(None, client.credential_revision)
+    )
     assert not context.calls
+
+
+@pytest.mark.parametrize(
+    ("seconds", "defer"), [(1800, False), (-60, False), (1800, True)]
+)
+async def test_coordinator_hems_recovery_without_vpp(
+    context, coordinator_factory, hass, seconds, defer
+):
+    from .api_test_helpers import FakeResponse, FakeSession
+
+    manager = jwt(seconds=seconds)
+    cookie = f"_enlighten_4_session=synthetic-session; {MANAGER}={manager}"
+    data = {CONF_SITE_ID: "synthetic-site", CONF_COOKIE: cookie}
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=data, options={OPT_VPP_EVENTS_ENABLED: False}
+    )
+    entry.add_to_hass(hass)
+    coord = coordinator_factory(config=data)
+    coord.config_entry = entry
+    assert not coord.vpp_runtime.enabled
+    coord.client._hems_site_supported = True
+    coord.client._s = session = FakeSession(
+        [
+            FakeResponse(status=401, json_body={}),
+            FakeResponse(
+                status=200,
+                json_body={
+                    "data": {
+                        "hems-devices": {
+                            "heat-pump": [
+                                {"device-uid": "HP-1", "device-type": "HEAT_PUMP"}
+                            ]
+                        }
+                    }
+                },
+            ),
+        ]
+    )
+    coord._hems_auth_failure_count = 3
+    if defer:
+        context.response.release = asyncio.Event()
+        task = asyncio.create_task(
+            coord.inventory_runtime._async_refresh_hems_devices(force=True)
+        )
+        await context.response.started.wait()
+        coord.apply_discovery_deadlines(None, dt_util.utcnow().timestamp() + 7200)
+        context.response.release.set()
+        await task
+        assert len(session.calls) == 1
+        assert coord._hems_auth_failure_count == 3
+        return
+    await coord.inventory_runtime._async_refresh_hems_devices(force=True)
+    first, retry = session.calls
+    assert first[2]["headers"].get("Authorization") == (
+        f"Bearer {manager}" if seconds > 0 else None
+    )
+    assert len(context.calls) == 1
+    assert (
+        retry[2]["headers"]["Authorization"]
+        == f"Bearer {context.response.payload['token']}"
+    )
+    assert entry.data[CONF_ACCESS_TOKEN] == context.response.payload["token"]
+    assert coord._hems_auth_failure_count == 0
+    assert coord._hems_auth_last_success_utc is not None
+
+
+async def test_hems_discards_renewal_after_credentials_change_and_return(context):
+    client = context.coord.client
+    original = client._eauth
+    retry = HemsRetry(None, client.credential_revision)
+    context.response.release = asyncio.Event()
+    task = asyncio.create_task(context.renewal.async_prepare(retry))
+    await context.response.started.wait()
+    client.update_credentials(eauth=jwt(seconds=3600))
+    client.update_credentials(eauth=original)
+    context.response.release.set()
+
+    assert not await task
+    assert context.renewal.diagnostics()["last_reason"] == "credential_snapshot_changed"
+    assert (
+        client._eauth == context.coord.config_entry.data[CONF_ACCESS_TOKEN] == original
+    )
+
+
+async def test_concurrent_login_cooldown_survives_renewal(context):
+    from custom_components.enphase_ev.vpp_session import preserve_login_deadlines
+
+    context.response.release = asyncio.Event()
+    task = asyncio.create_task(context.renewal.async_prepare())
+    await context.response.started.wait()
+    deadline = dt_util.utcnow().timestamp() + 7200
+    entry = context.coord.config_entry
+    preserve_login_deadlines(
+        entry.data,
+        deadline,
+    )
+    context.response.release.set()
+    assert await task
+    assert entry.data[STATE_KEY]["next_attempt"] == deadline

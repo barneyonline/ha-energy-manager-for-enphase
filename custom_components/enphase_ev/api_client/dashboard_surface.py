@@ -1035,6 +1035,13 @@ async def hems_consumption_lifetime(self: EnphaseEVClient) -> JsonDict | None:
     return self._normalize_lifetime_energy_payload(data)
 
 
+def _optional_hems_error(err: aiohttp.ClientResponseError) -> bool:
+    """Surface provider deadlines even for otherwise optional responses."""
+    return not retry_after_delay(err) and (
+        err.status == 404 or _is_hems_invalid_site_error(err)
+    )
+
+
 async def _hems_get(self: EnphaseEVClient, url: str) -> Any:
     """Use entry-bound bearer fallback without allowing a password login."""
     data = await self._json(
@@ -1042,6 +1049,7 @@ async def _hems_get(self: EnphaseEVClient, url: str) -> Any:
         url,
         headers=self._hems_headers,
         hems_token_fallback=True,
+        retry_after_from_headers=True,
         allow_reauth=False,
     )
     self._hems_site_supported = True
@@ -1084,7 +1092,7 @@ async def hems_heatpump_state(
                 err.status,
             )
             raise
-        if err.status == 404 or _is_hems_invalid_site_error(err):
+        if _optional_hems_error(err):
             if _is_hems_invalid_site_error(err):
                 self._hems_site_supported = False
             _LOGGER.debug(
@@ -1142,7 +1150,7 @@ async def hems_energy_consumption(
                 err.status,
             )
             raise
-        if err.status == 404 or _is_hems_invalid_site_error(err):
+        if _optional_hems_error(err):
             if _is_hems_invalid_site_error(err):
                 self._hems_site_supported = False
             _LOGGER.debug(
@@ -1840,7 +1848,7 @@ async def hems_devices(
                 err.status,
             )
             raise
-        if err.status == 404 or _is_hems_invalid_site_error(err):
+        if _optional_hems_error(err):
             if _is_hems_invalid_site_error(err):
                 self._hems_site_supported = False
             _LOGGER.debug(

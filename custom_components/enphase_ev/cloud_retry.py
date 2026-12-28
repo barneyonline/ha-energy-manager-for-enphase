@@ -7,9 +7,32 @@ from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 import random
 import time
+from typing import TypeGuard
 
 import aiohttp
 from homeassistant.util import dt as dt_util
+
+HEMS_BEARER_ENDPOINTS = (
+    "hems_devices",
+    "hems_heatpump_state",
+    "hems_energy_consumption",
+)
+
+
+def active_retry_deadline(value: object, now: float) -> TypeGuard[float]:
+    """Accept only future UTC timestamps before the start of year 10000."""
+    return isinstance(value, (int, float)) and now < value < 253402300800
+
+
+def active_hems_deadlines(raw: object, now: float) -> dict[str, float]:
+    """Read only known, future provider waits representable as UTC timestamps."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: deadline
+        for key in HEMS_BEARER_ENDPOINTS
+        if active_retry_deadline(deadline := raw.get(key), now)
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +137,18 @@ def retry_after_seconds(
     return max(0.0, (deadline - current).total_seconds())
 
 
+def token_retry_seconds(value: str | None, *, now: datetime) -> float | None:
+    """Preserve fractional waits on the session token endpoint only."""
+    delay = retry_after_seconds(value, now=now)
+    if delay is None:
+        try:
+            delay = float(value or "0")
+        except ValueError:
+            return None
+    timestamp = now.timestamp()
+    return delay if active_retry_deadline(timestamp + delay, timestamp) else None
+
+
 def retry_after_delay(
     error: BaseException, *, now: datetime | None = None
 ) -> float | None:
@@ -147,3 +182,13 @@ def live_status_retry_delay(error: BaseException) -> float | None:
     ):
         return 120.0
     return delay
+
+
+def hems_retry_delay(error: BaseException) -> float | None:
+    """Limit HEMS waits to deadlines the entry can persist in UTC."""
+    now = dt_util.utcnow()
+    delay = retry_after_delay(error, now=now)
+    timestamp = now.timestamp()
+    return (
+        delay if delay and active_retry_deadline(timestamp + delay, timestamp) else None
+    )

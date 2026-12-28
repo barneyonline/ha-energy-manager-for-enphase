@@ -700,9 +700,9 @@ class HeatpumpRuntime:
 
         self._heatpump_mark_runtime_state_stale(
             now=now,
-            error="HEMS auth backoff active",
+            error=self.auth.hems_backoff_reason("hems_heatpump_state"),
         )
-        backoff_until = getattr(self.coordinator, "_hems_auth_backoff_until", None)
+        backoff_until = self.auth.hems_backoff_until("hems_heatpump_state")
         self._heatpump_runtime_state_cache_until = (
             (backoff_until or now + HEATPUMP_RUNTIME_STATE_CACHE_TTL)
             if cache_until
@@ -1795,7 +1795,7 @@ class HeatpumpRuntime:
             endpoint="hems_energy_consumption"
         )
         if skip_split_for_auth:
-            split_error = "HEMS auth backoff active"
+            split_error = self.auth.hems_backoff_reason("hems_energy_consumption")
         if callable(split_fetcher) and not skip_split_for_auth:
             try:
                 split_payload = await split_fetcher(

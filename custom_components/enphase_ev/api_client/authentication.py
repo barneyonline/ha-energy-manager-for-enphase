@@ -27,6 +27,7 @@ from ..log_redaction import (
     redact_text,
 )
 from . import auth as api_auth
+from .transport import token_retry_policy
 from .common import (
     _ENLIGHTEN_BROWSER_USER_AGENT,
     _LOGGER,
@@ -146,7 +147,10 @@ async def _build_tokens_and_sites(
     # the Enlighten web application. If it is temporarily unavailable, retain
     # cookie-only mode so core site discovery can still proceed.
     token_payload: Any | None = None
-    if tokens.session_id or tokens.cookie:
+    policy = token_retry_policy.get()
+    if (tokens.session_id or tokens.cookie) and not (
+        policy and policy.token_retry_active()
+    ):
         try:
             token_payload = await _request_json(
                 session,
@@ -160,28 +164,14 @@ async def _build_tokens_and_sites(
                     "X-Requested-With": "XMLHttpRequest",
                 },
             )
-        except aiohttp.ClientResponseError as err:  # noqa: BLE001
-            if err.status in (401, 403):
-                raise EnlightenAuthInvalidCredentials from err
-            safe_error = redact_text(err)
-            if err.status in (404, 422, 429):
-                _LOGGER.debug(
-                    "Token endpoint unavailable (%s): %s",
-                    err.status,
-                    safe_error,
-                )
-            else:
-                _LOGGER.debug(
-                    "Token endpoint error (%s): %s",
-                    err.status,
-                    safe_error,
-                )
-        except EnlightenAuthUnavailable as err:
-            safe_error = redact_text(err)
-            _LOGGER.debug(
-                "Token endpoint unavailable: %s",
-                safe_error,
-            )
+        except (aiohttp.ClientResponseError, EnlightenAuthUnavailable) as err:
+            tokens.token_retry_at = getattr(err, "token_retry_at", None)
+            if isinstance(err, aiohttp.ClientResponseError) and err.status in (
+                401,
+                403,
+            ):
+                raise EnlightenAuthInvalidCredentials() from err
+            _LOGGER.debug("Token endpoint unavailable: %s", redact_text(err))
         except aiohttp.ClientError as err:  # noqa: BLE001
             safe_error = redact_text(err)
             _LOGGER.debug(
@@ -246,7 +236,7 @@ async def _build_tokens_and_sites(
             )
         except aiohttp.ClientResponseError as err:
             if err.status in (401, 403):
-                raise EnlightenAuthInvalidCredentials from err
+                raise EnlightenAuthInvalidCredentials() from err
             safe_error = redact_text(err)
             _LOGGER.debug(
                 "Site discovery endpoint error (%s): %s",
