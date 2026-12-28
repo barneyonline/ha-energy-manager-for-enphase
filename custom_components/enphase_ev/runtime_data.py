@@ -94,19 +94,21 @@ class EnphaseRuntimeData:
         self.internal_data_updates.clear()
         self.reload_suppression_count = 0
 
-    def live_power_route(self) -> tuple[str | None, str | None]:
-        """Select a gateway first, or one EVSE with confirmed gateway absence."""
+    def _discover_live_power_route(self) -> tuple[str | None, str | None] | None:
+        """Distinguish an unsupported site from incomplete discovery."""
         coordinator = self.coordinator
         inventory = getattr(coordinator, "inventory_view", None)
         if inventory is None:
-            return None, None
+            return None
         try:
             gateway = inventory.primary_gateway_serial()
         except Exception:  # noqa: BLE001
             # An inventory read failure is not evidence that a gateway is absent.
-            return None, None
+            return None
         if gateway is not None:
             return "gateway", gateway
+        if getattr(coordinator, "site_only", False):
+            return None, None
 
         inventory_runtime = getattr(coordinator, "inventory_runtime", None)
         if (
@@ -114,25 +116,55 @@ class EnphaseRuntimeData:
             or inventory_runtime.gateway_inventory_ready is not True
             or inventory_runtime.gateway_inventory_empty is not True
             or inventory_runtime.unverified_gateway_serials
-            or getattr(coordinator, "site_only", False)
             or getattr(coordinator, "_reload_core_pending", False)
         ):
-            return None, None
+            return None
         try:
             if inventory.has_type("envoy"):
-                return None, None
+                return None
         except Exception:  # noqa: BLE001
-            return None, None
+            return None
 
         # Dashboard device inventory can explicitly report no gateway while
         # containing no active members at all. The independent EVSE status
         # response is authoritative for the charger, even in this case.
         if not coordinator.has_authoritative_evse_status():
-            return None, None
+            return None
         serials = getattr(coordinator, "_status_charger_data_serials", None)
-        if isinstance(serials, list) and len(serials) == 1 and serials[0]:
+        if not isinstance(serials, list) or not all(serials):
+            return None
+        if len(serials) == 1:
             return "standalone_evse", serials[0]
         return None, None
+
+    def live_power_route(self) -> tuple[str | None, str | None]:
+        """Select a gateway first, or one EVSE with confirmed gateway absence."""
+        return self._discover_live_power_route() or (None, None)
+
+    def standalone_live_capability(self) -> bool | None:
+        """Return confirmed support, confirmed absence, or unknown topology.
+
+        Registration may retain previously discovered entities while the
+        transport is not ready. Never use retained entities to start a stream.
+        """
+        route = self._discover_live_power_route()
+        if route is None:
+            return None
+        if route[0] == "gateway":
+            # A cached gateway identity can select the existing gateway route
+            # but is not sufficient evidence to delete a standalone entity.
+            coordinator = self.coordinator
+            inventory = getattr(coordinator, "inventory_runtime", None)
+            if (
+                getattr(coordinator, "_reload_core_pending", False)
+                or inventory is None
+                or inventory.gateway_inventory_ready is not True
+                or inventory.gateway_inventory_empty is not False
+                or inventory.unverified_gateway_serials
+                or inventory.gateway_inventory_expired
+            ):
+                return None
+        return route[0] == "standalone_evse"
 
     def standalone_live_serial(self) -> str | None:
         """Return the confirmed standalone charger, not a gateway identity."""

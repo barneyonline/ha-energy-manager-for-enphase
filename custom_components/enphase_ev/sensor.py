@@ -640,10 +640,18 @@ async def async_setup_entry(
             )
         else:
             _async_remove_site_sensor_entity("site_consumption_power")
-        if has_grid or runtime.standalone_live_serial() is not None:
+        standalone_grid = runtime.standalone_live_capability()
+        if (
+            has_grid
+            or standalone_grid is True
+            or (
+                standalone_grid is None and _site_sensor_entity_registered("grid_power")
+            )
+        ):
             _add_site_entity("grid_power", EnphaseGridPowerSensor(coord))
-        else:
+        elif standalone_grid is False:
             _async_remove_site_sensor_entity("grid_power")
+        # Incomplete discovery must not delete an existing registry entry.
         _add_site_entity("site_last_error_code", EnphaseSiteLastErrorCodeSensor(coord))
         _add_site_entity(
             "site_service_status",
@@ -1291,6 +1299,7 @@ async def async_setup_entry(
             known_channels,
             gateway_meter_shape,
             runtime.standalone_live_serial(),
+            runtime.standalone_live_capability(),
         )
 
     @callback

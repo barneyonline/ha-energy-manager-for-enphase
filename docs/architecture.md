@@ -1561,6 +1561,11 @@ charger, the same switch and card can instead use the EVSE controller's signed
 MQTT route. A populated general device inventory is not required: standalone
 sites can have an empty dashboard device inventory. Unknown or conflicting
 gateway inventory and cached-only charger identities do not qualify.
+Entity registration does not require the stream to be ready: incomplete
+topology evidence retains a previously registered grid power sensor through
+reloads and temporary status failures. Only confirmed unsupported topology
+can remove it when no polled grid channel is known. A retained sensor never
+authorizes a new MQTT session or substitutes for fresh EVSE status.
 The switch's `data_source` attribute distinguishes the selected hardware path
 from its existing `source` attribute (polling or live display). Multiple charger
 sites, scheduled MQTT readings without a gateway and lease renewal are outside

@@ -402,6 +402,55 @@ def test_route_selection(coordinator_factory, monkeypatch, case, expected):
     assert runtime.standalone_live_serial() == (
         expected[1] if expected[0] == "standalone_evse" else None
     )
+    if expected[0] == "standalone_evse":
+        expected_capability = True
+    elif case in {"empty_status", "multiple_chargers", "site_only"}:
+        expected_capability = False
+    else:
+        expected_capability = None
+    assert runtime.standalone_live_capability() is expected_capability
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("confirmed", False),
+        ("reload_pending", None),
+        ("missing_inventory", None),
+        ("unready", None),
+        ("conflicting_empty", None),
+        ("unverified", None),
+        ("expired", None),
+    ],
+)
+def test_gateway_capability_requires_confirmed_inventory(
+    coordinator_factory, monkeypatch, case, expected
+):
+    """Keep the original gateway route, but do not prune on a cached identity."""
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    inventory = coord.inventory_runtime
+    inventory._gateway_inventory_empty = False
+    monkeypatch.setattr(
+        coord.inventory_view, "primary_gateway_serial", lambda: "gateway"
+    )
+    if case == "reload_pending":
+        coord._reload_core_pending = True
+    elif case == "missing_inventory":
+        monkeypatch.setattr(coord, "inventory_runtime", None)
+    elif case == "unready":
+        inventory._gateway_inventory_observed = False
+        inventory._dashboard_inventory_observed = True
+    elif case == "conflicting_empty":
+        inventory._gateway_inventory_empty = True
+    elif case == "unverified":
+        inventory._unverified_gateway_serials = {"gateway"}
+    elif case == "expired":
+        inventory._gateway_inventory_verified_until = 0
+
+    runtime = EnphaseRuntimeData(coord)
+    assert runtime.live_power_route() == ("gateway", "gateway")
+    assert runtime.standalone_live_capability() is expected
 
 
 async def test_standalone_runtime_uses_grid_listener_and_stops_on_gateway_discovery(

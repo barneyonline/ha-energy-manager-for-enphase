@@ -3861,3 +3861,135 @@ async def test_standalone_evse_live_power_entities(
         assert not unexpected
     finally:
         await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+async def test_standalone_grid_registry_survives_unconfirmed_status_and_reload(
+    hass, config_entry, platform_cloud, monkeypatch
+):
+    """A missing fresh status is not a hardware removal."""
+    responses, calls, unexpected = platform_cloud
+    responses["devices_inventory"]["result"] = [
+        {"type": "envoy", "devices": []},
+        {"type": "iqevse", "devices": [{"serial_number": RANDOM_SERIAL}]},
+    ]
+    responses["lifetime_energy"] = {}
+    responses["hems_devices"] = {}
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={
+            **config_entry.data,
+            CONF_SELECTED_TYPE_KEYS: ["iqevse"],
+            CONF_SITE_ONLY: False,
+        },
+        options={**config_entry.options, OPT_MQTT_READINGS_ENABLED: False},
+    )
+    received = asyncio.Event()
+    streams = []
+
+    async def stream(client, serial, receive, ended, set_deadline, **kwargs):
+        streams.append(serial)
+        now = dt_util.utcnow()
+        set_deadline(asyncio.get_running_loop().time() + 900)
+        receive(LiveStatusFrame(None, None, 379.03, None, None, now))
+        kwargs["receive_charger"](LiveChargerPower(serial, 0, now))
+        received.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.runtime_data.stream_standalone_evse", stream
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    try:
+        await _finish_startup(hass, config_entry)
+        runtime = config_entry.runtime_data
+        coord = runtime.coordinator
+        registry = er.async_get(hass)
+        grid_uid = site_sensor_unique_id(coord.site_id, "grid_power")
+        switch_uid = f"{DOMAIN}_site_{coord.site_id}_live_power"
+        grid = registry.async_get_entity_id("sensor", DOMAIN, grid_uid)
+        switch = registry.async_get_entity_id("switch", DOMAIN, switch_uid)
+        assert grid and switch
+        grid_entry = registry.async_update_entity(
+            grid, new_entity_id="sensor.custom_evse_grid", name="Custom grid"
+        )
+        switch_entry = registry.async_update_entity(
+            switch, new_entity_id="switch.custom_evse_live", name="Custom live"
+        )
+        grid, switch = grid_entry.entity_id, switch_entry.entity_id
+        await hass.async_block_till_done()
+
+        def assert_registry_preserved():
+            assert registry.async_get_entity_id("sensor", DOMAIN, grid_uid) == grid
+            assert registry.async_get_entity_id("switch", DOMAIN, switch_uid) == switch
+            assert registry.async_get(grid).id == grid_entry.id
+            assert registry.async_get(grid).name == "Custom grid"
+            assert registry.async_get(switch).id == switch_entry.id
+            assert registry.async_get(switch).name == "Custom live"
+
+        async def start():
+            received.clear()
+            await hass.services.async_call(
+                "switch", "turn_on", {"entity_id": switch}, blocking=True
+            )
+            await asyncio.wait_for(received.wait(), 2)
+            assert float(hass.states.get(grid).state) == pytest.approx(379.03)
+
+        await start()
+        # The coordinator drops authoritative status after a temporary failure.
+        coord._status_charger_data_authoritative = False
+        coord.async_set_updated_data(dict(coord.data))
+        await hass.async_block_till_done()
+        assert_registry_preserved()
+        assert hass.states.get(grid).state == STATE_UNAVAILABLE
+        assert hass.states.get(switch).state == STATE_UNAVAILABLE
+        assert runtime.live_status.snapshot is None
+        assert not runtime.live_status.live_power_active
+        assert not runtime.start_live_power(hass)
+        assert streams == [RANDOM_SERIAL]
+
+        coord._status_charger_data_authoritative = True
+        coord.async_set_updated_data(dict(coord.data))
+        await hass.async_block_till_done()
+        assert_registry_preserved()
+        assert hass.states.get(switch).state == "off"
+        await start()
+
+        # Delay the first live status of a real cached reload. The same custom
+        # registry identities must survive platform setup before fresh status.
+        request_started, release_response = _hold_cloud_response(calls["status"])
+        try:
+            assert await asyncio.wait_for(
+                hass.config_entries.async_reload(config_entry.entry_id), 5
+            )
+            await asyncio.wait_for(request_started.wait(), 5)
+            runtime = config_entry.runtime_data
+            assert runtime.coordinator._reload_core_pending
+            assert_registry_preserved()
+            assert hass.states.get(grid).state == STATE_UNAVAILABLE
+            assert not runtime.start_live_power(hass)
+        finally:
+            release_response.set()
+
+        await _finish_startup(hass, config_entry)
+        coord = runtime.coordinator
+        assert_registry_preserved()
+        assert hass.states.get(switch).state == "off"
+        await start()
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": switch}, blocking=True
+        )
+        assert hass.states.get(grid).state == STATE_UNAVAILABLE
+
+        # A conclusive unsupported roster, unlike a missing response, removes
+        # the grid sensor when there is no fallback polled grid channel.
+        coord._status_charger_data_serials = []
+        coord.async_set_updated_data(dict(coord.data))
+        await hass.async_block_till_done()
+        assert registry.async_get(grid) is None
+        assert registry.async_get(switch).id == switch_entry.id
+        assert not runtime.start_live_power(hass)
+        calls["stream_live_power"].assert_not_awaited()
+        calls["read_live_power_sample"].assert_not_awaited()
+        assert not unexpected
+    finally:
+        await hass.config_entries.async_unload(config_entry.entry_id)
