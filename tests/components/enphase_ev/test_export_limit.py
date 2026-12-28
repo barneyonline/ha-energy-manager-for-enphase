@@ -22,6 +22,7 @@ from custom_components.enphase_ev.api_client.export_limit_surface import (
     export_limit_write_trace,
     InvalidExportLimitForm,
     parse_form,
+    parse_site_limit,
     read_form,
     read_settings,
     write_settings,
@@ -7579,6 +7580,16 @@ async def test_export_limit_service_status_and_recovery(
     from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
 
     coord = coordinator_factory(serials=[])
+    # Match the diagnostics entry to the coordinator. The short fixture ID
+    # "123" can otherwise be redacted from a timestamp's microseconds.
+    entry = runtime.coordinator.config_entry
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "site_id": coord.site_id}
+    )
+    runtime.coordinator.site_id = coord.site_id
+    runtime.coordinator.client.async_get_export_limit_settings.return_value = (
+        parse_site_limit(activation_payload())
+    )
     assert "export_limit" not in coord.collect_site_metrics()["endpoint_family_health"]
     disabled = EnphaseSiteServiceStatusSensor(coord)
     disabled.hass = hass
@@ -7632,7 +7643,6 @@ async def test_export_limit_service_status_and_recovery(
         assert recovered["request_count"] == 4
         assert recovered["last_error"] is None
         assert recovered["next_retry_utc"] is None
-        entry = runtime.coordinator.config_entry
         entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
         diag = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
         assert diag["coordinator"]["export_limit"]["read_health"] == recovered
