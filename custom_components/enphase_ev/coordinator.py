@@ -4107,6 +4107,7 @@ class EnphaseCoordinator(
             "charger_feature_flags": charger_feature_flags,
             "charger_support_sources": charger_support_sources,
             "charger_runtime_sources": charger_runtime_sources,
+            "charger_config": self.evse_runtime.charger_config_diagnostics(),
             "charger_transition_history": charger_transition_history,
             "timeseries": self.evse_timeseries_diagnostics(),
         }
