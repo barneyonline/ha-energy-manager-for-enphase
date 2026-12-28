@@ -13,6 +13,8 @@ import aiohttp
 from aiohttp.http_exceptions import HttpProcessingError
 from yarl import URL
 
+from homeassistant.helpers.update_coordinator import UpdateFailed
+
 from ..api_models import AuthTokens
 from ..cloud_retry import retry_after_seconds
 from ..const import BASE_URL
@@ -93,6 +95,10 @@ def provider_status_received(error: aiohttp.ClientResponseError) -> bool:
 
 class EnlightenReadSuperseded(Exception):
     """An in-flight read no longer belongs to the active acquisition."""
+
+
+class TokenRefreshUnavailable(UpdateFailed):  # type: ignore[misc]
+    """Stored login yielded a session without a replacement access token."""
 
 
 class Unauthorized(Exception):

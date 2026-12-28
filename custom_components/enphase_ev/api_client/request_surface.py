@@ -28,6 +28,7 @@ from .errors import (
     EnlightenReadSuperseded,
     InvalidPayloadError,
     PayloadRetry,
+    TokenRefreshUnavailable,
     HttpUnauthorized,
     UnclassifiedForbiddenResponse,
     _interpret_start_error,
@@ -60,6 +61,17 @@ from .common import (
     guarded_read_allows_reauth,
     has_guarded_read_scope,
 )
+
+
+async def _try_login_wall_refresh(refresh: Callable[[], Awaitable[bool]]) -> bool:
+    """Keep the typed login wall available for alternate credential attempts."""
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+
+    try:
+        with _enlighten_reauth_read_scope():
+            return await refresh()
+    except (ConfigEntryAuthFailed, TokenRefreshUnavailable):
+        return False
 
 
 @dataclass(slots=True)
@@ -631,18 +643,10 @@ async def _json(
                                 ):
                                     # Join the same shared refresh as concurrent 401s
                                     # before exposing a whole-entry auth failure.
-                                    from homeassistant.exceptions import (
-                                        ConfigEntryAuthFailed,
-                                    )
-
                                     attempt += 1
-                                    try:
-                                        with _enlighten_reauth_read_scope():
-                                            reauth_ok = await self._reauth_cb()
-                                    except ConfigEntryAuthFailed:
-                                        # Preserve login-wall-specific token variants
-                                        # and rejected-refresh cooldown handling.
-                                        reauth_ok = False
+                                    reauth_ok = await _try_login_wall_refresh(
+                                        self._reauth_cb
+                                    )
                                     check_enlighten_read_current()
                                     if reauth_ok:
                                         continue
@@ -939,16 +943,10 @@ async def _text_response(
                                 and attempt == 0
                                 and not retry_delay
                             ):
-                                from homeassistant.exceptions import (
-                                    ConfigEntryAuthFailed,
-                                )
-
                                 attempt += 1
-                                try:
-                                    with _enlighten_reauth_read_scope():
-                                        reauth_ok = await self._reauth_cb()
-                                except ConfigEntryAuthFailed:
-                                    reauth_ok = False
+                                reauth_ok = await _try_login_wall_refresh(
+                                    self._reauth_cb
+                                )
                                 if reauth_ok:
                                     continue
                             raise self._login_wall_unauthorized(
