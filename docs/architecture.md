@@ -631,6 +631,14 @@ use a distinct stored access token with matching account claims and a future
 expiry. A manager bearer rejected with HTTP 401 permits one such retry unless
 Enphase supplied `Retry-After` or the credentials changed. The retry never
 uses the shared cookie jar to select a bearer or initiates a password login.
+When the access token is absent, expired or identical to the rejected token,
+the read can request a replacement through
+the same isolated session renewal used by VPP, even if VPP is disabled. Both
+share the entry lock, persisted cooldown and suspension. The retry must use a
+different token, including when the manager cookie rotates. A cookie-only login
+retains an unexpired, account-matched access token only when the cookie and
+session ID are unchanged. Otherwise the client clears the old access header
+along with the stored token.
 If the retry also fails with 401, the coordinator counts one failure.
 Enlighten event history and absent energy split responses cannot establish
 HEMS recovery. The `hems_credential_selection` diagnostic describes the last
@@ -1148,7 +1156,7 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   checking HA's current entry registry prevents late writes after removal.
   Invalid sessions, login walls and identity rejection suspend renewal until
   explicit credential replacement. Failed renewal skips unauthenticated Grid
-  Services calls. No password login, MFA, or 401-driven renewal is introduced.
+  Services calls. Grid Services 401s never initiate renewal, password login or MFA.
   This targets the expired-credential stuck state and cannot resolve every VPP
   authorization failure. On a Grid Services HTTP 401, each read can additionally
   retry once using a distinct existing token with a future JWT expiry and an

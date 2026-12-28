@@ -19,6 +19,7 @@ from .api import (
     EnlightenAuthUnavailable,
     async_authenticate,
 )
+from .api_client.vpp_auth import _expiry_state, strict_account_identity
 from .auth_refresh_protocol import AuthRefreshHost
 from .auth_refresh_state import AuthRefreshSnapshot, AuthRefreshState
 from .const import (
@@ -377,9 +378,25 @@ class AuthRefreshRuntime:
         self.state._auth_refresh_last_failure_reason = None
         coord._clear_auth_block(persist=False)
         coord._clear_hems_auth_circuit(persist=False, reset_failure_count=True)
+        # A transient token endpoint failure can leave a login cookie-only.
+        # Carry forward only a live token bound to the very same session.
+        if (
+            not tokens.access_token
+            and tokens.cookie
+            and tokens.cookie == (previous := coord._tokens).cookie
+            and tokens.session_id == previous.session_id
+            and previous.access_token
+            and _expiry_state(previous.access_token, dt_util.utcnow().timestamp())
+            == "not_expired"
+            and (identity := strict_account_identity(previous.access_token))
+            and identity
+            == strict_account_identity(coord.client.scheduler_bearer() or "")
+        ):
+            tokens.access_token = previous.access_token
+            tokens.token_expires_at = previous.token_expires_at
         coord._tokens = tokens
         coord.client.update_credentials(
-            eauth=tokens.access_token,
+            eauth=tokens.access_token or "",
             cookie=tokens.cookie,
         )
         coord._persist_tokens(tokens)

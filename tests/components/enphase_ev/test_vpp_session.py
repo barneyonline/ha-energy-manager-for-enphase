@@ -1081,3 +1081,68 @@ async def test_diagnostics_redact_unknown_reason_for_current_suspension(context)
     assert result["suspended"] is True
     assert result["suspension_reason"] is None
     assert "synthetic-private" not in json.dumps(result)
+
+
+@pytest.mark.no_enphase_session_stubs
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "renew",
+        "rotate",
+        "same",
+        "rejected",
+        "limited",
+        "wrong_account",
+        "expired",
+        "duplicate",
+    ],
+)
+async def test_hems_session_recovery(context, scenario):
+    from .api_test_helpers import FakeResponse, FakeSession
+
+    ctx = context
+    client = ctx.coord.client
+    manager = jwt(seconds=1800)
+    cookie = f"_enlighten_4_session=synthetic-session; {MANAGER}={manager}"
+    client.update_credentials(
+        eauth={"expired": jwt(), "duplicate": manager}.get(scenario, "")
+    )
+    replace_credentials(ctx, cookie=cookie)
+    client.hems_session_renewal = ctx.renewal.async_prepare
+    first = FakeResponse(status=401, json_body={})
+    client._s = FakeSession([first, FakeResponse(status=200, json_body={"data": {}})])
+    token = ctx.response.payload["token"]
+    if scenario == "rotate":
+        ctx.response.rotation = {MANAGER: token}
+    elif scenario == "same":
+        ctx.response.payload = {"token": manager}
+    elif scenario == "rejected":
+        ctx.response.status = 401
+    elif scenario == "limited":
+        first.headers["Retry-After"] = "120"
+    elif scenario == "wrong_account":
+        ctx.response.payload = {"token": jwt(account="other", seconds=3600)}
+
+    if scenario in ("renew", "rotate", "expired", "duplicate"):
+        await client.hems_devices()
+        original, retry = client._s.calls
+        assert original[2]["headers"]["Authorization"] == f"Bearer {manager}"
+        assert retry[2]["headers"]["Authorization"] == f"Bearer {token}"
+        assert retry[2]["headers"]["e-auth-token"] == token
+        assert ctx.coord.config_entry.data[CONF_ACCESS_TOKEN] == token
+        assert ctx.coord._tokens.access_token == token
+        assert client._hems_credential_diagnostics["fallback_attempted"]
+    else:
+        with pytest.raises(Unauthorized):
+            await client.hems_devices()
+        assert len(client._s.calls) == 1
+    assert len(ctx.calls) == (0 if scenario == "limited" else 1)
+    client._reauth_cb.assert_not_awaited()
+
+
+async def test_hems_renewal_rechecks_revision_inside_lock(context):
+    client = context.coord.client
+    replace_credentials(context, access=jwt(seconds=3600))
+    assert not await context.renewal.async_prepare(client.credential_revision - 1)
+    assert not await context.renewal.async_prepare(client.credential_revision)
+    assert not context.calls

@@ -21,7 +21,7 @@ from ..log_redaction import (
     redact_site_id,
     redact_text,
 )
-from .header_surface import hems_retry_headers
+from .header_surface import hems_needs_session_token, hems_retry_headers
 from .vpp_auth import select_vpp_fallback
 from .errors import (
     EnphaseLoginWallUnauthorized,
@@ -277,7 +277,24 @@ async def _json(
         endpoint = ""
     if on_dispatch is None:
         on_dispatch = evse_write_authorizer(method, endpoint)
+    renewed = False
     while True:
+        # Release the rejected response and read slot before session I/O.
+        if (
+            rejected_hems_auth is not None
+            and self.hems_session_renewal
+            and hems_needs_session_token(self)
+        ):
+            check_enlighten_read_admission()
+            rejected, revision = rejected_hems_auth
+            if (
+                not rejected
+                or revision != self.credential_revision
+                or not await self.hems_session_renewal(revision)
+            ):
+                raise HttpUnauthorized()
+            rejected_hems_auth = (rejected, self.credential_revision)
+            renewed = True
         base_headers = dict(self._h)
         if callable(extra_headers):
             attempt_headers = extra_headers()
@@ -298,7 +315,9 @@ async def _json(
                     if rejected_hems_auth is not None:
                         # Recheck expiry and credential revision after response cleanup
                         # and any wait for read admission, immediately before dispatch.
-                        alternate = hems_retry_headers(self, *rejected_hems_auth)
+                        alternate = hems_retry_headers(
+                            self, *rejected_hems_auth, renewed=renewed
+                        )
                         if alternate is None:
                             raise HttpUnauthorized()
                         base_headers = alternate

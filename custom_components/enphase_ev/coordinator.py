@@ -1335,6 +1335,9 @@ class EnphaseCoordinator(
         self._ensure_coordinator_runtime("tariff_runtime")
         self._ensure_coordinator_runtime("system_events_runtime")
         self._ensure_coordinator_runtime("vpp_runtime")
+        self.client.hems_session_renewal = (
+            self.vpp_runtime.session_renewal.async_prepare
+        )
         self.cloud_metadata_runtime = CloudMetadataRuntime(self)
         self.inventory_runtime = InventoryRuntime(self, state=self.inventory_state)
         self.discovery_snapshot = DiscoverySnapshotManager(self, self.discovery_state)
