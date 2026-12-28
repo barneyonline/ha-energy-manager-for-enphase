@@ -338,11 +338,6 @@ def export_limit_read_scope(
         raise
 
 
-async def _reject_settings_retry_response(response: aiohttp.ClientResponse) -> None:
-    if response.status in _RETRY_RESPONSE_STATUSES:
-        raise make_response_error(response, None)
-
-
 @dataclass(frozen=True)
 class SiteLimit:
     """Site-level absolute watts, scoped to the only listed gateway."""
@@ -571,30 +566,16 @@ def verified_gateway_row(payload: Any, site_id: str) -> dict[str, Any]:
     return gateway
 
 
-async def read_settings(client: EnphaseEVClient) -> object:
-    """Read settings using the authenticated Enlighten session."""
-    try:
-        return await client._json(
-            "POST",
-            f"{BASE_URL}/service/site-device/api/v1/{client._site}/site-device-settings",
-            json={},
-            headers=client._system_dashboard_headers,
-            check_forbidden_login=True,
-            retry_after_from_headers=True,
-            raise_for_status=_reject_settings_retry_response,
+async def read_settings(client: EnphaseEVClient) -> SiteLimit:
+    """Read the absolute limit and gateway serial from Activation v5."""
+    return parse_site_limit(
+        await _read_activation_json(
+            client,
+            f"/api/v5/systems/{client._site}/system_config"
+            "?include=pel_settings_config,site_pel_settings_config",
+            "site_config",
         )
-    except aiohttp.ClientResponseError as err:
-        if err.status != 404 or retry_after_delay(err):
-            raise
-        return parse_site_limit(
-            await _read_activation_json(
-                client,
-                f"/api/v5/systems/{client._site}/system_config?include=pel_settings_config,site_pel_settings_config",
-                "site_config",
-            )
-        )
-    except Unauthorized as err:
-        raise ActivationSessionExpired("PEL session rejected") from err
+    )
 
 
 async def read_summary(client: EnphaseEVClient) -> object:
