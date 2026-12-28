@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Diese Änderung bestätigen"
     },
+    "export_limit_cooldown": {
+      "message": "Warte vor der nächsten Änderung bis zum Zeitpunkt in retry_not_before am Sensor für die Einspeisebegrenzung."
+    },
     "export_limit_invalid_slew": {
       "message": "Eine positive Zahl mit höchstens zwei Nachkommastellen eingeben."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Bestätigung der Konfiguration ausstehend. Vor einer weiteren Änderung den Status aktualisieren.",
       "export_limit_disabled": "Steuerung der Einspeisebegrenzung aktivieren (Funktionen → Erweiterte Funktionen).",
       "export_limit_confirmation": "Diese Änderung bestätigen",
+      "export_limit_cooldown": "Warte vor der nächsten Änderung bis zum Zeitpunkt in retry_not_before am Sensor für die Einspeisebegrenzung.",
       "export_limit_invalid_slew": "Eine positive Zahl mit höchstens zwei Nachkommastellen eingeben.",
       "grid_profile_session_expired": "Die Enlighten-Sitzung ist abgelaufen oder wurde abgelehnt. Öffnen Sie Authentifizierung, starten Sie die erneute Anmeldung und versuchen Sie es erneut.",
       "export_limit_session_expired": "Die Enlighten-Sitzung ist abgelaufen oder wurde abgelehnt. Öffnen Sie Authentifizierung, starten Sie die erneute Anmeldung und versuchen Sie es erneut."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Änderung der Einspeisegrenze unbestätigt",
-      "description": "Die Änderung wurde nach {pending_timeout_minutes} Minuten nicht bestätigt. Die Prüfungen laufen weiter. Prüfen Sie die Gateway-Konfiguration. Der Schreibvorgang wird nicht automatisch wiederholt."
+      "description": "Die Änderung wurde nach {pending_timeout_minutes} Minuten nicht bestätigt. Die Prüfungen laufen weiter. Prüfen Sie die Gateway-Konfiguration. Der Schreibvorgang wird nicht automatisch wiederholt. Angefordert {requested}, gemeldet {reported}. (— = Deaktiviert, ? = Unbekannt) Aktualisiere die Daten, versuche es erneut oder verwende “Unbestätigte Anfrage zur Einspeisebegrenzung löschen”. Nur die lokale Nachverfolgung wird beendet. Enphase kann die Änderung später noch anwenden."
     },
     "evse_status_unavailable": {
       "title": "Ladestatus nicht verfügbar",
@@ -3360,6 +3364,32 @@
           "description": "Optionaler Standortbezeichner; wird automatisch erkannt, wenn ein Standortgerät ausgewählt ist."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Nur die lokale Nachverfolgung wird beendet. Enphase kann die Änderung später noch anwenden.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase-Konfigurationseintrag",
+          "name": "Enphase-Konfigurationseintrag"
+        },
+        "confirm": {
+          "description": "Nur die lokale Nachverfolgung wird beendet. Enphase kann die Änderung später noch anwenden.",
+          "name": "Bestätigen"
+        },
+        "device_id": {
+          "description": "Geräte",
+          "name": "Geräte"
+        },
+        "pending_requested_at": {
+          "description": "Kopiere pending_requested_at aus dem Sensor für die Einspeisebegrenzung.",
+          "name": "Zeitpunkt der Anfrage"
+        },
+        "site_id": {
+          "description": "Optionaler Standortbezeichner; wird automatisch erkannt, wenn ein Standortgerät ausgewählt ist.",
+          "name": "Standort-ID"
+        }
+      },
+      "name": "Unbestätigte Anfrage zur Einspeisebegrenzung löschen"
     },
     "start_live_stream": {
       "name": "Livestream starten",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Zeitstempel der zu wiederholenden Anfrage",
-          "description": "Kopiere den neuesten Wert von pending_requested_at vom Sensor für die Einspeisebegrenzung. Wiederhole dieselbe Anfrage frühestens 10 Minuten nach dem letzten Versuch."
+          "description": "Kopiere den neuesten Wert von pending_requested_at vom Sensor für die Einspeisebegrenzung. Warte bei derselben Anfrage nach dem ersten Versuch mindestens 10 Minuten und nach jeder Wiederholung mindestens 30 Minuten."
         },
         "slew_rate": {
           "name": "Änderungsrate (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Zeitstempel der zu wiederholenden Anfrage",
-          "description": "Kopiere den neuesten Wert von pending_requested_at vom Sensor für die Einspeisebegrenzung. Wiederhole dieselbe Anfrage frühestens 10 Minuten nach dem letzten Versuch."
+          "description": "Kopiere den neuesten Wert von pending_requested_at vom Sensor für die Einspeisebegrenzung. Warte bei derselben Anfrage nach dem ersten Versuch mindestens 10 Minuten und nach jeder Wiederholung mindestens 30 Minuten."
         },
         "slew_rate": {
           "name": "Änderungsrate (W/sec)",

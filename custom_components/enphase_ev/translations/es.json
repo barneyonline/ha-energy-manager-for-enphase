@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Confirmar este cambio"
     },
+    "export_limit_cooldown": {
+      "message": "Antes de enviar otro cambio, espera hasta la hora indicada en retry_not_before del sensor de límite de exportación."
+    },
     "export_limit_invalid_slew": {
       "message": "Introduzca un número positivo con hasta dos decimales."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Esperando confirmación de la configuración. Actualice el estado antes de otro cambio.",
       "export_limit_disabled": "Activar controles del límite de vertido (Funciones → Funciones avanzadas).",
       "export_limit_confirmation": "Confirmar este cambio",
+      "export_limit_cooldown": "Antes de enviar otro cambio, espera hasta la hora indicada en retry_not_before del sensor de límite de exportación.",
       "export_limit_invalid_slew": "Introduzca un número positivo con hasta dos decimales.",
       "grid_profile_session_expired": "La sesión de Enlighten ha caducado o ha sido rechazada. Abra Autenticación, vuelva a autenticarse e inténtelo de nuevo.",
       "export_limit_session_expired": "La sesión de Enlighten ha caducado o ha sido rechazada. Abra Autenticación, vuelva a autenticarse e inténtelo de nuevo."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Cambio del límite de vertido sin confirmar",
-      "description": "El cambio no se ha confirmado tras {pending_timeout_minutes} minutos. Las comprobaciones continúan. Revise la configuración de la puerta de enlace. La escritura no se repetirá automáticamente."
+      "description": "El cambio no se ha confirmado tras {pending_timeout_minutes} minutos. Las comprobaciones continúan. Revise la configuración de la puerta de enlace. La escritura no se repetirá automáticamente. Solicitado {requested}, informado {reported}. (— = Desactivado, ? = Desconocido) Actualiza, reintenta o usa “Borrar solicitud de límite de exportación sin confirmar”. Solo se elimina el seguimiento local. Enphase aún puede aplicar el cambio más tarde."
     },
     "evse_status_unavailable": {
       "title": "Estado del cargador no disponible",
@@ -3360,6 +3364,32 @@
           "description": "Identificador de sitio opcional; se detecta automáticamente cuando se selecciona un dispositivo de sitio."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Solo se elimina el seguimiento local. Enphase aún puede aplicar el cambio más tarde.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Entrada de configuración de Enphase",
+          "name": "Entrada de configuración de Enphase"
+        },
+        "confirm": {
+          "description": "Solo se elimina el seguimiento local. Enphase aún puede aplicar el cambio más tarde.",
+          "name": "Confirmar"
+        },
+        "device_id": {
+          "description": "Dispositivos",
+          "name": "Dispositivos"
+        },
+        "pending_requested_at": {
+          "description": "Copia pending_requested_at del sensor de límite de exportación.",
+          "name": "Hora de la solicitud"
+        },
+        "site_id": {
+          "description": "Identificador de sitio opcional; se detecta automáticamente cuando se selecciona un dispositivo de sitio.",
+          "name": "ID del sitio"
+        }
+      },
+      "name": "Borrar solicitud de límite de exportación sin confirmar"
     },
     "start_live_stream": {
       "name": "Iniciar transmisión en vivo",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Fecha y hora de la solicitud que se va a repetir",
-          "description": "Copia el valor más reciente de pending_requested_at del sensor de límite de exportación. Espera al menos 10 minutos desde el último intento antes de repetir la misma solicitud."
+          "description": "Copia el valor más reciente de pending_requested_at del sensor de límite de exportación. Para la misma solicitud, espera al menos 10 minutos tras el primer intento y 30 minutos tras cada reintento."
         },
         "slew_rate": {
           "name": "Tasa de variación (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Fecha y hora de la solicitud que se va a repetir",
-          "description": "Copia el valor más reciente de pending_requested_at del sensor de límite de exportación. Espera al menos 10 minutos desde el último intento antes de repetir la misma solicitud."
+          "description": "Copia el valor más reciente de pending_requested_at del sensor de límite de exportación. Para la misma solicitud, espera al menos 10 minutos tras el primer intento y 30 minutos tras cada reintento."
         },
         "slew_rate": {
           "name": "Tasa de variación (W/sec)",

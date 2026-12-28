@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Apstiprināt šo izmaiņu"
     },
+    "export_limit_cooldown": {
+      "message": "Pirms nākamajām izmaiņām uzgaidiet līdz eksporta ierobežojuma sensora laukā retry_not_before norādītajam laikam."
+    },
     "export_limit_invalid_slew": {
       "message": "Ievadiet pozitīvu skaitli ar ne vairāk kā divām zīmēm aiz komata."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Gaida konfigurācijas apstiprinājumu. Pirms citas izmaiņas atjauniniet statusu.",
       "export_limit_disabled": "Iespējot eksporta ierobežojuma vadību (Funkcijas → Papildu funkcijas).",
       "export_limit_confirmation": "Apstiprināt šo izmaiņu",
+      "export_limit_cooldown": "Pirms nākamajām izmaiņām uzgaidiet līdz eksporta ierobežojuma sensora laukā retry_not_before norādītajam laikam.",
       "export_limit_invalid_slew": "Ievadiet pozitīvu skaitli ar ne vairāk kā divām zīmēm aiz komata.",
       "grid_profile_session_expired": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz.",
       "export_limit_session_expired": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Eksporta ierobežojuma izmaiņa nav apstiprināta",
-      "description": "Izmaiņa nav apstiprināta pēc {pending_timeout_minutes} minūtēm. Pārbaudes turpinās. Pārbaudiet vārtejas iestatījumus. Ierakstīšana netiks automātiski atkārtota."
+      "description": "Izmaiņa nav apstiprināta pēc {pending_timeout_minutes} minūtēm. Pārbaudes turpinās. Pārbaudiet vārtejas iestatījumus. Ierakstīšana netiks automātiski atkārtota. Pieprasīts {requested}, ziņots {reported}. (— = Atspējots, ? = Nezināms) Atsvaidziniet, mēģiniet vēlreiz vai izmantojiet “Notīrīt neapstiprinātu eksporta ierobežojuma pieprasījumu”. Tiek notīrīta tikai vietējā izsekošana. Enphase joprojām var piemērot izmaiņas vēlāk."
     },
     "evse_status_unavailable": {
       "title": "Lādētāja statuss nav pieejams",
@@ -3360,6 +3364,32 @@
           "description": "Izvēles vietas identifikators; tiek noteikts automātiski, kad izvēlēta vietas ierīce."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Tiek notīrīta tikai vietējā izsekošana. Enphase joprojām var piemērot izmaiņas vēlāk.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigurācijas ievade",
+          "name": "Enphase konfigurācijas ievade"
+        },
+        "confirm": {
+          "description": "Tiek notīrīta tikai vietējā izsekošana. Enphase joprojām var piemērot izmaiņas vēlāk.",
+          "name": "Apstiprināt"
+        },
+        "device_id": {
+          "description": "Ierīces",
+          "name": "Ierīces"
+        },
+        "pending_requested_at": {
+          "description": "Kopējiet pending_requested_at no eksporta ierobežojuma sensora.",
+          "name": "Pieprasījuma laiks"
+        },
+        "site_id": {
+          "description": "Izvēles vietas identifikators; tiek noteikts automātiski, kad izvēlēta vietas ierīce.",
+          "name": "Vietas ID"
+        }
+      },
+      "name": "Notīrīt neapstiprinātu eksporta ierobežojuma pieprasījumu"
     },
     "start_live_stream": {
       "name": "Sākt tiešraidi",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Atkārtojamā pieprasījuma laika zīmogs",
-          "description": "Kopējiet jaunāko pending_requested_at vērtību no eksporta ierobežojuma sensora. Atkārtojiet to pašu pieprasījumu ne agrāk kā 10 minūtes pēc pēdējā mēģinājuma."
+          "description": "Kopējiet jaunāko pending_requested_at vērtību no eksporta ierobežojuma sensora. Pirms tā paša pieprasījuma atkārtošanas nogaidiet vismaz 10 minūtes pēc pirmā mēģinājuma un 30 minūtes pēc katra nākamā."
         },
         "slew_rate": {
           "name": "Izmaiņu ātrums (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Atkārtojamā pieprasījuma laika zīmogs",
-          "description": "Kopējiet jaunāko pending_requested_at vērtību no eksporta ierobežojuma sensora. Atkārtojiet to pašu pieprasījumu ne agrāk kā 10 minūtes pēc pēdējā mēģinājuma."
+          "description": "Kopējiet jaunāko pending_requested_at vērtību no eksporta ierobežojuma sensora. Pirms tā paša pieprasījuma atkārtošanas nogaidiet vismaz 10 minūtes pēc pirmā mēģinājuma un 30 minūtes pēc katra nākamā."
         },
         "slew_rate": {
           "name": "Izmaiņu ātrums (W/sec)",

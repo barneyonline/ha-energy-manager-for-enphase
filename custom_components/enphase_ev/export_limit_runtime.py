@@ -65,6 +65,11 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 OBSERVATION_SECONDS = BATTERY_PROFILE_PENDING_TIMEOUT_S
+_REPEAT_RETRY_SECONDS = 1800.0
+# Both the request and its retry deadline must fit in a UTC datetime.
+_MAX_INTENT_TIMESTAMP = (
+    datetime.max.replace(tzinfo=timezone.utc).timestamp() - _REPEAT_RETRY_SECONDS - 1
+)
 _PROLONGED_UNCONFIRMED_SECONDS = 1800.0
 _STORAGE_PREFIX = f"{DOMAIN}.export_limit"
 _ENTRY_LOCKS = f"{_STORAGE_PREFIX}.locks"
@@ -138,6 +143,12 @@ class ExportLimitSnapshot:
     slew: float
     site_config: bool = field(default=False, kw_only=True)
     serial_digest: str | None = field(default=None, kw_only=True, repr=False)
+
+    def matches_intent_gateway(self, intent: dict[str, Any]) -> bool:
+        """Legacy reservations predate serial binding and only identify the site device."""
+        return self.gateway == intent["gateway"] and self.serial_digest == intent.get(
+            "serial_digest", self.serial_digest
+        )
 
     @property
     def inventory_identity(self) -> tuple[str, str | None]:
@@ -261,6 +272,10 @@ class ExportLimitRuntime:
         self._readback_deadline = 0.0
         self._readback_timer: asyncio.TimerHandle | None = None
         self.pending: dict[str, Any] | None = None
+        self._cleared: dict[str, Any] | None = None
+        self._late_match_at: str | None = None
+        self._acknowledged_at: str | None = None
+        self._submission_returned = False
         self.request_status = "idle"
         self._rejection_timer: asyncio.TimerHandle | None = None
         self._applies_in_progress = 0
@@ -289,7 +304,7 @@ class ExportLimitRuntime:
         self._listeners: dict[Callable[[], None], tuple[bool, bool]] = {}
         self._published_state: tuple[object, ...] | None = None
         self._published_readback: float | None = None
-        self._pending_issue_visible: bool | None = None
+        self._pending_issue_state: tuple[str, str] | None = None
         entry = coordinator.config_entry
         storage_key = (
             f"{_STORAGE_PREFIX}.{getattr(entry, 'entry_id', coordinator.site_id)}"
@@ -306,8 +321,10 @@ class ExportLimitRuntime:
         self._lock = locks.setdefault(storage_key, asyncio.Lock())
         # The entry may reload while its old Store still contains unsent intent.
         self._confirmed_cleanup_key = f"{storage_key}.confirmed_cleanup"
+        self._cleanup_observation_key = f"{storage_key}.unsent_observation"
         self._cleanup_display_deadline_key = f"{storage_key}.unsent_cleanup"
         self._read_deadline_key = f"{storage_key}.read_deadline"
+        self._prior_cleared: dict[str, Any] | None = None
         self._retry_deadline_key = f"{storage_key}.retry_deadline"
         self._submit_denied_key = f"{storage_key}.submit_denied"
         self._store: Store[dict[str, Any]] = AcknowledgedStore(
@@ -343,7 +360,7 @@ class ExportLimitRuntime:
             and self.request_status == "pending"
             and self.pending is not None
             and self.snapshot is not None
-            and self.snapshot.gateway == self.pending["gateway"]
+            and self.snapshot.matches_intent_gateway(self.pending)
             and not self._unsent_cleanup_pending
         ):
             return self.pending["watts"] is not None
@@ -353,6 +370,14 @@ class ExportLimitRuntime:
         if self._show_pending_selection:
             self._show_pending_selection = False
             self._publish(selection_only=True)
+
+    def _observing_acknowledged_request(self) -> bool:
+        """Read failures do not invalidate an acknowledgement or reset its clock."""
+        return bool(
+            self.pending
+            and self._acknowledged_at
+            and time.time() - self.pending["started"] < OBSERVATION_SECONDS
+        )
 
     def _mark_unconfirmed(self) -> None:
         self.request_status = "unconfirmed"
@@ -413,6 +438,9 @@ class ExportLimitRuntime:
                 self._readback_stale,
                 self._read_error,
                 self._next_retry,
+                self._acknowledged_at,
+                self._submission_returned,
+                self._late_match_at,
                 # Storage-only cooldown changes do not affect entity state.
                 self.pending
                 and (
@@ -441,6 +469,28 @@ class ExportLimitRuntime:
                 except Exception:  # noqa: BLE001 - subscribers are independent
                     _LOGGER.exception("Error notifying Export Limit listener")
 
+    def _repair_values(self, pending: dict[str, Any]) -> tuple[str, str]:
+        """Keep the requested rate visible if it differs or feedback is missing."""
+        requested = "—" if pending["watts"] is None else f"{pending['watts']} W"
+        requested_rate = f" ({str(pending['slew']).removesuffix('.0')} W/s)"
+        snapshot = self.snapshot
+        if (
+            not snapshot
+            or not snapshot.supported
+            or self._readback_stale
+            or not snapshot.matches_intent_gateway(pending)
+        ):
+            return requested + requested_rate, "?"
+        reported = f"{snapshot.watts:g} W" if snapshot.enabled else "—"
+        if not self._intent_rate_matches(snapshot, pending):
+            requested += requested_rate
+            reported += (
+                f" ({str(snapshot.slew).removesuffix('.0')} W/s)"
+                if snapshot.slew
+                else " (? W/s)"
+            )
+        return requested, reported
+
     def _sync_pending_issue(self) -> None:
         # Reloads must not turn an ignored, still-unconfirmed request into a new
         # issue. Wait for durable intent to load before checking it again.
@@ -457,9 +507,12 @@ class ExportLimitRuntime:
                 or time.time() - self.pending["started"] >= OBSERVATION_SECONDS
             )
         )
-        if visible == self._pending_issue_visible:
+        state = (
+            self._repair_values(self.pending) if visible and self.pending else ("", "")
+        )
+        if state == self._pending_issue_state:
             return
-        self._pending_issue_visible = visible
+        self._pending_issue_state = state
         if visible:
             ir.async_create_issue(
                 self.coordinator.hass,
@@ -470,7 +523,9 @@ class ExportLimitRuntime:
                 severity=ir.IssueSeverity.WARNING,
                 translation_key="export_limit_pending",
                 translation_placeholders={
-                    "pending_timeout_minutes": str(int(OBSERVATION_SECONDS // 60))
+                    "pending_timeout_minutes": str(int(OBSERVATION_SECONDS // 60)),
+                    "requested": state[0],
+                    "reported": state[1],
                 },
             )
         else:
@@ -549,17 +604,36 @@ class ExportLimitRuntime:
         except ServiceValidationError:
             return None
 
-    def _pending_rate_matches(
-        self, snapshot: ExportLimitSnapshot, pending: dict[str, Any]
+    def _intent_rate_matches(
+        self, snapshot: ExportLimitSnapshot, intent: dict[str, Any]
     ) -> bool:
         """A saved default can verify a target-only retry, never a rate change."""
         return bool(
-            snapshot.slew == pending["slew"]
+            snapshot.slew == intent["slew"]
             or (
-                pending.get("site_target_only") is True
-                and self._saved_site_rate(snapshot) == pending["slew"]
+                intent.get("site_target_only") is True
+                and self._saved_site_rate(snapshot) == intent["slew"]
             )
         )
+
+    def _retry_after(self) -> float:
+        """Local retry limits never defer gateway reads."""
+        intent = self.pending or self._cleared
+        if intent is None:
+            return 0.0
+        wait = (
+            _REPEAT_RETRY_SECONDS
+            if "retry_of" in intent or intent.get("repeat_after_clear")
+            else OBSERVATION_SECONDS
+        )
+        deadline = float(intent["started"]) + wait
+        rejected = intent.get("last_rejected_at", -1.0)
+        if (
+            type(rejected) in (int, float)
+            and intent["started"] <= rejected <= _MAX_INTENT_TIMESTAMP
+        ):
+            return max(deadline, float(rejected) + _REPEAT_RETRY_SECONDS)
+        return deadline
 
     def attributes(self) -> dict[str, object]:
         snapshot = self.snapshot
@@ -577,6 +651,22 @@ class ExportLimitRuntime:
                 else None
             ),
             "request_status": self.request_status,
+            "submission_acknowledged_at": self._acknowledged_at,
+            "cleared_requested_watts": (
+                self._cleared["watts"] if self._cleared else None
+            ),
+            "awaiting_gateway_confirmation": self._submission_returned
+            and self.pending is not None
+            and self.request_status == "pending",
+            "late_match_at": self._late_match_at,
+            "cleared_requested_at": (
+                self._cleared.get("cleared_request") if self._cleared else None
+            ),
+            "retry_not_before": (
+                datetime.fromtimestamp(deadline, timezone.utc).isoformat()
+                if (deadline := self._retry_after())
+                else None
+            ),
             "pending": self.pending is not None,
             "retry_used": self._retry_used,
             "pending_requested_at": self.pending_requested_at,
@@ -652,6 +742,9 @@ class ExportLimitRuntime:
         if confirmed or self._unsent_cleanup_pending:
             try:
                 if confirmed:
+                    self._acknowledged_at, self._late_match_at = (
+                        self.coordinator.hass.data[self._confirmed_cleanup_key]
+                    )
                     await self._confirm_pending()
                 else:
                     await self._clear_unsent_intent()
@@ -663,27 +756,43 @@ class ExportLimitRuntime:
         if self._loaded:
             return
         saved = await self._store.async_load()
-        if isinstance(saved, dict) and isinstance(saved.get("pending"), dict):
-            pending = saved["pending"]
+        if isinstance(saved, dict):
+            self._acknowledged_at = saved.get("acknowledged_at")
+            self._late_match_at = saved.get("late_match_at")
+            intent = (
+                saved.get("pending")
+                if saved.get("pending") is not None
+                else saved.get("cleared")
+            )
             if (
-                "watts" in pending
-                and isinstance(pending.get("gateway"), str)
-                and bool(pending["gateway"])
-                and type(pending.get("started")) in (int, float)
-                and math.isfinite(pending["started"])
-                and type(pending.get("slew")) in (int, float)
-                and math.isfinite(pending["slew"])
-                and pending["slew"] > 0
+                isinstance(intent, dict)
+                and "watts" in intent
+                and isinstance(intent.get("gateway"), str)
+                and bool(intent["gateway"])
+                and type(intent.get("started")) in (int, float)
+                and 0 <= intent["started"] <= _MAX_INTENT_TIMESTAMP
+                and type(intent.get("slew")) in (int, float)
+                and math.isfinite(intent["slew"])
+                and intent["slew"] > 0
                 and (
-                    pending.get("watts") is None
-                    or (
-                        type(pending["watts"]) is int
-                        and 0 <= pending["watts"] <= 100000
-                    )
+                    intent.get("watts") is None
+                    or (type(intent["watts"]) is int and 0 <= intent["watts"] <= 100000)
                 )
             ):
-                self.pending = pending
-                self.request_status = "unconfirmed"
+                self._acknowledged_at = intent.get("acknowledged_at")
+                if saved.get("pending") is None:
+                    self._cleared = intent
+                    self._late_match_at = intent.get("late_match_at")
+                else:
+                    self.pending = intent
+                    self._submission_returned = bool(self._acknowledged_at)
+                    self.request_status = (
+                        "pending"
+                        if self._observing_acknowledged_request()
+                        else "unconfirmed"
+                    )
+            if self.pending is not None:
+                pending = self.pending
                 # Recover both deadlines before retrying a failed storage write.
                 shared = self.coordinator.hass.data
                 recovered = {}
@@ -820,9 +929,21 @@ class ExportLimitRuntime:
             self._cleanup_display_deadline_key,
             self.coordinator.hass.loop.time() + FAILURE_DISPLAY_S,
         )
+        if self._prior_cleared is not None:
+            self._cleared = self._prior_cleared
+            self._acknowledged_at = self._cleared.get("acknowledged_at")
+            self._late_match_at = self._cleared.get("late_match_at")
+        # A failed reservation never superseded the previous observation.
+        # Carry it across an entry reload if cleanup itself fails too.
+        self._cleared, self._acknowledged_at, self._late_match_at = (
+            self.coordinator.hass.data.setdefault(
+                self._cleanup_observation_key,
+                (self._cleared, self._acknowledged_at, self._late_match_at),
+            )
+        )
         self._publish(selection_only=True)
         try:
-            await self._clear_intent("rejected")
+            await self._clear_intent("rejected", cleared=self._cleared)
         except BaseException:
             self._publish()
             self._schedule()
@@ -844,11 +965,23 @@ class ExportLimitRuntime:
 
     async def _confirm_pending(self) -> None:
         """Never let a failed or cancelled clear make a confirmed request retryable."""
-        self.coordinator.hass.data[self._confirmed_cleanup_key] = True
+        self.coordinator.hass.data[self._confirmed_cleanup_key] = (
+            self._acknowledged_at,
+            self._late_match_at,
+        )
         await async_finish_storage_operation(self._clear_intent("confirmed"))
 
-    async def _clear_intent(self, status: str) -> None:
+    async def _clear_intent(
+        self, status: str, *, cleared: dict[str, Any] | None = None
+    ) -> None:
         saved: dict[str, Any] = {"pending": None}
+        if cleared is None:
+            if self._acknowledged_at:
+                saved["acknowledged_at"] = self._acknowledged_at
+            if self._late_match_at:
+                saved["late_match_at"] = self._late_match_at
+        if cleared is not None:
+            saved["cleared"] = cleared
         retry_at_utc = self.coordinator.hass.data.get(self._retry_deadline_key)
         if (
             status == "rejected"
@@ -857,6 +990,9 @@ class ExportLimitRuntime:
         ):
             saved["retry_at_utc"] = retry_at_utc
         await self._store.async_save(saved)
+        self.coordinator.hass.data.pop(self._cleanup_observation_key, None)
+        self._prior_cleared = None
+        self._cleared = cleared
         self.coordinator.hass.data.pop(self._confirmed_cleanup_key, None)
         self.pending = None
         self._show_pending_selection = False
@@ -1112,23 +1248,36 @@ class ExportLimitRuntime:
             # An explicit read can succeed while automatic polling is deferred.
             if time.monotonic() < self._retry_at and not self._stopped:
                 self._schedule_readback_expiry()
-        snapshot, pending = self.snapshot, self.pending
-        if snapshot is not None and pending is not None:
+        snapshot, intent = self.snapshot, self.pending or self._cleared
+        if snapshot is not None and intent is not None:
             # Only a target change made with an unchanged local default
             # can settle without provider confirmation of an explicit rate.
-            matches = snapshot.gateway == pending["gateway"]
-            matches &= self._pending_rate_matches(snapshot, pending)
-            if pending["watts"] is None:
-                matches &= not snapshot.enabled
+            matches = snapshot.matches_intent_gateway(intent)
+            matches &= self._intent_rate_matches(snapshot, intent)
+            if intent["watts"] is None:
+                matches &= snapshot.supported and not snapshot.enabled
             else:
                 matches &= (
                     snapshot.supported
                     and snapshot.enabled
-                    and snapshot.watts == pending["watts"]
+                    and snapshot.watts == intent["watts"]
                 )
-            if matches:
+            expired = time.time() - intent["started"] >= OBSERVATION_SECONDS
+            if matches and expired and not self._late_match_at:
+                # A match after clearing can also be an independent installer change.
+                if self._cleared is not None:
+                    updated = {**intent, "late_match_at": self._last_success_utc}
+                    try:
+                        await self._store.async_save(
+                            {"pending": None, "cleared": updated}
+                        )
+                    except OSError:
+                        _LOGGER.warning("Could not save the late Export Limit match")
+                    self._cleared = updated
+                self._late_match_at = self._last_success_utc
+            if matches and self.pending is not None:
                 await self._confirm_pending()
-            elif time.time() - pending["started"] >= OBSERVATION_SECONDS:
+            elif expired and self.pending is not None:
                 self._mark_unconfirmed()
         self._publish()
 
@@ -1174,6 +1323,46 @@ class ExportLimitRuntime:
         self._schedule()
         return True
 
+    def _require_recovery_window(self, pending: dict[str, Any]) -> None:
+        """Wait for observation and read backoff before clearing or retrying."""
+        if (
+            time.time() - pending["started"] < OBSERVATION_SECONDS
+            or time.monotonic() < self._retry_at
+        ):
+            fail("export_limit_pending")
+
+    async def async_clear_unconfirmed(self, timestamp: str) -> dict[str, object]:
+        """Retire only the selected local intent. No request is sent to cancel it."""
+        async with self._lock:
+            self._require_enabled()
+            await self._load()
+            pending = self.pending
+            if pending is None or timestamp != self.pending_requested_at:
+                fail("export_limit_changed")
+            self._require_recovery_window(pending)
+            if not await self._refresh_locked():
+                fail("export_limit_pending")
+            self._require_enabled()
+            if self.pending is None:
+                return self.attributes()
+            if (
+                not self.snapshot
+                or not self.snapshot.supported
+                or not self.snapshot.matches_intent_gateway(pending)
+            ):
+                fail("export_limit_changed")
+            cleared = {**pending, "cleared_request": timestamp}
+            try:
+                await async_finish_storage_operation(
+                    self._clear_intent("idle", cleared=cleared)
+                )
+            except OSError as err:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="export_limit_unavailable",
+                ) from err
+            return self.attributes()
+
     async def async_retire_replaced_intent(
         self, replacement_gateway: str, *, original_gateway: str | None
     ) -> bool:
@@ -1188,14 +1377,15 @@ class ExportLimitRuntime:
                 snapshot is None
                 or not snapshot.supported
                 or snapshot.gateway_identity != replacement_gateway
-                or replacement_gateway == original_gateway
             ):
                 return False
             pending = self.pending
             if pending is None:
-                return True
+                return replacement_gateway != original_gateway
+            # A replacement can inherit its predecessor's numeric ID. Only a
+            # verified serial change can distinguish those two gateways.
             if (
-                snapshot.gateway == pending["gateway"]
+                snapshot.matches_intent_gateway(pending)
                 or (
                     original_gateway is not None
                     and _gateway_identity(pending["gateway"]) != original_gateway
@@ -1313,6 +1503,17 @@ class ExportLimitRuntime:
         self, error: Exception, *, dispatched: bool
     ) -> None:
         delay = self._record_read_failure(error)
+        if (
+            dispatched
+            and self._prior_cleared
+            and self.pending
+            and self.pending.get("repeat_after_clear")
+        ):
+            # Rejection of a repeat does not resolve the earlier cleared command.
+            self._prior_cleared = {
+                **self._prior_cleared,
+                "last_rejected_at": self.pending["started"],
+            }
         if dispatched and delay > 0:
             self._write_retry_at = time.monotonic() + delay
             self.coordinator.hass.data[self._retry_deadline_key] = time.time() + delay
@@ -1446,6 +1647,11 @@ class ExportLimitRuntime:
         """Publish the reservation in memory only after storage acknowledges it."""
         await self._store.async_save({"pending": pending})
         self.pending = pending
+        self._prior_cleared = self._cleared
+        self._cleared = None
+        self._late_match_at = None
+        self._acknowledged_at = None
+        self._submission_returned = False
 
     async def _reserve_pending(
         self, pending: dict[str, Any], retry_pending_at: str | None
@@ -1492,11 +1698,7 @@ class ExportLimitRuntime:
             )
         ):
             fail("export_limit_changed")
-        if (
-            time.time() - pending["started"] < OBSERVATION_SECONDS
-            or time.monotonic() < self._retry_at
-        ):
-            fail("export_limit_pending")
+        self._require_recovery_window(pending)
 
     async def async_apply(
         self,
@@ -1548,10 +1750,10 @@ class ExportLimitRuntime:
                 if (
                     self.request_status != "unconfirmed"
                     or self.snapshot is None
-                    or self.snapshot.gateway != self.pending["gateway"]
+                    or not self.snapshot.matches_intent_gateway(self.pending)
                     or (
                         slew_rate is None
-                        and not self._pending_rate_matches(self.snapshot, self.pending)
+                        and not self._intent_rate_matches(self.snapshot, self.pending)
                     )
                 ):
                     fail("export_limit_changed")
@@ -1566,6 +1768,8 @@ class ExportLimitRuntime:
                     expected_default_slew = self.pending["slew"]
             elif self.pending is not None:
                 fail("export_limit_pending")
+            if time.time() < self._retry_after():
+                fail("export_limit_cooldown")
             # Acquire the token after any read-side session renewal.
             fields, form_revision = await self._read_or_reject(self._read_form())
             snapshot = self.snapshot
@@ -1626,10 +1830,20 @@ class ExportLimitRuntime:
                     fail("export_limit_mismatch")
             pending: dict[str, Any] = {
                 "gateway": snapshot.gateway,
+                "serial_digest": snapshot.serial_digest,
                 "watts": watts,
                 "slew": requested_slew,
                 "started": time.time(),
             }
+            # A fresh request after a local clear has independent consent, but
+            # repeating the unresolved target still warrants the longer cooldown.
+            if (
+                self._cleared
+                and not self._late_match_at
+                and snapshot.matches_intent_gateway(self._cleared)
+                and self._cleared["watts"] == watts
+            ):
+                pending["repeat_after_clear"] = True
             # Only carry target-only confirmation across a retry that still
             # uses the same saved default, never an explicit rate change.
             if retry_target_only or (
@@ -1682,10 +1896,9 @@ class ExportLimitRuntime:
                     self._identity_failure("gateway_changed")
                     await self._save_display()
                     fail("export_limit_changed")
-                await self.coordinator.client.async_set_export_limit(
+                acknowledged = await self.coordinator.client.async_set_export_limit(
                     fields, watts, requested_slew, before_write=authorize
                 )
-                self.coordinator.hass.data.pop(self._submit_denied_key, None)
             except asyncio.CancelledError as err:
                 if dispatched:
                     response = err.__cause__
@@ -1751,7 +1964,23 @@ class ExportLimitRuntime:
                     await self._handle_failed_submission_best_effort()
                     raise
                 self._mark_unconfirmed()
+            else:
+                self.coordinator.hass.data.pop(self._submit_denied_key, None)
+                self._submission_returned = True
+                if acknowledged is True:
+                    self._acknowledged_at = datetime.fromtimestamp(
+                        time.time(), timezone.utc
+                    ).isoformat()
+                    self.pending = {**pending, "acknowledged_at": self._acknowledged_at}
+                    try:
+                        await self._store.async_save({"pending": self.pending})
+                    except Exception:
+                        # Metadata persistence cannot change the submission outcome.
+                        _LOGGER.warning(
+                            "Could not save the Export Limit acknowledgement"
+                        )
             finally:
+                self._prior_cleared = None
                 self._publish()
                 if self._task is not None and not self._read_error:
                     self._wake.set()
@@ -1764,7 +1993,8 @@ class ExportLimitRuntime:
                     self._hide_pending_selection()
                     raise
             except Exception as err:
-                self._mark_unconfirmed()
+                if not self._observing_acknowledged_request():
+                    self._mark_unconfirmed()
                 if self._session_expired(err):
                     request_session_reauthentication(
                         self.coordinator, is_active=self._is_active

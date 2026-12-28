@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Deze wijziging bevestigen"
     },
+    "export_limit_cooldown": {
+      "message": "Wacht met de volgende wijziging tot het tijdstip in retry_not_before op de sensor voor de terugleverlimiet."
+    },
     "export_limit_invalid_slew": {
       "message": "Voer een positief getal met maximaal twee decimalen in."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Wachten op bevestiging van de configuratie. Vernieuw de status voordat u nog een wijziging indient.",
       "export_limit_disabled": "Bediening voor terugleverlimieten inschakelen (Functies → Geavanceerde functies).",
       "export_limit_confirmation": "Deze wijziging bevestigen",
+      "export_limit_cooldown": "Wacht met de volgende wijziging tot het tijdstip in retry_not_before op de sensor voor de terugleverlimiet.",
       "export_limit_invalid_slew": "Voer een positief getal met maximaal twee decimalen in.",
       "grid_profile_session_expired": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw.",
       "export_limit_session_expired": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Wijziging terugleverlimiet onbevestigd",
-      "description": "De wijziging is na {pending_timeout_minutes} minuten niet bevestigd. De controles gaan door. Controleer de gatewayconfiguratie. Het schrijven wordt niet automatisch herhaald."
+      "description": "De wijziging is na {pending_timeout_minutes} minuten niet bevestigd. De controles gaan door. Controleer de gatewayconfiguratie. Het schrijven wordt niet automatisch herhaald. Gevraagd {requested}, gemeld {reported}. (— = Uitgeschakeld, ? = Onbekend) Vernieuw, probeer opnieuw of gebruik “Onbevestigd verzoek om terugleverlimiet wissen”. Alleen de lokale opvolging wordt gewist. Enphase kan de wijziging later nog doorvoeren."
     },
     "evse_status_unavailable": {
       "title": "Laadpaalstatus niet beschikbaar",
@@ -3360,6 +3364,32 @@
           "description": "Optionele site-id; automatisch gedetecteerd wanneer een site-apparaat is geselecteerd."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Alleen de lokale opvolging wordt gewist. Enphase kan de wijziging later nog doorvoeren.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase-configuratie-invoer",
+          "name": "Enphase-configuratie-invoer"
+        },
+        "confirm": {
+          "description": "Alleen de lokale opvolging wordt gewist. Enphase kan de wijziging later nog doorvoeren.",
+          "name": "Bevestigen"
+        },
+        "device_id": {
+          "description": "Apparaten",
+          "name": "Apparaten"
+        },
+        "pending_requested_at": {
+          "description": "Kopieer pending_requested_at uit de sensor voor de terugleverlimiet.",
+          "name": "Tijdstip van verzoek"
+        },
+        "site_id": {
+          "description": "Optionele site-id; automatisch gedetecteerd wanneer een site-apparaat is geselecteerd.",
+          "name": "Site-ID"
+        }
+      },
+      "name": "Onbevestigd verzoek om terugleverlimiet wissen"
     },
     "start_live_stream": {
       "name": "Live stream starten",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Tijdstip van het te herhalen verzoek",
-          "description": "Kopieer de meest recente waarde van pending_requested_at van de sensor voor de terugleverlimiet. Wacht na de laatste poging minstens 10 minuten voordat je hetzelfde verzoek herhaalt."
+          "description": "Kopieer de meest recente waarde van pending_requested_at van de sensor voor de terugleverlimiet. Wacht voor hetzelfde verzoek minstens 10 minuten na de eerste poging en 30 minuten na elke nieuwe poging."
         },
         "slew_rate": {
           "name": "Veranderingssnelheid (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Tijdstip van het te herhalen verzoek",
-          "description": "Kopieer de meest recente waarde van pending_requested_at van de sensor voor de terugleverlimiet. Wacht na de laatste poging minstens 10 minuten voordat je hetzelfde verzoek herhaalt."
+          "description": "Kopieer de meest recente waarde van pending_requested_at van de sensor voor de terugleverlimiet. Wacht voor hetzelfde verzoek minstens 10 minuten na de eerste poging en 30 minuten na elke nieuwe poging."
         },
         "slew_rate": {
           "name": "Veranderingssnelheid (W/sec)",

@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Patvirtinti šį pakeitimą"
     },
+    "export_limit_cooldown": {
+      "message": "Prieš kitą pakeitimą palaukite iki laiko, nurodyto eksporto ribos jutiklio lauke retry_not_before."
+    },
     "export_limit_invalid_slew": {
       "message": "Įveskite teigiamą skaičių su ne daugiau kaip dviem dešimtainiais skaitmenimis."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Laukiama konfigūracijos patvirtinimo. Prieš kitą pakeitimą atnaujinkite būseną.",
       "export_limit_disabled": "Įjungti eksporto ribos valdymą (Funkcijos → Išplėstinės funkcijos).",
       "export_limit_confirmation": "Patvirtinti šį pakeitimą",
+      "export_limit_cooldown": "Prieš kitą pakeitimą palaukite iki laiko, nurodyto eksporto ribos jutiklio lauke retry_not_before.",
       "export_limit_invalid_slew": "Įveskite teigiamą skaičių su ne daugiau kaip dviem dešimtainiais skaitmenimis.",
       "grid_profile_session_expired": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą.",
       "export_limit_session_expired": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Eksporto ribos pakeitimas nepatvirtintas",
-      "description": "Pakeitimas nepatvirtintas po {pending_timeout_minutes} minučių. Tikrinimas tęsiamas. Patikrinkite šliuzo nustatymus. Įrašymas automatiškai nekartojamas."
+      "description": "Pakeitimas nepatvirtintas po {pending_timeout_minutes} minučių. Tikrinimas tęsiamas. Patikrinkite šliuzo nustatymus. Įrašymas automatiškai nekartojamas. Prašyta {requested}, pranešta {reported}. (— = Išjungta, ? = Nežinoma) Atnaujinkite, bandykite dar kartą arba naudokite “Išvalyti nepatvirtintą eksporto ribos užklausą”. Išvalomas tik vietinis stebėjimas. Enphase gali pritaikyti pakeitimą vėliau."
     },
     "evse_status_unavailable": {
       "title": "Įkroviklio būsena nepasiekiama",
@@ -3360,6 +3364,32 @@
           "description": "Pasirinktinis vietos identifikatorius; aptinkamas automatiškai pasirinkus vietos įrenginį."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Išvalomas tik vietinis stebėjimas. Enphase gali pritaikyti pakeitimą vėliau.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigūracijos įrašas",
+          "name": "Enphase konfigūracijos įrašas"
+        },
+        "confirm": {
+          "description": "Išvalomas tik vietinis stebėjimas. Enphase gali pritaikyti pakeitimą vėliau.",
+          "name": "Patvirtinimas"
+        },
+        "device_id": {
+          "description": "Įrenginiai",
+          "name": "Įrenginiai"
+        },
+        "pending_requested_at": {
+          "description": "Nukopijuokite pending_requested_at iš eksporto ribos jutiklio.",
+          "name": "Užklausos laikas"
+        },
+        "site_id": {
+          "description": "Pasirinktinis vietos identifikatorius; aptinkamas automatiškai pasirinkus vietos įrenginį.",
+          "name": "Vietos ID"
+        }
+      },
+      "name": "Išvalyti nepatvirtintą eksporto ribos užklausą"
     },
     "start_live_stream": {
       "name": "Pradėti tiesioginę transliaciją",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Kartojamos užklausos laiko žyma",
-          "description": "Nukopijuokite naujausią eksporto ribos jutiklio atributo pending_requested_at reikšmę. Tą pačią užklausą kartokite praėjus bent 10 minučių nuo paskutinio bandymo."
+          "description": "Nukopijuokite naujausią eksporto ribos jutiklio atributo pending_requested_at reikšmę. Kartodami tą pačią užklausą palaukite bent 10 minučių po pirmojo bandymo ir 30 minučių po kiekvieno pakartotinio bandymo."
         },
         "slew_rate": {
           "name": "Kitimo greitis (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Kartojamos užklausos laiko žyma",
-          "description": "Nukopijuokite naujausią eksporto ribos jutiklio atributo pending_requested_at reikšmę. Tą pačią užklausą kartokite praėjus bent 10 minučių nuo paskutinio bandymo."
+          "description": "Nukopijuokite naujausią eksporto ribos jutiklio atributo pending_requested_at reikšmę. Kartodami tą pačią užklausą palaukite bent 10 minučių po pirmojo bandymo ir 30 minučių po kiekvieno pakartotinio bandymo."
         },
         "slew_rate": {
           "name": "Kitimo greitis (W/sec)",

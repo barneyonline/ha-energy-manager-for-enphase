@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Confirmați această modificare"
     },
+    "export_limit_cooldown": {
+      "message": "Înainte de o nouă modificare, așteptați până la ora indicată în retry_not_before pe senzorul limitei de export."
+    },
     "export_limit_invalid_slew": {
       "message": "Introduceți un număr pozitiv cu cel mult două zecimale."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Se așteaptă confirmarea configurației. Actualizați starea înainte de altă modificare.",
       "export_limit_disabled": "Activați comenzile pentru limita de injecție (Funcții → Funcții avansate).",
       "export_limit_confirmation": "Confirmați această modificare",
+      "export_limit_cooldown": "Înainte de o nouă modificare, așteptați până la ora indicată în retry_not_before pe senzorul limitei de export.",
       "export_limit_invalid_slew": "Introduceți un număr pozitiv cu cel mult două zecimale.",
       "grid_profile_session_expired": "Sesiunea Enlighten a expirat sau a fost respinsă. Deschideți Autentificare, autentificați-vă din nou și reîncercați.",
       "export_limit_session_expired": "Sesiunea Enlighten a expirat sau a fost respinsă. Deschideți Autentificare, autentificați-vă din nou și reîncercați."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Modificarea limitei de injecție este neconfirmată",
-      "description": "Modificarea nu este confirmată după {pending_timeout_minutes} minute. Verificările continuă. Verificați configurația gateway-ului. Scrierea nu va fi repetată automat."
+      "description": "Modificarea nu este confirmată după {pending_timeout_minutes} minute. Verificările continuă. Verificați configurația gateway-ului. Scrierea nu va fi repetată automat. Solicitat {requested}, raportat {reported}. (— = Dezactivat, ? = Necunoscut) Actualizați, reîncercați sau folosiți “Șterge cererea neconfirmată de limitare a exportului”. Se șterge doar urmărirea locală. Enphase poate aplica modificarea mai târziu."
     },
     "evse_status_unavailable": {
       "title": "Starea încărcătorului nu este disponibilă",
@@ -3360,6 +3364,32 @@
           "description": "Identificator opțional al locației; detectat automat când este selectat un dispozitiv de locație."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Se șterge doar urmărirea locală. Enphase poate aplica modificarea mai târziu.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Intrare de configurare Enphase",
+          "name": "Intrare de configurare Enphase"
+        },
+        "confirm": {
+          "description": "Se șterge doar urmărirea locală. Enphase poate aplica modificarea mai târziu.",
+          "name": "Confirmați"
+        },
+        "device_id": {
+          "description": "Dispozitive",
+          "name": "Dispozitive"
+        },
+        "pending_requested_at": {
+          "description": "Copiați pending_requested_at din senzorul limitei de export.",
+          "name": "Ora cererii"
+        },
+        "site_id": {
+          "description": "Identificator opțional al locației; detectat automat când este selectat un dispozitiv de locație.",
+          "name": "ID locație"
+        }
+      },
+      "name": "Șterge cererea neconfirmată de limitare a exportului"
     },
     "start_live_stream": {
       "name": "Pornește fluxul live",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Data și ora cererii de repetat",
-          "description": "Copiați cea mai recentă valoare a atributului pending_requested_at din senzorul limitei de export. Așteptați cel puțin 10 minute de la ultima încercare înainte de a repeta aceeași cerere."
+          "description": "Copiați cea mai recentă valoare a atributului pending_requested_at din senzorul limitei de export. Pentru aceeași cerere, așteptați cel puțin 10 minute după prima încercare și 30 de minute după fiecare reîncercare."
         },
         "slew_rate": {
           "name": "Rata de variație (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Data și ora cererii de repetat",
-          "description": "Copiați cea mai recentă valoare a atributului pending_requested_at din senzorul limitei de export. Așteptați cel puțin 10 minute de la ultima încercare înainte de a repeta aceeași cerere."
+          "description": "Copiați cea mai recentă valoare a atributului pending_requested_at din senzorul limitei de export. Pentru aceeași cerere, așteptați cel puțin 10 minute după prima încercare și 30 de minute după fiecare reîncercare."
         },
         "slew_rate": {
           "name": "Rata de variație (W/sec)",

@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Conferma questa modifica"
     },
+    "export_limit_cooldown": {
+      "message": "Prima di inviare un’altra modifica, attendi l’ora indicata in retry_not_before sul sensore del limite di immissione."
+    },
     "export_limit_invalid_slew": {
       "message": "Inserisci un numero positivo con al massimo due decimali."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "In attesa di conferma della configurazione. Aggiorna lo stato prima di un’altra modifica.",
       "export_limit_disabled": "Abilita i controlli del limite di immissione (Funzionalità → Funzionalità avanzate).",
       "export_limit_confirmation": "Conferma questa modifica",
+      "export_limit_cooldown": "Prima di inviare un’altra modifica, attendi l’ora indicata in retry_not_before sul sensore del limite di immissione.",
       "export_limit_invalid_slew": "Inserisci un numero positivo con al massimo due decimali.",
       "grid_profile_session_expired": "La sessione Enlighten è scaduta o è stata rifiutata. Apri Autenticazione, avvia una nuova autenticazione e riprova.",
       "export_limit_session_expired": "La sessione Enlighten è scaduta o è stata rifiutata. Apri Autenticazione, avvia una nuova autenticazione e riprova."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Modifica del limite di immissione non confermata",
-      "description": "La modifica non è confermata dopo {pending_timeout_minutes} minuti. I controlli continuano. Verifica la configurazione del gateway. La scrittura non verrà ripetuta automaticamente."
+      "description": "La modifica non è confermata dopo {pending_timeout_minutes} minuti. I controlli continuano. Verifica la configurazione del gateway. La scrittura non verrà ripetuta automaticamente. Richiesto {requested}, segnalato {reported}. (— = Disattivato, ? = Sconosciuto) Aggiorna, riprova o usa “Cancella richiesta di limite di immissione non confermata”. Si interrompe solo il monitoraggio locale. Enphase può ancora applicare la modifica in seguito."
     },
     "evse_status_unavailable": {
       "title": "Stato del caricatore non disponibile",
@@ -3360,6 +3364,32 @@
           "description": "Identificatore sito facoltativo; rilevato automaticamente quando è selezionato un dispositivo sito."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Si interrompe solo il monitoraggio locale. Enphase può ancora applicare la modifica in seguito.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Voce di configurazione Enphase",
+          "name": "Voce di configurazione Enphase"
+        },
+        "confirm": {
+          "description": "Si interrompe solo il monitoraggio locale. Enphase può ancora applicare la modifica in seguito.",
+          "name": "Conferma"
+        },
+        "device_id": {
+          "description": "Dispositivi",
+          "name": "Dispositivi"
+        },
+        "pending_requested_at": {
+          "description": "Copia pending_requested_at dal sensore del limite di immissione.",
+          "name": "Ora della richiesta"
+        },
+        "site_id": {
+          "description": "Identificatore sito facoltativo; rilevato automaticamente quando è selezionato un dispositivo sito.",
+          "name": "ID sito"
+        }
+      },
+      "name": "Cancella richiesta di limite di immissione non confermata"
     },
     "start_live_stream": {
       "name": "Avvia streaming live",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Data e ora della richiesta da ripetere",
-          "description": "Copia il valore più recente di pending_requested_at dal sensore del limite di immissione. Attendi almeno 10 minuti dall’ultimo tentativo prima di ripetere la stessa richiesta."
+          "description": "Copia il valore più recente di pending_requested_at dal sensore del limite di immissione. Per la stessa richiesta attendi almeno 10 minuti dopo il primo tentativo e 30 minuti dopo ogni nuovo tentativo."
         },
         "slew_rate": {
           "name": "Velocità di variazione (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Data e ora della richiesta da ripetere",
-          "description": "Copia il valore più recente di pending_requested_at dal sensore del limite di immissione. Attendi almeno 10 minuti dall’ultimo tentativo prima di ripetere la stessa richiesta."
+          "description": "Copia il valore più recente di pending_requested_at dal sensore del limite di immissione. Per la stessa richiesta attendi almeno 10 minuti dopo il primo tentativo e 30 minuti dopo ogni nuovo tentativo."
         },
         "slew_rate": {
           "name": "Velocità di variazione (W/sec)",

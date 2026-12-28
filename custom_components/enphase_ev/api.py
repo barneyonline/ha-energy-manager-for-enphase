@@ -1964,14 +1964,14 @@ class EnphaseEVClient(MqttStreamSurface):
         slew_rate: float,
         *,
         before_write: Callable[[], None] | None = None,
-    ) -> None:
+    ) -> bool:
         if before_write is not None and not any(
             export_limit_surface.authorize_export_limit_headers
             in trace.on_request_headers_sent
             for trace in getattr(self._cookie_header_session, "trace_configs", ())
         ):
             raise RuntimeError("Guarded Export Limit requires the request trace")
-        await export_limit_surface.write_settings(
+        return await export_limit_surface.write_settings(
             self, fields, watts, slew_rate, before_write=before_write
         )
 
