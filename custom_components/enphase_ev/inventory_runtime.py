@@ -21,6 +21,8 @@ from homeassistant.util import dt as dt_util
 
 from .array_capacity import async_refresh_array_capacity
 from .api import OptionalEndpointUnavailable, runtime_read_scope
+from .api_client.common import narrow_read_scope
+from .api_client.errors import EnlightenReadSuperseded
 from .cloud_retry import retry_after_delay, transient_read_error
 from .const import DEFAULT_FAST_POLL_INTERVAL, DOMAIN
 from .device_types import (
@@ -2742,7 +2744,15 @@ class InventoryRuntime:
                 stale_allowed = now - float(last_success) <= HEMS_DEVICES_STALE_AFTER_S
 
         try:
-            payload = await fetcher(refresh_data=force)
+            # Reconfiguration may publish a wait while a rejected read renews.
+            with narrow_read_scope(
+                can_dispatch=lambda: not self.auth.skip_hems_polling_due_to_auth_circuit(
+                    endpoint="hems_devices"
+                )
+            ):
+                payload = await fetcher(refresh_data=force)
+        except EnlightenReadSuperseded:
+            return
         except Exception as err:  # noqa: BLE001
             if self.auth.note_hems_auth_failure(err, endpoint="hems_devices"):
                 self._mark_hems_devices_auth_backoff(
@@ -2876,9 +2886,8 @@ class InventoryRuntime:
     ) -> None:
         """Keep HEMS inventory stale while the coordinator auth circuit is open."""
 
-        coord = self.coordinator
         self._hems_devices_auth_backoff_until = (
-            getattr(coord, "_hems_auth_backoff_until", None) or now + cache_ttl
+            self.auth.hems_backoff_until("hems_devices") or now + cache_ttl
         )
         self._update_shared_state(
             _hems_devices_payload=previous_payload,

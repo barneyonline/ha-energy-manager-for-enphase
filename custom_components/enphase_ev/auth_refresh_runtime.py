@@ -21,6 +21,7 @@ from .api import (
     EnlightenAuthUnavailable,
     async_authenticate,
 )
+from .api_client.transport import token_retry_policy
 from .api_client.vpp_auth import _expiry_state, strict_account_identity
 from .api_models import AuthTokens
 from .auth_refresh_protocol import AuthRefreshHost
@@ -415,7 +416,8 @@ class AuthRefreshRuntime:
         coord._persist_auth_refresh_state()
         self._publish_counters()
         try:
-            tokens, _ = await async_authenticate(session, email, password)
+            with token_retry_policy.set(coord):
+                tokens, _ = await async_authenticate(session, email, password)
         except Exception as err:  # noqa: BLE001
             if coord.runtime_active:
                 self._note_authentication_failure(err)
@@ -438,16 +440,18 @@ class AuthRefreshRuntime:
             self.state._auth_refresh_last_success_mono = None
             if tokens.cookie:
                 previous = coord._tokens
+                now = dt_util.utcnow().timestamp()
                 # A transient token endpoint failure can leave a login cookie-only.
                 # Carry forward only a live token bound to the very same session.
                 if (
                     tokens.cookie == previous.cookie
                     and tokens.session_id == previous.session_id
                     and previous.access_token
-                    and _expiry_state(
-                        previous.access_token, dt_util.utcnow().timestamp()
+                    and (
+                        previous.token_expires_at is None
+                        or previous.token_expires_at > now
                     )
-                    == "not_expired"
+                    and _expiry_state(previous.access_token, now) == "not_expired"
                     and (identity := strict_account_identity(previous.access_token))
                     and identity
                     == strict_account_identity(coord.client.scheduler_bearer() or "")

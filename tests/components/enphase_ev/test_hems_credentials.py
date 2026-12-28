@@ -269,16 +269,18 @@ async def test_events_do_not_reset_hems_failures(
 
 
 @pytest.mark.parametrize(
-    "old,changed,expected",
+    "old,expiry,changed,expected",
     [
-        (ACCESS, False, ACCESS),
-        (OTHER, False, None),
-        (EXPIRED, False, None),
-        (ACCESS, True, None),
+        (ACCESS, FUTURE, False, ACCESS),
+        (ACCESS, None, False, ACCESS),
+        (ACCESS, 1, False, None),
+        (OTHER, FUTURE, False, None),
+        (EXPIRED, FUTURE, False, None),
+        (ACCESS, FUTURE, True, None),
     ],
 )
 async def test_cookie_only_refresh_keeps_only_same_session_access(
-    coordinator_factory, monkeypatch, old, changed, expected
+    coordinator_factory, monkeypatch, old, expiry, changed, expected
 ):
     from custom_components.enphase_ev.api_models import AuthTokens
 
@@ -287,7 +289,7 @@ async def test_cookie_only_refresh_keeps_only_same_session_access(
     coord._email = "user@example.invalid"
     coord._stored_password = "synthetic"
     cookie = read.client._cookie
-    coord._tokens = AuthTokens(cookie, "session", old, FUTURE)
+    coord._tokens = AuthTokens(cookie, "session", old, expiry)
     refreshed = AuthTokens(cookie, "different" if changed else "session")
     monkeypatch.setattr(
         "custom_components.enphase_ev.auth_refresh_runtime.async_authenticate",
@@ -300,4 +302,102 @@ async def test_cookie_only_refresh_keeps_only_same_session_access(
     assert coord._auth_refresh_success_count == 0
     assert coord._tokens.access_token == read.client._eauth == expected
     assert read.client._h.get("e-auth-token") == expected
-    assert refreshed.token_expires_at == (FUTURE if expected else None)
+    assert refreshed.token_expires_at == (expiry if expected else None)
+
+
+async def test_endpoint_deadline_survives_shared_clear_and_reload(
+    coordinator_factory, hass, site_retry_clock
+):
+    from pytest_homeassistant.common import MockConfigEntry
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+    from custom_components.enphase_ev.const import (
+        CONF_SITE_ID,
+        CONF_HEMS_RETRY_DEADLINES,
+        DOMAIN,
+    )
+
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "synthetic-site"})
+    entry.add_to_hass(hass)
+    coord = coordinator_factory(config=dict(entry.data))
+    coord.config_entry = entry
+    coord.note_hems_auth_failure(
+        HttpUnauthorized(retry_after="7200"), endpoint="hems_devices"
+    )
+    coord._clear_hems_auth_circuit()
+    saved = dict(entry.data)
+    saved[CONF_HEMS_RETRY_DEADLINES] = {
+        **saved[CONF_HEMS_RETRY_DEADLINES],
+        "hems_heatpump_state": "bad",
+        "hems_energy_consumption": 1,
+    }
+    restored = coordinator_factory(config=saved)
+    assert not restored._hems_auth_circuit_active()
+    assert not restored.skip_hems_polling_due_to_auth_circuit(
+        endpoint="hems_heatpump_state"
+    )
+    site_retry_clock.value += 7199
+    assert restored.skip_hems_polling_due_to_auth_circuit(endpoint="hems_devices")
+    site_retry_clock.value += 2
+    assert not restored.skip_hems_polling_due_to_auth_circuit(endpoint="hems_devices")
+
+
+async def test_throttled_replay_keeps_endpoint_wait_without_auth_failure(
+    coordinator_factory, hass
+):
+    from pytest_homeassistant.common import MockConfigEntry
+    from custom_components.enphase_ev.const import CONF_SITE_ID, DOMAIN
+    from .api_test_helpers import make_cre
+
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SITE_ID: "synthetic-site"})
+    entry.add_to_hass(hass)
+    coord = coordinator_factory(config=dict(entry.data))
+    coord.config_entry = entry
+    throttled = make_cre(429)
+    throttled.headers = {"Retry-After": "7200"}
+    assert not coord.note_hems_auth_failure(throttled, endpoint="hems_heatpump_state")
+    restored = coordinator_factory(config=dict(entry.data))
+    assert not restored._hems_auth_circuit_active()
+    assert restored.skip_hems_polling_due_to_auth_circuit(
+        endpoint="hems_heatpump_state"
+    )
+    assert not restored.skip_hems_polling_due_to_auth_circuit(endpoint="hems_devices")
+
+
+@pytest.mark.parametrize("status", [404, 429, 503])
+@pytest.mark.parametrize(
+    "method,kwargs",
+    [
+        ("hems_devices", {}),
+        ("hems_heatpump_state", {"device_uid": "HP"}),
+        (
+            "hems_energy_consumption",
+            {"start_at": "2026-12-22", "end_at": "2026-12-23", "timezone": "UTC"},
+        ),
+    ],
+)
+async def test_hems_replay_preserves_wait_without_reading_error_body(
+    status, method, kwargs
+):
+    import aiohttp
+    from custom_components.enphase_ev.cloud_retry import retry_after_delay
+
+    read = HemsRead(MANAGER, ACCESS, 401, status)
+    response = read.session._responses[-1]
+    response.headers["Retry-After"] = "7200"
+    response.text = AsyncMock(side_effect=TimeoutError)
+    with pytest.raises(aiohttp.ClientResponseError) as error:
+        await getattr(read.client, method)(**kwargs)
+    response.text.assert_not_awaited()
+    assert retry_after_delay(error.value) == 7200
+    assert len(read.session.calls) == 2
+    read.login.assert_not_awaited()
+
+
+@pytest.mark.parametrize("header", ["0", "Wed, 01 Jan 2020 00:00:00 GMT"])
+async def test_elapsed_wait_preserves_invalid_site_detection(header):
+    read = HemsRead(MANAGER, ACCESS, 550)
+    response = read.session._responses[0]
+    response.headers["Retry-After"] = header
+    response.text = AsyncMock(return_value='{"error":{"status":"INVALID_SITE"}}')
+    assert await read.client.hems_heatpump_state("HP") is None
+    assert read.client.hems_site_supported is False

@@ -628,18 +628,28 @@ menu to start reauthentication when the stored credentials are incomplete.
 HEMS inventory, heat-pump state and energy split reads prefer the entry's
 manager bearer when it has a future expiry. If its expiry is unknown or past, these reads can
 use a distinct stored access token with matching account claims and a future
-expiry. A manager bearer rejected with HTTP 401 permits one such retry unless
+expiry. A HEMS HTTP 401, including when the expired manager bearer was
+omitted, permits one such retry unless
 Enphase supplied `Retry-After` or the credentials changed. The retry never
 uses the shared cookie jar to select a bearer or initiates a password login.
 When the access token is absent, expired or identical to the rejected token,
 the read can request a replacement through
 the same isolated session renewal used by VPP, even if VPP is disabled. Both
 share the entry lock, persisted cooldown and suspension. The retry must use a
-different token, including when the manager cookie rotates. A cookie-only login
+different token, including when the manager cookie rotates. An automatic cookie-only refresh
 retains an unexpired, account-matched access token only when the cookie and
 session ID are unchanged. Otherwise the client clears the old access header
-along with the stored token.
+along with the stored token. Explicit reauthentication replaces credentials.
 If the retry also fails with 401, the coordinator counts one failure.
+A positive Retry-After on inventory, heat-pump state or daily energy HTTP
+failures blocks only that endpoint beyond the shared pause, even after a manual
+clear. Endpoint deadlines persist across reloads. Setup and reconfiguration also
+respect inventory deadlines and carry new waits into the entry. For a verified site,
+reconfiguration shares provider waits before submission without changing credentials. If the token
+endpoint rate limits login, the entry also preserves its deadline for subsequent
+HEMS and VPP session renewal across reloads. An independent automatic login
+can still establish a cookie session during a provider wait, but skips the optional
+token request until the wait expires. The local renewal floor does not block login.
 Enlighten event history and absent energy split responses cannot establish
 HEMS recovery. The `hems_credential_selection` diagnostic describes the last
 selection using source, account match, expiry categories and retry status.

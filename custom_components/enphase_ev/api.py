@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable, Iterable, cast
 import aiohttp
 from yarl import URL
 
+from .cloud_retry import retry_after_delay
 from .request_metrics import record_request_attempt
 from .const import (
     AUTH_APP_SETTING as AUTH_APP_SETTING,
@@ -357,6 +358,9 @@ async def async_fetch_hems_devices(
     try:
         payload = await client.hems_devices(refresh_data=refresh_data)
     except Exception as err:  # noqa: BLE001 - best-effort for flow UX
+        if retry_after_delay(err):
+            # The config flow carries provider waits into the new runtime.
+            raise
         _LOGGER.debug(
             "Failed to fetch HEMS devices for site %s: %s",
             redact_site_id(site_id),
@@ -421,7 +425,9 @@ class EnphaseEVClient(MqttStreamSurface):
         self.credential_revision = 0
         self._vpp_ignored_live_token: str | None = None
         self._vpp_credential_diagnostics: dict[str, object] | None = None
-        self.hems_session_renewal: Callable[[int], Awaitable[bool]] | None = None
+        self.hems_session_renewal: (
+            Callable[[api_header_surface.HemsRetry], Awaitable[bool]] | None
+        ) = None
         self._hems_credential_diagnostics: dict[str, object] | None = None
         self._activation_token: str | None = None
         self.activation_auth_revision = 0

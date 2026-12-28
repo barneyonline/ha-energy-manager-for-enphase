@@ -10,8 +10,8 @@ import asyncio
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from http.cookies import CookieError, SimpleCookie
 from typing import TYPE_CHECKING
 
@@ -21,14 +21,20 @@ from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from .api_client.common import _decode_jwt_payload, _serialize_cookie_jar
-from .api_client.header_surface import hems_needs_session_token
+from .api_client.header_surface import HemsRetry, hems_needs_session_token
 from .api_client.vpp_auth import (
     _expiry_state,
     select_vpp_token,
     strict_account_identity as _identity,
 )
 from .api_models import AuthTokens
+from .cloud_retry import (
+    active_hems_deadlines,
+    active_retry_deadline,
+    token_retry_seconds,
+)
 from .const import (
+    CONF_HEMS_RETRY_DEADLINES,
     BASE_URL,
     CONF_ACCESS_TOKEN,
     CONF_COOKIE,
@@ -73,21 +79,59 @@ def _cookies(header: str) -> SimpleCookie:
     return cookies
 
 
-def _retry_deadline(value: str | None, now: float) -> float:
-    """Respect both HTTP Retry-After forms with a separate fifteen-minute floor."""
-    deadline = now + COOLDOWN_S
-    if value is None:
-        return deadline
-    try:
-        seconds = float(value)
-        if math.isfinite(seconds):
-            return max(deadline, now + seconds)
-    except ValueError:
-        pass
-    try:
-        return max(deadline, parsedate_to_datetime(value).timestamp())
-    except (ValueError, TypeError, OverflowError):
-        return deadline
+def _retry_deadlines(value: str | None, now: float) -> tuple[float, float | None]:
+    """Return the renewal deadline and the separate provider-only deadline."""
+    floor = now + COOLDOWN_S
+    delay = token_retry_seconds(value, now=datetime.fromtimestamp(now, UTC))
+    if delay is None:
+        return floor, None
+    deadline = now + delay
+    return max(floor, deadline), deadline
+
+
+def _merge_token_deadlines(
+    raw_state: object, *, next_attempt: object, provider_retry_at: object
+) -> dict[str, object]:
+    """Keep the later valid deadline for each of the two renewal limits."""
+    state = dict(raw_state) if isinstance(raw_state, dict) else {}
+    now = dt_util.utcnow().timestamp()
+    for key, deadline in (
+        ("next_attempt", next_attempt),
+        ("provider_retry_at", provider_retry_at),
+    ):
+        current = state.get(key)
+        if active_retry_deadline(deadline, now) and (
+            not active_retry_deadline(current, now) or current < deadline
+        ):
+            state[key] = deadline
+    return state
+
+
+def token_provider_wait_active(data: Mapping[str, object]) -> bool:
+    """Check the provider deadline independently of the local renewal floor."""
+    state = data.get(STATE_KEY)
+    deadline = state.get("provider_retry_at") if isinstance(state, dict) else None
+    return active_retry_deadline(deadline, dt_util.utcnow().timestamp())
+
+
+def preserve_login_deadlines(
+    data: dict[str, object],
+    token_retry_at: float | None,
+    inventory_retry_at: float = 0.0,
+) -> None:
+    """Merge only provider waits, independent of any credential changes."""
+    now = dt_util.utcnow().timestamp()
+    if active_retry_deadline(token_retry_at, now):
+        data[STATE_KEY] = _merge_token_deadlines(
+            data.get(STATE_KEY),
+            next_attempt=token_retry_at,
+            provider_retry_at=token_retry_at,
+        )
+    if active_retry_deadline(inventory_retry_at, now):
+        deadlines = active_hems_deadlines(data.get(CONF_HEMS_RETRY_DEADLINES), now)
+        if deadlines.get("hems_devices", 0.0) < inventory_retry_at:
+            deadlines["hems_devices"] = inventory_retry_at
+            data[CONF_HEMS_RETRY_DEADLINES] = deadlines
 
 
 class VppSessionRenewal:
@@ -172,25 +216,30 @@ class VppSessionRenewal:
         assert coord.config_entry is not None
         data = dict(coord.config_entry.data)
         data.update(updates)
+        current = data.get(STATE_KEY)
+        if isinstance(current, dict):
+            state = _merge_token_deadlines(
+                state,
+                next_attempt=current.get("next_attempt"),
+                provider_retry_at=current.get("provider_retry_at"),
+            )
         data[STATE_KEY] = dict(state)
         return coord._async_update_config_entry_data_internal(
             data, reason="vpp_session_renewal"
         )
 
-    def _extend_cooldown(self, deadline: float) -> float:
+    def _extend_cooldown(self, deadline: float, provider_retry_at: float) -> None:
         """Extend the entry's current cooldown without restoring stale auth state."""
         entry = self.coordinator.config_entry
         assert entry is not None
         raw_state = entry.data.get(STATE_KEY)
-        state = dict(raw_state) if isinstance(raw_state, dict) else {}
-        current_deadline = state.get("next_attempt")
-        if isinstance(current_deadline, (int, float)) and current_deadline >= deadline:
-            return current_deadline
-        state["next_attempt"] = deadline
-        self._store(state)
-        return deadline
+        state = _merge_token_deadlines(
+            raw_state, next_attempt=deadline, provider_retry_at=provider_retry_at
+        )
+        if state != raw_state:
+            self._store(state)
 
-    async def async_prepare(self, hems_revision: int | None = None) -> bool:
+    async def async_prepare(self, hems_retry: HemsRetry | None = None) -> bool:
         """Return usable credentials, making at most one bounded session request."""
         async with self._lock:
             coord = self.coordinator
@@ -200,10 +249,10 @@ class VppSessionRenewal:
             # Preflight must not replace the last actual GS request's diagnostics.
             # A rejected HEMS manager bearer may still look usable to VPP.
             # Never renew from a different session after waiting for the lock.
-            if hems_revision is not None:
+            if hems_retry is not None:
                 if (
-                    client.credential_revision != hems_revision
-                    or not hems_needs_session_token(client)
+                    client.credential_revision != hems_retry.revision
+                    or not hems_needs_session_token(client, hems_retry)
                 ):
                     return self._skip("credential_snapshot_mismatch")
             elif select_vpp_token(
@@ -247,7 +296,7 @@ class VppSessionRenewal:
             deadline = state.get("next_attempt")
             if state.get("suspended") is True:
                 return self._skip("suspended")
-            if isinstance(deadline, (int, float)) and deadline > now:
+            if active_retry_deadline(deadline, now):
                 return self._skip("cooldown")
             cookies = _cookies(cookie)
             manager = cookies.get(_MANAGER)
@@ -298,20 +347,20 @@ class VppSessionRenewal:
                     ) as response:
                         self._last_http_status = response.status
                         retry_after = response.headers.get("Retry-After")
-                        deadline = _retry_deadline(
+                        deadline, provider_retry_at = _retry_deadlines(
                             retry_after, dt_util.utcnow().timestamp()
                         )
                         # Backoff belongs to the entry even if credentials changed
                         # in flight or reading the response body fails/cancels.
                         if (
-                            retry_after is not None
+                            provider_retry_at is not None
                             and coord.hass.config_entries.async_get_entry(
                                 entry.entry_id
                             )
                             is entry
                             and coord.config_entry is entry
                         ):
-                            deadline = self._extend_cooldown(deadline)
+                            self._extend_cooldown(deadline, provider_retry_at)
                         state["next_attempt"] = deadline
                         # Never follow even same-origin redirects into login/MFA.
                         if response.status in (301, 302, 303, 307, 308, 401, 403):
@@ -341,6 +390,10 @@ class VppSessionRenewal:
                     not coord.runtime_active
                     or coord.config_entry is not entry
                     or coord.client is not client
+                    or (
+                        hems_retry is not None
+                        and client.credential_revision != hems_retry.revision
+                    )
                     or self._credentials() != snapshot
                 ):
                     self._result("discarded", "credential_snapshot_changed")
@@ -381,6 +434,12 @@ class VppSessionRenewal:
                     state["suspended"] = True
                     self._result("failed", "token_rejected")
                     state["suspension_reason"] = self._last_reason
+                    self._store(state)
+                    return False
+                # Do not promote the rejected bearer to the entry-wide access
+                # token if the session endpoint simply echoes it.
+                if hems_retry is not None and hems_retry.rejects(token):
+                    self._result("failed", "unchanged_token")
                     self._store(state)
                     return False
                 claims = _decode_jwt_payload(token)

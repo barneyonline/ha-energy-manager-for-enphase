@@ -86,3 +86,11 @@ def test_retry_after_wrapped_cloud_exception_and_cycles():
         current = next_error
     current.__cause__ = error
     assert cloud_retry.retry_after_delay(outer) is None
+
+
+def test_hems_wait_must_fit_in_a_persisted_timestamp():
+    error = aiohttp.ClientResponseError(
+        MagicMock(), (), status=429, headers={"Retry-After": "253402300800"}
+    )
+    assert cloud_retry.retry_after_delay(error) == 253402300800
+    assert cloud_retry.hems_retry_delay(error) is None

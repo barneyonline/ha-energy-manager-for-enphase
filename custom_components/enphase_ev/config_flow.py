@@ -7,12 +7,14 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from aiohttp import ClientSession
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.selector import selector
+from homeassistant.util import dt as dt_util
 
 from .api import (
     AuthTokens,
@@ -30,6 +32,9 @@ from .api import (
     async_resend_login_otp,
     async_validate_login_otp,
 )
+from .api_client.common import narrow_read_scope
+from .cloud_retry import active_hems_deadlines, hems_retry_delay
+from .vpp_session import preserve_login_deadlines
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_AUTH_BLOCK_REASON,
@@ -40,6 +45,7 @@ from .const import (
     CONF_EAUTH,
     CONF_EMAIL,
     CONF_HEMS_AUTH_BACKOFF_UNTIL,
+    CONF_HEMS_RETRY_DEADLINES,
     CONF_HEMS_AUTH_FAILURE_COUNT,
     CONF_HEMS_AUTH_LAST_ENDPOINT,
     CONF_HEMS_AUTH_LAST_FAILURE_UTC,
@@ -131,6 +137,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
         self._chargers_loaded = False
         self._available_type_keys: list[str] = []
         self._inventory_iqevse_serials: list[str] = []
+        self._hems_inventory_deadlines: dict[str, float] = {}
         self._type_keys_loaded = False
         self._inventory_unknown = False
         self._inverter_inventory_unknown = False
@@ -303,6 +310,8 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                     self._sites[current_site_id] = self._reconfigure_entry.data.get(
                         CONF_SITE_NAME
                     )
+
+                self._publish_discovery_deadlines(current_site_id, tokens)
 
         if len(self._sites) == 1 and not self._reconfigure_entry:
             selected_site = next(iter(self._sites))
@@ -570,7 +579,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             )
 
         site_name = self._sites.get(self._selected_site_id)
-        data = {
+        data: dict[str, object] = {
             CONF_SITE_ID: self._selected_site_id,
             CONF_SITE_NAME: site_name,
             CONF_SERIALS: serials,
@@ -640,6 +649,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
                     merged.pop(key, None)
                 else:
                     merged[key] = value
+            self._preserve_login_deadlines(merged, desired_site_id, self._auth_tokens)
             merged.pop(CONF_AUTH_REFRESH_SUSPENDED_UNTIL, None)
             merged.pop(CONF_AUTH_TOKEN_RETRY, None)
             merged.pop(CONF_AUTH_BLOCKED_UNTIL, None)
@@ -667,6 +677,7 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
 
         self._abort_if_unique_id_configured()
         title = _site_entry_title(str(self._selected_site_id))
+        self._preserve_login_deadlines(data, self._selected_site_id, self._auth_tokens)
         return self.async_create_entry(title=title, data=data)
 
     async def _ensure_chargers(self) -> None:
@@ -688,6 +699,80 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
         self._chargers = [(c.serial, c.name) for c in chargers]
         self._chargers_loaded = True
 
+    def _publish_discovery_deadlines(self, site_id: str, tokens: AuthTokens) -> None:
+        """Share waits with the running site without applying unsubmitted settings."""
+        entry = self._reconfigure_entry
+        if (
+            not entry
+            or site_id not in self._sites
+            or str(entry.data.get(CONF_SITE_ID)) != site_id
+        ):
+            return
+        inventory_retry_at = self._hems_inventory_deadlines.get(site_id, 0.0)
+        if tokens.token_retry_at is None and not inventory_retry_at:
+            return
+        if self.hass.config_entries.async_get_entry(entry.entry_id) is not entry:
+            return
+        runtime = getattr(entry, "runtime_data", None)
+        # Unload retires the coordinator before clearing runtime_data.
+        if runtime is not None and runtime.coordinator.runtime_active:
+            runtime.coordinator.apply_discovery_deadlines(
+                tokens.token_retry_at, inventory_retry_at
+            )
+        else:
+            data = dict(entry.data)
+            preserve_login_deadlines(data, tokens.token_retry_at, inventory_retry_at)
+            self.hass.config_entries.async_update_entry(entry, data=data)
+
+    def _preserve_login_deadlines(
+        self, data: dict[str, object], site_id: str, tokens: AuthTokens
+    ) -> None:
+        preserve_login_deadlines(
+            data,
+            tokens.token_retry_at,
+            self._hems_inventory_deadlines.get(site_id, 0.0),
+        )
+
+    async def _async_discover_hems(
+        self, session: ClientSession, site_id: str, tokens: AuthTokens
+    ) -> dict[str, object] | None:
+        """Respect provider waits across repeated discovery and reconfiguration."""
+
+        def can_dispatch() -> bool:
+            now = dt_util.utcnow().timestamp()
+            if self._hems_inventory_deadlines.get(site_id, 0.0) > now:
+                return False
+            entry = self._reconfigure_entry
+            if not entry:
+                # Duplicate setup will abort without saving any new waits.
+                return (
+                    self.hass.config_entries.async_entry_for_domain_unique_id(
+                        DOMAIN, site_id
+                    )
+                    is None
+                )
+            raw = entry.data.get(CONF_HEMS_RETRY_DEADLINES)
+            return str(
+                entry.data.get(CONF_SITE_ID)
+            ) != site_id or "hems_devices" not in active_hems_deadlines(raw, now)
+
+        if not can_dispatch():
+            return None
+        try:
+            # A runtime poll can publish a wait while discovery is in flight.
+            with narrow_read_scope(can_dispatch=can_dispatch):
+                return await async_fetch_hems_devices(
+                    session, site_id, tokens, refresh_data=False
+                )
+        except Exception as err:
+            # Sibling discovery requests may still be pending or get cancelled.
+            if wait := hems_retry_delay(err):
+                self._hems_inventory_deadlines[site_id] = (
+                    dt_util.utcnow().timestamp() + wait
+                )
+                self._publish_discovery_deadlines(site_id, tokens)
+            raise
+
     async def _ensure_available_type_keys(self) -> None:
         if self._type_keys_loaded:
             return
@@ -703,8 +788,8 @@ class EnphaseEVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ig
             async_fetch_devices_inventory(
                 session, self._selected_site_id, self._auth_tokens
             ),
-            async_fetch_hems_devices(
-                session, self._selected_site_id, self._auth_tokens, refresh_data=False
+            self._async_discover_hems(
+                session, self._selected_site_id, self._auth_tokens
             ),
             async_fetch_inverters_inventory(
                 session, self._selected_site_id, self._auth_tokens

@@ -86,6 +86,10 @@ class RuntimeHealthServices(_LegacyRuntimeServices):
 class HemsAuthHost(Protocol):
     """Shared authentication circuit contract required by HEMS runtimes."""
 
+    def hems_backoff_until(self, endpoint: str) -> float | None: ...
+
+    def hems_backoff_reason(self, endpoint: str) -> str: ...
+
     def skip_hems_polling_due_to_auth_circuit(self, *, endpoint: str) -> bool: ...
 
     def note_hems_auth_failure(self, err: Exception, *, endpoint: str) -> bool: ...
@@ -98,6 +102,12 @@ class RuntimeAuthServices(_LegacyRuntimeServices):
 
     def __init__(self, host: HemsAuthHost) -> None:
         super().__init__(host)
+
+    def hems_backoff_until(self, endpoint: str) -> float | None:
+        return cast(float | None, self._resolve("hems_backoff_until")(endpoint))
+
+    def hems_backoff_reason(self, endpoint: str) -> str:
+        return str(self._resolve("hems_backoff_reason")(endpoint))
 
     def skip_hems_polling_due_to_auth_circuit(self, *, endpoint: str) -> bool:
         return bool(
