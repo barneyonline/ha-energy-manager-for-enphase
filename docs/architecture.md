@@ -1587,7 +1587,10 @@ inventory change can lower the sum without representing a meter reset.
 Microinverter Last Reported uses the latest valid inventory report or Enphase
 power sample timestamp across active inverters. The runtime retains each
 inverter’s latest report across refreshes when power expires or older samples
-arrive. Zero watts is a valid reading. Local receipt times never advance the
+arrive. For a power interval, the first valid measurement time in `timestamp`,
+`date` or `sampled_at` takes precedence over `reported_at`. A calendar date
+without a time cannot establish a sample. When all supplied times are invalid,
+power stays unknown. Zero watts is a valid reading. Local receipt times never advance the
 report. The report does not extend power availability. Online and reporting
 count use the oldest known report among reporting members and the last
 successful read of each source supplying status flags. The count expires even for a partially

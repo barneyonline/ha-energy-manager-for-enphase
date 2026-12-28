@@ -4540,6 +4540,133 @@ async def test_dashboard_refresh_preserves_independent_inverter_inventory(
     assert not coord.inventory_view.has_type("microinverter")
 
 
+@pytest.mark.parametrize(
+    ("fields", "sample", "watts"),
+    [
+        (
+            {"timestamp": "", "sampled_at": "2026-12-28T08:15:00Z"},
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {"timestamp": "bad", "reported_at": "2026-12-28T08:15:00Z"},
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {"date": "2026-12-28", "sampled_at": "2026-12-28T08:15:00Z"},
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {"date": "2026-12-28[UTC]", "sampled_at": "2026-12-28T08:15:00Z"},
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {"timestamp": "2026-12-29T08:15:00Z", "sampled_at": "2026-12-28T08:15:00Z"},
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {
+                "timestamp": "2026-12-28T08:15:00Z",
+                "reported_at": "2026-12-28T08:19:00Z",
+            },
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {"date": "2026-12-28", "reported_at": "2026-12-28T08:15:00Z"},
+            "2026-12-28T08:15:00Z",
+            42,
+        ),
+        (
+            {
+                "sampled_at": "2026-12-28T07:00:00Z",
+                "reported_at": "2026-12-28T08:19:00Z",
+            },
+            "2026-12-28T07:00:00Z",
+            None,
+        ),
+        (
+            {"date": "2026-12-28T07:00:00Z", "reported_at": "2026-12-28T08:19:00Z"},
+            "2026-12-28T07:00:00Z",
+            None,
+        ),
+    ],
+)
+async def test_microinverter_report_with_multiple_time_fields(
+    coordinator_factory, freezer, fields, sample, watts, hass
+):
+    from custom_components.enphase_ev.cloud_incident import stale_sources
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseInverterTelemetrySensor,
+        EnphaseMicroinverterLastReportedSensor,
+    )
+
+    now = datetime(2026, 12, 28, 8, 20, tzinfo=timezone.utc)
+    freezer.move_to(now.replace(hour=6))
+    hass.states.async_set("sun.sun", "above_horizon")
+    freezer.move_to(now)
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.system_dashboard_envoy_inverters = None
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "inverters": [
+                {"serial_number": "INV-A", "last_report": "2026-12-27T09:51:08Z"}
+            ]
+        }
+    )
+    coord.client.inverter_status = AsyncMock(return_value={})
+    coord.client.system_dashboard_master_data = AsyncMock(
+        return_value={"parameters": [{"id": "power"}]}
+    )
+    coord.client.system_dashboard_parameter_view = AsyncMock(
+        return_value={
+            "columns": [{"serial_number": "INV-A", "attribute_name": "watts"}],
+            "intervals": [{"watts": 42, **fields}],
+        }
+    )
+    await coord.inventory_runtime._async_refresh_inverters()
+    sensor = EnphaseMicroinverterLastReportedSensor(coord)
+    power = EnphaseInverterTelemetrySensor(coord, "INV-A")
+    assert power.native_value == watts
+    expected = datetime.fromisoformat(sample)
+    assert sensor.native_value == expected
+    assert coord.inverter_data("INV-A")["telemetry"]["sampled_at"]["power"] == sample
+    coord.client.system_dashboard_parameter_view.assert_awaited_once()
+    assert ("microinverters" in stale_sources(coord, now, {})) == (watts is None)
+    assert (
+        stale_sources(coord, now.replace(minute=45), {})["microinverters"]
+        == expected.isoformat()
+    )
+
+
+async def test_microinverter_inventory_report_alias(coordinator_factory):
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.system_dashboard_envoy_inverters = None
+    coord.client.system_dashboard_master_data = None
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "inverters": [
+                {
+                    "serial_number": "INV-A",
+                    "last_report": "bad",
+                    "last_reported_at": "2025-01-02T01:00:00Z",
+                }
+            ]
+        }
+    )
+    coord.client.inverter_status = AsyncMock(return_value={})
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.microinverter_inventory_summary()["latest_reported"] == datetime(
+        2025, 1, 2, 1, tzinfo=timezone.utc
+    )
+
+
 async def test_microinverter_report_follows_provider_samples(
     coordinator_factory, site_retry_clock
 ):
@@ -4586,7 +4713,7 @@ async def test_microinverter_report_follows_provider_samples(
     telemetry.return_value = {
         "columns": [{"serial_number": "INV-B", "attribute_name": "watts"}],
         "intervals": [
-            {"watts": 42, "timestamp": "bad"},
+            {"watts": 42, "timestamp": "bad", "sampled_at": "invalid"},
             {"watts": -1, "timestamp": "2025-01-02T05:00:00Z"},
             {"watts": 0, "timestamp": 1735783200000},
             {
@@ -4598,6 +4725,7 @@ async def test_microinverter_report_follows_provider_samples(
     }
     await runtime._async_refresh_inverters()
     assert coord.inverter_data("INV-B")["telemetry"]["power"] == 42
+    assert coord.inverter_data("INV-B")["telemetry"]["sampled_at"]["power"] == ""
     assert sensor.available
     assert sensor.native_value == datetime(2025, 1, 2, 2, tzinfo=timezone.utc)
     assert (
@@ -4621,7 +4749,9 @@ async def test_microinverter_report_follows_provider_samples(
     assert "INV-B" not in runtime._inverter_reports
 
 
-@pytest.mark.parametrize("stamp", [True, 0, "bad", "2025-01-02T03:00:00Z"])
+@pytest.mark.parametrize(
+    "stamp", [True, 0, "bad", "2025-01-02", "2025-01-02T03:00:00Z"]
+)
 def test_invalid_inverter_reports(coordinator_factory, stamp):
     runtime = coordinator_factory().inventory_runtime
     runtime._record_inverter_report(
