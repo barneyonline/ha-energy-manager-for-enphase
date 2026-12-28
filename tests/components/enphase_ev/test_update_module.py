@@ -46,7 +46,10 @@ TEST_EVSE_SITE_ID = 1234567
 
 class DummyFirmwareSource:
     @property
-    def fresh_until(self):
+    def last_success_utc(self):
+        return dt_util.parse_datetime(self._status["last_success_utc"] or "")
+
+    def display_deadline(self, allowance):
         status = self._status
         if (
             not status["last_success_utc"]
@@ -55,6 +58,8 @@ class DummyFirmwareSource:
         ):
             return None
         until = dt_util.parse_datetime(status["cache_expires_utc"] or "")
+        if until:
+            until += timedelta(seconds=allowance)
         return until if until and until > dt_util.utcnow() else None
 
 
@@ -115,6 +120,8 @@ class DummyGatewayUpdateManager:
 
 
 class DummyCoordinator:
+    configured_slow_poll_interval = 300
+
     def __init__(self) -> None:
         self.site_id = "12345"
         self.last_update_success = True
@@ -2036,9 +2043,17 @@ async def test_firmware_requires_current_source(hass, monkeypatch, charger):
     )
     entity._watch_source = True
     entity._schedule_expiry()
+    assert schedule.call_args.args[2] == now + timedelta(seconds=390)
     now += timedelta(minutes=1)
+    assert entity.available
+    now += timedelta(seconds=330)
     schedule.call_args.args[1](now)
     assert published == [False]
+    coord.configured_slow_poll_interval = 600
+    assert not entity.available
+    status["last_success_utc"] = now.isoformat()
+    status["cache_expires_utc"] = (now + timedelta(minutes=1)).isoformat()
+    assert entity._display_deadline() == now + timedelta(seconds=690)
     assert entity._cancel_expiry is None
     monkeypatch.setattr(CoordinatorEntity, "async_will_remove_from_hass", AsyncMock())
     await entity.async_will_remove_from_hass()

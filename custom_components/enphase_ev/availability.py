@@ -44,15 +44,21 @@ def expired(until: datetime | None) -> bool:
 
 
 _WINDOW_SECONDS = {
-    "battery_backup_history": BATTERY_BACKUP_HISTORY_CACHE_TTL,
     "heatpump_runtime": HEATPUMP_RUNTIME_STATE_STALE_AFTER_S,
     "heatpump_daily": HEATPUMP_DAILY_CONSUMPTION_STALE_AFTER_S,
     "heatpump_split": HEATPUMP_DAILY_CONSUMPTION_STALE_AFTER_S,
 }
 
 
+def refresh_allowance(coord: EnphaseCoordinator) -> float:
+    """Allow one poll after cache eligibility plus time to finish the refresh."""
+    return coord.configured_slow_poll_interval + 30.0
+
+
 def family_window(coord: EnphaseCoordinator, family: str) -> float:
     """Use the same window for expiry and unchanged-value recovery."""
+    if family == "battery_backup_history":
+        return BATTERY_BACKUP_HISTORY_CACHE_TTL + coord.backup_history_allowance
     if family == "hems_inventory":
         return coord.hems_inventory_expiry_seconds
     return _WINDOW_SECONDS.get(family, CLOUD_TELEMETRY_STALE_AFTER_S)

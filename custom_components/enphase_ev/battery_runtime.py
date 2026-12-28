@@ -307,6 +307,20 @@ class _SettingsReserveLimits:
         )
 
 
+class _InvalidBackupHistory(ValueError):
+    """A complete backup history could not be verified."""
+
+
+def _history_integer(value: object, field: str) -> int:
+    """Accept whole JSON numbers and decimal integer strings without rounding."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    parsed = coerce_optional_int(value)
+    if parsed is None:
+        raise _InvalidBackupHistory(f"invalid {field}")
+    return parsed
+
+
 class BatteryRuntime:
     """Battery profile selection and pending-state helpers."""
 
@@ -4866,40 +4880,46 @@ class BatteryRuntime:
     def parse_battery_backup_history_payload(
         self, payload: object
     ) -> list[dict[str, object]] | None:
-        coord = self.coordinator
-        if not isinstance(payload, dict):
+        try:
+            return self._validate_backup_history(payload)
+        except _InvalidBackupHistory:
             return None
+
+    def _validate_backup_history(self, payload: object) -> list[dict[str, object]]:
+        """Reject incomplete history without including raw event data in errors."""
+        if not isinstance(payload, dict):
+            raise _InvalidBackupHistory("expected an object")
         histories = payload.get("histories")
         if not isinstance(histories, list):
-            return None
-        total_records = self._coerce_int(payload.get("total_records"), default=-1)
-        total_backup = self._coerce_int(payload.get("total_backup"), default=-1)
+            raise _InvalidBackupHistory("missing or invalid histories list")
         events: list[dict[str, object]] = []
-        for item in histories:
+        for index, item in enumerate(histories):
             if not isinstance(item, dict):
-                continue
-            duration_raw = item.get("duration")
-            try:
-                duration = int(cast(str | bytes | bytearray, duration_raw))
-            except (TypeError, ValueError):
-                continue
+                raise _InvalidBackupHistory(f"histories[{index}] is not an object")
+            duration = _history_integer(
+                item.get("duration"), f"histories[{index}].duration"
+            )
             if duration <= 0:
-                continue
-            start_raw = item.get("start_time")
-            if start_raw is None:
-                continue
+                raise _InvalidBackupHistory(f"histories[{index}] nonpositive duration")
+            raw = item.get("start_time")
+            if not isinstance(raw, str):
+                raise _InvalidBackupHistory(
+                    f"histories[{index}] missing or invalid start_time"
+                )
             try:
-                start_text = str(start_raw).strip()
-            except Exception:  # noqa: BLE001
-                continue
-            if not start_text:
-                continue
-            start = dt_util.parse_datetime(start_text)
+                start = dt_util.parse_datetime(raw.strip())
+            except (ValueError, OverflowError):
+                start = None
             if start is None:
-                continue
+                raise _InvalidBackupHistory(f"histories[{index}] invalid start_time")
             if start.tzinfo is None:
                 start = start.replace(tzinfo=self.backup_history_tzinfo())
-            end = start + timedelta(seconds=duration)
+            try:
+                end = start + timedelta(seconds=duration)
+            except (ValueError, OverflowError):
+                raise _InvalidBackupHistory(
+                    f"histories[{index}] invalid time range"
+                ) from None
             events.append(
                 {
                     "start": start,
@@ -4907,31 +4927,17 @@ class BatteryRuntime:
                     "duration_seconds": duration,
                 }
             )
+        # A missing summary is optional. A supplied one must verify every event.
+        for field, actual in (
+            ("total_records", len(events)),
+            (
+                "total_backup",
+                sum(cast(int, item["duration_seconds"]) for item in events),
+            ),
+        ):
+            if field in payload and _history_integer(payload[field], field) != actual:
+                raise _InvalidBackupHistory(f"{field} mismatch")
         events.sort(key=lambda item: cast(datetime, item["start"]))
-        if total_records >= 0 and total_records != len(events):
-            _LOGGER.debug(
-                "Battery backup history total_records mismatch for site %s (payload=%s parsed=%s)",
-                redact_site_id(coord.site_id),
-                total_records,
-                len(events),
-            )
-            return None
-        if total_backup >= 0:
-            parsed_total_backup = sum(
-                cast(int, item["duration_seconds"]) for item in events
-            )
-            if total_backup != parsed_total_backup:
-                _LOGGER.debug(
-                    "Battery backup history total_backup mismatch for site %s (payload=%s parsed=%s)",
-                    redact_site_id(coord.site_id),
-                    total_backup,
-                    parsed_total_backup,
-                )
-                return None
-        # Gaps can make a requested day look empty. Keep the last complete
-        # history until a response accounts for every event.
-        if len(events) != len(histories):
-            return None
         return events
 
     def _clear_locked_reserve_profile_evidence(self) -> None:
@@ -6566,25 +6572,27 @@ class BatteryRuntime:
         fetcher = getattr(coord.client, "battery_backup_history", None)
         if not callable(fetcher):
             return
-        try:
-            payload = await fetcher()
-        except Exception as err:  # noqa: BLE001
+
+        def record_failure(err: Exception) -> None:
             self.health.note_endpoint_family_failure(family, err)
             state._battery_backup_history_cache_until = (
                 now + BATTERY_BACKUP_HISTORY_FAILURE_CACHE_TTL
             )
+
+        try:
+            payload = await fetcher()
+        except Exception as err:  # noqa: BLE001
+            record_failure(err)
             return
-        parsed = self.parse_battery_backup_history_payload(payload)
-        if parsed is None:
-            self.health.note_endpoint_family_failure(
-                family,
-                ValueError(
-                    f"Battery backup history payload was invalid for site {coord.site_id}"
-                ),
+        try:
+            parsed = self._validate_backup_history(payload)
+        except _InvalidBackupHistory as err:
+            _LOGGER.debug(
+                "Battery backup history rejected for site %s (%s)",
+                redact_site_id(coord.site_id),
+                err,
             )
-            state._battery_backup_history_cache_until = (
-                now + BATTERY_BACKUP_HISTORY_FAILURE_CACHE_TTL
-            )
+            record_failure(err)
             return
         redacted_payload = coord.redact_battery_payload(payload)
         if isinstance(redacted_payload, dict):

@@ -1234,11 +1234,30 @@ Charger reads and writes reuse the accepted per-serial status deadline in
 normal operation and on cached reload. Stop and independent Summary readings
 keep their existing recovery paths. Refresh actions, local editors and
 read-only AI-managed displays retain their individual permission checks.
-Backup history is current for five minutes. After expiry or failure, queries
-ending by the last verified read can still use the saved events. Partial or malformed backup responses preserve the previous
-complete history. System history needs a complete scan to confirm an empty
-range. Firmware entities reject stale version sources. For chargers the
-version source is firmware details, while the catalogue supplies release notes. Weather,
+Backup history has two five-minute checks. Its local cache starts at request
+dispatch and the endpoint policy starts at successful receipt. Both must
+elapse before a normal refresh. Firmware
+catalogue and charger details become eligible after twelve hours and one hour
+respectively. A poll just before cache expiry can leave a full slow interval
+before the next opportunity. Backup history runs in the refresh plan. Firmware
+reads run on listener notifications, which Home Assistant can skip when a
+charger poll returns unchanged data. A skipped notification does not count as
+a firmware check. If notifications stop, the display still expires without
+triggering an extra request.
+Each display allows one slow interval plus 30 seconds for the refresh to
+finish. For backup history the allowance starts five minutes after successful
+receipt. For firmware it starts at cache expiry. Each site retains the allowance
+for that observation until the next successful read. Neither cache hits nor
+changes to polling options renew expired data.
+Request eligibility, retry delays and device measurement deadlines stay unchanged.
+An explicit failure ends the allowance immediately.
+
+After expiry or failure, backup queries ending by the last verified read can
+still use the saved events. A rejected response preserves the complete history
+and records the validation reason in the endpoint's last error without storing
+the rejected payload. System history needs a complete scan to confirm an empty
+range. For chargers the version source is firmware details, while the catalogue
+supplies release notes. Weather,
 tariff periods, event history, confirmed alarms and VPP enrollment retain
 their independent source policies.
 
