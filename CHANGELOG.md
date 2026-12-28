@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v6.1.1 - 2026-12-28
+
+### ✨ New features
+
+- None
+
+### 🔧 Improvements
+
+- Mark stale readings as unavailable according to each source's reporting interval. Fresh readings remain available independently, and energy counters retain their previous totals internally for continuity. Supported Last Reported sensors now show `data_status` and `valid_until_utc`. (#1188)
+- Use newer Enphase Activation endpoints for site metadata and the current Grid Profile. Read Export Limit and the gateway serial directly from the system configuration. (#1186, #1190)
+
+### 🐛 Bug fixes
+
+- Refresh IQ EV Charger settings before they expire and identify missing charger readings in diagnostics. (#1187)
+- Use valid microinverter sample times and prevent old samples from making expired power readings appear current. (#1189)
+
+### 📚 Documentation and maintenance
+
+- Explain when readings become unavailable, how to check their age and why controls may be disabled. (#1188)
+- Sign out monitoring sessions and slow retries after rejected logins, then retire the standalone Enphase service monitor and its public status badge. (#1183, #1185)
+
 ## v6.1.0 - 2026-12-28
 
 ### ✨ New features
