@@ -1,4 +1,4 @@
-"""Bounded VPP renewal using only an entry's existing Enlighten session.
+"""Bounded VPP and HEMS renewal using only an entry's existing Enlighten session.
 
 JWT claims below are cross-account consistency guards, not signature validation.
 The trusted HTTPS token endpoint and Grid Services remain the authenticators.
@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 from yarl import URL
 
 from .api_client.common import _decode_jwt_payload, _serialize_cookie_jar
+from .api_client.header_surface import hems_needs_session_token
 from .api_client.vpp_auth import (
     _expiry_state,
     select_vpp_token,
@@ -189,7 +190,7 @@ class VppSessionRenewal:
         self._store(state)
         return deadline
 
-    async def async_prepare(self) -> bool:
+    async def async_prepare(self, hems_revision: int | None = None) -> bool:
         """Return usable credentials, making at most one bounded session request."""
         async with self._lock:
             coord = self.coordinator
@@ -197,7 +198,15 @@ class VppSessionRenewal:
                 return self._skip("runtime_inactive")
             client = coord.client
             # Preflight must not replace the last actual GS request's diagnostics.
-            if select_vpp_token(
+            # A rejected HEMS manager bearer may still look usable to VPP.
+            # Never renew from a different session after waiting for the lock.
+            if hems_revision is not None:
+                if (
+                    client.credential_revision != hems_revision
+                    or not hems_needs_session_token(client)
+                ):
+                    return self._skip("credential_snapshot_mismatch")
+            elif select_vpp_token(
                 client._bearer(),
                 client._eauth,
                 getattr(client._s, "cookie_jar", None),

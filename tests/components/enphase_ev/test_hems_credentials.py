@@ -266,3 +266,34 @@ async def test_events_do_not_reset_hems_failures(
     assert "Authorization" not in read.session.calls[0][2]["headers"]
     assert coord._hems_auth_last_success_utc is None
     assert coord._hems_auth_failure_count == 5
+
+
+@pytest.mark.parametrize(
+    "old,changed,expected",
+    [
+        (ACCESS, False, ACCESS),
+        (OTHER, False, None),
+        (EXPIRED, False, None),
+        (ACCESS, True, None),
+    ],
+)
+async def test_cookie_only_refresh_keeps_only_same_session_access(
+    coordinator_factory, monkeypatch, old, changed, expected
+):
+    from custom_components.enphase_ev.api_models import AuthTokens
+
+    read = HemsRead(MANAGER, old)
+    coord = coordinator_factory(client=read.client)
+    coord._email = "user@example.invalid"
+    coord._stored_password = "synthetic"
+    cookie = read.client._cookie
+    coord._tokens = AuthTokens(cookie, "session", old, FUTURE)
+    refreshed = AuthTokens(cookie, "different" if changed else "session")
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.auth_refresh_runtime.async_authenticate",
+        AsyncMock(return_value=(refreshed, [])),
+    )
+    assert await coord.auth_refresh_runtime.async_run_auto_refresh()
+    assert coord._tokens.access_token == read.client._eauth == expected
+    assert read.client._h.get("e-auth-token") == expected
+    assert refreshed.token_expires_at == (FUTURE if expected else None)

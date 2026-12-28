@@ -421,6 +421,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self.credential_revision = 0
         self._vpp_ignored_live_token: str | None = None
         self._vpp_credential_diagnostics: dict[str, object] | None = None
+        self.hems_session_renewal: Callable[[int], Awaitable[bool]] | None = None
         self._hems_credential_diagnostics: dict[str, object] | None = None
         self._activation_token: str | None = None
         self.activation_auth_revision = 0
