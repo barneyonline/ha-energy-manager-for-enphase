@@ -5235,7 +5235,8 @@ async def test_charge_mode_write_outage_survives_reload_and_prunes(coordinator_f
 def settings_clock(monkeypatch):
     from custom_components.enphase_ev import evse_runtime
 
-    clock = SimpleNamespace(now=time.monotonic())
+    # Whole seconds keep deadline arithmetic exact when advancing the fake clock.
+    clock = SimpleNamespace(now=10_000.0)
     pending = {}
 
     def schedule(_hass, delay, callback):
@@ -5355,8 +5356,8 @@ async def test_settings_timer_lifecycle_and_backoff(
     cancel.assert_called_once()
     for scope in ("site", "scheduler"):
         runtime._schedule_settings_read(("mode", sn), 60)
-        coord._backoff_until = time.monotonic() + 200 if scope == "site" else None
-        coord._scheduler_backoff_until = time.monotonic() + 200
+        coord._backoff_until = settings_clock.now + 200 if scope == "site" else None
+        coord._scheduler_backoff_until = settings_clock.now + 200
         settings_clock.advance(60)
         await hass.async_block_till_done()
     coord.client.charge_mode.assert_not_awaited()
