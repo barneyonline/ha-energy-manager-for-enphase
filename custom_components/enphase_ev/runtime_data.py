@@ -115,6 +115,7 @@ class EnphaseRuntimeData:
             inventory_runtime is None
             or inventory_runtime.gateway_inventory_ready is not True
             or inventory_runtime.gateway_inventory_empty is not True
+            or inventory_runtime.gateway_inventory_expired
             or inventory_runtime.unverified_gateway_serials
             or getattr(coordinator, "_reload_core_pending", False)
         ):

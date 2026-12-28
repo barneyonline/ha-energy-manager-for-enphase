@@ -155,7 +155,7 @@ class LiveChargerPower:
     """One charger charging-power publication, independent of the site frame."""
 
     serial: str
-    watts: float
+    watts: float | None
     received_at: datetime
     phase_measurements: PhaseMeasurements | None = None
 

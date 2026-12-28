@@ -238,7 +238,7 @@ class LiveStatusRuntime:
             expiry.cancel()
         self._live_chargers[serial] = reading
         self._charger_expiry[serial] = asyncio.get_running_loop().call_later(
-            _LIVE_CHARGER_FRESHNESS_S,
+            self._live_power_freshness_s or _LIVE_CHARGER_FRESHNESS_S,
             self._expire_live_charger,
             serial,
         )

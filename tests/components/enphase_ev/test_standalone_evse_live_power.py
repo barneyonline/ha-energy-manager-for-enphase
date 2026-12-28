@@ -106,11 +106,26 @@ def test_invalid_or_missing_phase_measurements_are_not_invented():
     )
     assert frame.phase_measurements is None
     assert charger.phase_measurements is None
+
+
+def test_standalone_phase_only_readings_keep_totals_unknown():
+    now = datetime.now(timezone.utc)
+    _, frame, charger = standalone_evse.decode_evse_frame(
+        RANDOM_SERIAL, _payload(now, meter={"l1": -10}), now
+    )
+    assert frame.grid_w is None
+    assert frame.phase_measurements == {"l1": {"grid_w": -10}}
+    assert charger is None
+
+    _, frame, charger = standalone_evse.decode_evse_frame(
+        RANDOM_SERIAL, _payload(now, power_imp={"l2": 0}, ac_rms_v_imp={"l2": 230}), now
+    )
+    assert frame.grid_w is None
+    assert charger.watts is None
     assert (
-        standalone_evse.decode_evse_frame(
-            RANDOM_SERIAL, _payload(now, meter={"l1": 10}), now
-        )
-        is None
+        frame.phase_measurements
+        == charger.phase_measurements
+        == {"l2": {"charger_w": 0, "voltage_v": 230}}
     )
 
 
@@ -312,6 +327,41 @@ async def test_cancel_standalone_stream_releases_lease():
     assert not client.charger_monitoring_active
 
 
+@pytest.mark.parametrize("failure", ["deadline", "grid", "charger"])
+async def test_callback_error_surfaces_after_lease_cleanup(failure):
+    client = make_client()
+    client._json = AsyncMock(return_value={"data": AUTH})
+    client.start_live_stream = AsyncMock(return_value={"data": LEASE})
+    client.stop_live_stream = AsyncMock()
+    payload = _payload(datetime.now(timezone.utc), power_imp={"agg": 0})
+
+    @asynccontextmanager
+    async def subscription(*args, **kwargs):
+        packet = client._mqtt_packet(0x30, client._mqtt_string(TOPIC) + payload)
+        yield Mock(send_bytes=AsyncMock()), bytearray(packet)
+
+    client._mqtt_subscription = subscription
+    callbacks = {name: Mock() for name in ("deadline", "grid", "charger")}
+    error = ValueError("invalid entity update")
+    callbacks[failure].side_effect = error
+    ended = Mock()
+    with pytest.raises(RuntimeError, match="callback failed") as exc:
+        await standalone_evse.stream_standalone_evse(
+            client,
+            RANDOM_SERIAL,
+            callbacks["grid"],
+            ended,
+            callbacks["deadline"],
+            receive_charger=callbacks["charger"],
+            control_stream_active=lambda: False,
+        )
+    assert exc.value.__cause__ is error
+    ended.assert_called_once()
+    client.stop_live_stream.assert_awaited_once()
+    assert client._live_status_sessions.trial is None
+    assert not client.charger_monitoring_active
+
+
 def _confirm_standalone(coord):
     """Reproduce a standalone site's independently confirmed inventories."""
     coord._devices_inventory_ready = False
@@ -329,6 +379,7 @@ def _confirm_standalone(coord):
         ("complete_dashboard", ("standalone_evse", RANDOM_SERIAL)),
         ("gateway", ("gateway", "gateway")),
         ("envoy_bucket", (None, None)),
+        ("expired_empty", (None, None)),
         ("unknown_gateway", (None, None)),
         ("nonempty_gateway", (None, None)),
         ("unverified_gateway", (None, None)),
@@ -356,6 +407,8 @@ def test_route_selection(coordinator_factory, monkeypatch, case, expected):
         )
     elif case == "envoy_bucket":
         monkeypatch.setattr(coord.inventory_view, "has_type", lambda _: True)
+    elif case == "expired_empty":
+        coord.inventory_runtime._gateway_inventory_verified_until = 0
     elif case == "unknown_gateway":
         coord.inventory_runtime._gateway_inventory_observed = False
         coord.inventory_runtime._dashboard_inventory_observed = True
@@ -528,6 +581,61 @@ async def test_standalone_runtime_uses_grid_listener_and_stops_on_gateway_discov
         assert "phase_measurements" not in charger_sensor.extra_state_attributes
     finally:
         await runtime.live_status.async_stop()
+        remove_charger()
+        remove()
+
+
+async def test_grid_only_updates_do_not_extend_charger_freshness(
+    hass, coordinator_factory, monkeypatch, advance_enphase_loop_time
+):
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    runtime = EnphaseRuntimeData(coord)
+    runtime.configure_live_meters(battery=False, consumption=False, grid=False)
+    live = runtime.live_status
+    remove = live.subscribe(
+        "grid_power", Mock(), Mock(return_value=None), entity_id=lambda: "sensor.grid"
+    )
+    remove_charger = live.subscribe_charger(RANDOM_SERIAL, Mock())
+    sensor = EnphasePowerSensor(coord, RANDOM_SERIAL)
+    sensor._charger_live_status = live
+    ready = asyncio.Event()
+
+    async def stream(client, serial, receive, ended, set_deadline, **kwargs):
+        now = datetime.now(timezone.utc)
+        _, frame, charger = standalone_evse.decode_evse_frame(
+            serial, _payload(now, power_imp={"l1": 700}), now
+        )
+        receive(frame)
+        kwargs["receive_charger"](charger)
+        ready.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.runtime_data.stream_standalone_evse", stream
+    )
+    try:
+        assert runtime.start_live_power(hass)
+        await asyncio.wait_for(ready.wait(), 1)
+        assert sensor.native_value is None
+        assert sensor.extra_state_attributes["phase_measurements"] == {
+            "l1": {"charger_w": 700}
+        }
+        advance_enphase_loop_time(10)
+        now = datetime.now(timezone.utc)
+        _, frame, _ = standalone_evse.decode_evse_frame(
+            RANDOM_SERIAL, _payload(now, meter={"agg": 100}), now
+        )
+        live._queue_frame(asyncio.get_running_loop(), frame)
+        advance_enphase_loop_time(6)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert live.live_power_active
+        assert live.snapshot.grid_w == 100
+        assert live.charger_reading(RANDOM_SERIAL, idle_reported_at_ts=None) is None
+        assert "phase_measurements" not in sensor.extra_state_attributes
+    finally:
+        await live.async_stop()
         remove_charger()
         remove()
 

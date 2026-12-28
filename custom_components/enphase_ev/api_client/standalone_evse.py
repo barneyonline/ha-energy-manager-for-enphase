@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing, suppress
 from datetime import datetime, timezone
 from functools import partial
 import json
@@ -96,15 +96,17 @@ def decode_evse_frame(
         return None
     grid = _measurement(data, "meter", "agg", EXTREME_SITE_POWER_W)
     power = _measurement(data, "power_imp", "agg", 25_000)
+    if power is not None and power < 0:
+        power = None
+    phases = _phase_measurements(data, _SITE_PHASE_FIELDS)
+    if grid is None and power is None and phases is None:
+        return None
+    charger_phases = _phase_measurements(data, _CHARGER_PHASE_FIELDS)
     charger = (
-        LiveChargerPower(
-            serial, power, now, _phase_measurements(data, _CHARGER_PHASE_FIELDS)
-        )
-        if power is not None and power >= 0
+        LiveChargerPower(serial, power, now, charger_phases)
+        if power is not None or charger_phases is not None
         else None
     )
-    if grid is None and charger is None:
-        return None
     frame = LiveStatusFrame(
         None,
         None,
@@ -112,7 +114,7 @@ def decode_evse_frame(
         None,
         None,
         now,
-        phase_measurements=_phase_measurements(data, _SITE_PHASE_FIELDS),
+        phase_measurements=phases,
     )
     return timestamp, frame, charger
 
@@ -137,6 +139,29 @@ async def stream_standalone_evse(
     control_stream_active: Callable[[], bool],
 ) -> None:
     """Use the EVSE authorizer and lease, with the shared MQTT transport."""
+    events = _standalone_events(client, serial, stream_ended, control_stream_active)
+    async with aclosing(events):
+        async for event in events:
+            try:
+                if isinstance(event, float):
+                    set_deadline(event)
+                else:
+                    frame, charger = event
+                    receive(frame)
+                    if charger is not None:
+                        receive_charger(charger)
+            except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
+                # LiveStatusRuntime treats these exceptions as transport failures.
+                raise RuntimeError("Standalone Live Power callback failed") from err
+
+
+async def _standalone_events(
+    client: EnphaseEVClient,
+    serial: str,
+    stream_ended: Callable[[], None],
+    control_stream_active: Callable[[], bool],
+) -> AsyncGenerator[float | tuple[LiveStatusFrame, LiveChargerPower | None]]:
+    """Yield the lease deadline followed by decoded readings from the transport."""
     sessions = client._live_status_sessions
     if (
         not _SERIAL.fullmatch(serial)
@@ -197,7 +222,7 @@ async def stream_standalone_evse(
             deadline = min(deadline, loop.time() + duration)
             timeout.reschedule(deadline)
             sessions.charger_monitoring_until = deadline
-            set_deadline(deadline)
+            yield deadline
             async with client._mqtt_subscription(
                 endpoint,
                 topic,
@@ -230,9 +255,7 @@ async def stream_standalone_evse(
                             ):
                                 continue
                             last_timestamp = timestamp
-                            receive(frame)
-                            if charger is not None:
-                                receive_charger(charger)
+                            yield frame, charger
                         if loop.time() >= next_ping:
                             await ws.send_bytes(client._mqtt_pingreq_packet())
                             next_ping = loop.time() + _KEEPALIVE_S
