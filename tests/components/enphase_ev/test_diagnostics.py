@@ -16,7 +16,12 @@ from homeassistant.helpers import device_registry as dr
 
 from custom_components.enphase_ev import diagnostics
 from custom_components.enphase_ev.energy import SiteEnergyFlow
-from custom_components.enphase_ev.const import DOMAIN
+from custom_components.enphase_ev.const import (
+    AUTH_APP_SETTING,
+    AUTH_RFID_SETTING,
+    DEFAULT_CHARGE_LEVEL_SETTING,
+    DOMAIN,
+)
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
 
@@ -2598,3 +2603,131 @@ async def test_backup_history_diagnostic_reason(
     assert failure["reason"] == reason
     assert failure["retry_utc"]
     assert "private" not in json.dumps(entry, default=str)
+
+
+async def test_charger_config_diagnostics(hass, config_entry, coordinator_factory):
+    """Report only selected readback fields, even before a setting settles."""
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    runtime = coord.evse_runtime
+    coord.client.charger_config = AsyncMock(
+        return_value=[
+            {
+                "key": DEFAULT_CHARGE_LEVEL_SETTING,
+                "value": None,
+                "reqValue": "16",
+                "status": 2,
+                "serial": sn,
+                "message": "private-content",
+            },
+            {"key": "private-content", "value": 42},
+        ]
+    )
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {
+                "key": AUTH_APP_SETTING,
+                "value": "disabled",
+                "reqValue": "enabled",
+                "status": 2,
+            },
+            {"key": AUTH_RFID_SETTING, "value": True, "status": 1},
+        ]
+    )
+    await runtime.async_get_charger_config(sn, keys=[DEFAULT_CHARGE_LEVEL_SETTING])
+    await runtime.async_get_auth_settings(sn)
+    diag = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    rows = diag["coordinator"]["evse"]["charger_config"]
+    assert len(rows) == 1
+    assert rows[0]["serial"] == "**REDACTED**"
+    assert sn not in json.dumps(rows)
+    assert "private-content" not in json.dumps(diag)
+    settings = rows[0]["settings"]
+    for reading in settings.values():
+        assert reading.pop("age_seconds") >= 0
+    assert settings == {
+        DEFAULT_CHARGE_LEVEL_SETTING: {
+            "returned": True,
+            "value": None,
+            "reqValue": "16",
+            "status": 2,
+        },
+        AUTH_APP_SETTING: {
+            "returned": True,
+            "value": "disabled",
+            "reqValue": "enabled",
+            "status": 2,
+        },
+        AUTH_RFID_SETTING: {"returned": True, "value": True, "status": 1},
+    }
+    coord.client.charger_config.assert_awaited_once()
+    coord.client.charger_auth_settings.assert_awaited_once()
+    settings[DEFAULT_CHARGE_LEVEL_SETTING]["value"] = 99
+    assert (
+        coord.evse_diagnostics_payloads()["charger_config"][0]["settings"][
+            DEFAULT_CHARGE_LEVEL_SETTING
+        ]["value"]
+        is None
+    )
+
+
+async def test_charger_config_diagnostics_invalid_and_missing(coordinator_factory):
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    runtime = coord.evse_runtime
+    coord.client.charger_config = AsyncMock(
+        side_effect=[
+            [
+                {
+                    "key": DEFAULT_CHARGE_LEVEL_SETTING,
+                    "value": 16,
+                    "reqValue": None,
+                    "status": "1",
+                }
+            ],
+            [{"key": "phase_switch_config", "value": "3"}],
+            [
+                {
+                    "key": DEFAULT_CHARGE_LEVEL_SETTING,
+                    "value": "private-content",
+                    "reqValue": 123456789,
+                    "status": {"secret": sn},
+                }
+            ],
+            [],
+        ]
+    )
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[
+            {
+                "key": AUTH_APP_SETTING,
+                "value": "private-content",
+                "reqValue": 0,
+                "status": 1,
+            }
+        ]
+    )
+
+    def read():
+        return coord.evse_diagnostics_payloads()["charger_config"][0]["settings"]
+
+    await runtime.async_get_charger_config(sn, keys=[DEFAULT_CHARGE_LEVEL_SETTING])
+    await runtime.async_get_charger_config(sn, keys=["phase_switch_config"])
+    assert read()[DEFAULT_CHARGE_LEVEL_SETTING]["value"] == 16
+    assert read()[DEFAULT_CHARGE_LEVEL_SETTING]["reqValue"] is None
+    assert read()[DEFAULT_CHARGE_LEVEL_SETTING]["status"] == "1"
+    await runtime.async_get_auth_settings(sn)
+    assert read()[AUTH_APP_SETTING]["value"] == "**REDACTED**"
+    assert read()[AUTH_APP_SETTING]["reqValue"] == 0
+    assert read()[AUTH_RFID_SETTING]["returned"] is False
+    runtime.state._charger_config_cache.clear()
+    await runtime.async_get_charger_config(sn, keys=[DEFAULT_CHARGE_LEVEL_SETTING])
+    for field in ("value", "reqValue", "status"):
+        assert read()[DEFAULT_CHARGE_LEVEL_SETTING][field] == "**REDACTED**"
+    runtime.state._charger_config_cache.clear()
+    await runtime.async_get_charger_config(sn, keys=[DEFAULT_CHARGE_LEVEL_SETTING])
+    assert read()[DEFAULT_CHARGE_LEVEL_SETTING]["returned"] is False
+    assert "value" not in read()[DEFAULT_CHARGE_LEVEL_SETTING]
+    runtime.state.prune(set())
+    assert coord.evse_diagnostics_payloads()["charger_config"] == []

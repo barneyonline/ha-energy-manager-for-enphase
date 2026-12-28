@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -370,6 +371,27 @@ class _AmpRestartIntent:
 
     requested_amps: int | None
     owner: object | None = None
+
+
+_AUTH_ENABLED = frozenset({"true", "1", "yes", "y", "enabled", "enable", "on"})
+_AUTH_DISABLED = frozenset({"false", "0", "no", "n", "disabled", "disable", "off", ""})
+_AUTH_VALUES = _AUTH_ENABLED | _AUTH_DISABLED
+
+
+def _diagnostic_setting_value(key: str, field: str, value: object) -> object:
+    """Keep only bounded setting scalars, never arbitrary cloud text or objects."""
+    if value is None:
+        return None
+    if field == "status" or key == DEFAULT_CHARGE_LEVEL_SETTING:
+        if isinstance(value, (str, int, float)) and re.fullmatch(
+            r"[0-9]{1,3}(?:\.0)?", str(value)
+        ):
+            return value
+    elif isinstance(value, (bool, int, float)) and value in (0, 1):
+        return value
+    elif isinstance(value, str) and value.lower() in _AUTH_VALUES:
+        return value
+    return "**REDACTED**"
 
 
 class AuthSettings(NamedTuple):
@@ -2993,6 +3015,7 @@ class EvseRuntime:
         app_supported = False
         app_pending = False
         rfid_supported = False
+        app_row = rfid_row = None
 
         def _coerce(value: object) -> bool | None:
             if value is None:
@@ -3003,26 +3026,9 @@ class EvseRuntime:
                 return value != 0
             if isinstance(value, str):
                 normalized = value.strip().lower()
-                if normalized in (
-                    "true",
-                    "1",
-                    "yes",
-                    "y",
-                    "enabled",
-                    "enable",
-                    "on",
-                ):
+                if normalized in _AUTH_ENABLED:
                     return True
-                if normalized in (
-                    "false",
-                    "0",
-                    "no",
-                    "n",
-                    "disabled",
-                    "disable",
-                    "off",
-                    "",
-                ):
+                if normalized in _AUTH_DISABLED:
                     return False
             return None
 
@@ -3048,10 +3054,12 @@ class EvseRuntime:
                     raw = False
                 enabled = None if pending else _coerce(raw)
                 if key == AUTH_APP_SETTING:
+                    app_row = item
                     app_pending = app_pending or pending
                     app_supported = True
                     app_enabled = enabled
                 elif key == AUTH_RFID_SETTING:
+                    rfid_row = item
                     rfid_supported = True
                     rfid_enabled = enabled
         # A read predating either write must not replace the shared auth cache.
@@ -3062,6 +3070,8 @@ class EvseRuntime:
             )
         ):
             return None
+        self._record_config_read(sn, AUTH_APP_SETTING, app_row)
+        self._record_config_read(sn, AUTH_RFID_SETTING, rfid_row)
         if not app_supported and not rfid_supported:
             self.state._auth_read_failures[sn] = "invalid"
             return None
@@ -3110,6 +3120,34 @@ class EvseRuntime:
             if self.phase_switching_supported(sn)
             else CHARGER_CONFIG_CACHE_TTL
         )
+
+    def _record_config_read(
+        self, sn: str, key: str, row: Mapping[str, object] | None
+    ) -> None:
+        """Distinguish an omitted setting, an absent field and explicit null."""
+        fields: dict[str, object] = {"returned": row is not None}
+        if row is not None:
+            for field in ("value", "reqValue", "status"):
+                if field in row:
+                    fields[field] = _diagnostic_setting_value(key, field, row[field])
+        self.state._config_diagnostics.setdefault(sn, {})[key] = (
+            fields,
+            time.monotonic(),
+        )
+
+    def charger_config_diagnostics(self) -> list[dict[str, object]]:
+        """Return detached observations from existing reads, grouped by charger."""
+        now = time.monotonic()
+        return [
+            {
+                "serial": sn,
+                "settings": {
+                    key: {**fields, "age_seconds": max(0, int(now - observed))}
+                    for key, (fields, observed) in settings.items()
+                },
+            }
+            for sn, settings in sorted(self.state._config_diagnostics.items())
+        ]
 
     def _fresh_charger_config(self, sn: str, now: float) -> dict[str, object]:
         """Keep negative cache entries so missing settings do not trigger retries."""
@@ -3221,6 +3259,7 @@ class EvseRuntime:
         previous, observed = self.state._charger_config_cache.get(sn, ({}, now))
         merged = dict(previous)
         returned_keys: set[str] = set()
+        default_row = None
         for item in settings:
             if not isinstance(item, dict):
                 continue
@@ -3231,6 +3270,8 @@ class EvseRuntime:
                 continue
             if key_text not in seen:
                 continue
+            if key_text == DEFAULT_CHARGE_LEVEL_SETTING:
+                default_row = item
             if key_text == PHASE_SWITCH_CONFIG_SETTING:
                 # Conflicting duplicate rows cannot establish a settled value.
                 if key_text in returned_keys:
@@ -3245,6 +3286,8 @@ class EvseRuntime:
                 merged[key_text] = item.get("reqValue")
             else:
                 merged[key_text] = _MISSING_CHARGER_CONFIG_VALUE
+        if DEFAULT_CHARGE_LEVEL_SETTING in seen:
+            self._record_config_read(sn, DEFAULT_CHARGE_LEVEL_SETTING, default_row)
         for key in seen:
             if key not in returned_keys:
                 merged[key] = _MISSING_CHARGER_CONFIG_VALUE
