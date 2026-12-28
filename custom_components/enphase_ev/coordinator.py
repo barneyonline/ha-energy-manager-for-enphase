@@ -8046,6 +8046,13 @@ class EnphaseCoordinator(
     def battery_ai_grid_controls_managed(self) -> bool:
         return self.battery_runtime.ai_grid_controls_managed
 
+    def battery_ai_grid_control_read_only(self, family: AIGridControl) -> bool:
+        """Keep AI-managed controls locked unless the site grants an exception."""
+        return (
+            self.battery_ai_optimisation_blocks_writes
+            and not self.battery_runtime.ai_grid_toggle_writable(family)
+        )
+
     def battery_ai_managed_grid_control_state(
         self, family: AIGridControl
     ) -> bool | None:
