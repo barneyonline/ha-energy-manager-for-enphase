@@ -1923,6 +1923,12 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_activation_surface.async_get_activation_record(self)
 
+    async def async_get_activation_profile_status(
+        self,
+    ) -> tuple[str, str, str | None] | None:
+        """Read the provisioned gateway's current profile for display."""
+        return await api_activation_surface.async_get_activation_profile_status(self)
+
     async def async_get_activation_device_list(self) -> JsonDict:
         "Return Activation device inventory and current grid-profile status."
 

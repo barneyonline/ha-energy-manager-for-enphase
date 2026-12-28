@@ -24,6 +24,7 @@ from ..log_redaction import (
     redact_site_id,
     redact_text,
 )
+from . import export_limit_surface
 from .errors import (
     ActivationAccessDenied,
     ActivationReadDeferred,
@@ -458,17 +459,75 @@ async def _with_activation_read_retry[ResponseT](
 async def async_get_activation_record(self: EnphaseEVClient) -> JsonDict:
     """Return the cloud Activation record for this site."""
 
-    url = (
-        f"{BASE_URL}/service/activation_backend/api/gateway/v4/"
-        f"activations/{self._site}"
-    )
-    return await self._activation_json(
+    url = f"{BASE_URL}/service/activation_backend_ms/api/v4/activations/{self._site}"
+    record = await self._activation_json(
         "GET",
         url,
         params={"expand": "owner,host"},
         headers=self._activation_headers,
         retry_family="legacy",
     )
+    if any(
+        str(record[key]) != str(self._site)
+        for key in ("system_id", "site_id")
+        if key in record
+    ):
+        raise OptionalEndpointUnavailable("Activation record belongs to another site")
+    # Site defaults can disagree with the only provisioned gateway. Preserve
+    # nested device records and the inventory needed for write validation.
+    return {
+        key: value for key, value in record.items() if key not in _SITE_PROFILE_FIELDS
+    }
+
+
+_SITE_PROFILE_FIELDS = frozenset(
+    {
+        "grid_profile",
+        "grid_profile_id",
+        "gridProfileId",
+        "current_grid_profile_id",
+        "currentGridProfileId",
+        "grid_profile_name",
+        "gridProfileName",
+        "current_grid_profile_name",
+        "currentGridProfileName",
+        "requested_profile",
+        "requested_profile_name",
+        "requested_grid_profile_id",
+        "requestedGridProfileId",
+        "requested_grid_profile_name",
+        "requestedGridProfileName",
+        "requested_profile_id",
+    }
+)
+
+
+async def async_get_activation_profile_status(
+    self: EnphaseEVClient,
+) -> tuple[str, str, str | None] | None:
+    """Return display data only. Never expose status as write acknowledgement."""
+    if not self._activation_token:
+        return None
+    path = export_limit_surface.gateway_status_path(str(self._site))
+    payload = await _with_activation_read_retry(
+        self,
+        export_limit_surface._ACTIVATION_API + path,
+        "legacy",
+        lambda: export_limit_surface._read_activation_json(self, path, "grid profile"),
+    )
+    if (
+        isinstance(payload, dict)
+        and isinstance(payload.get("envoys"), list)
+        and len(payload["envoys"]) > 1
+    ):
+        # Keep using the device list for multi-gateway installations.
+        return None
+    gateway = export_limit_surface.verified_gateway_row(payload, str(self._site))
+    profile_id = gateway.get("grid_profile_id")
+    if not isinstance(profile_id, str) or not profile_id.strip():
+        return None
+    name = gateway.get("grid_profile_name")
+    return gateway["serial_number"], profile_id, name if isinstance(name, str) else None
 
 
 async def async_get_activation_device_list(self: EnphaseEVClient) -> JsonDict:

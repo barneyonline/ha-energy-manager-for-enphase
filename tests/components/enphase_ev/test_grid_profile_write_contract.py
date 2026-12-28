@@ -3570,3 +3570,38 @@ async def test_grid_does_not_repeat_settings_bootstrap_during_provider_cooldown(
     assert not runtime.installer_access_confirmed
     assert coordinator.failures[-1][1] is throttle
     assert not runtime.settings_fallback_available
+
+
+async def test_portal_display_never_confirms_pending_change(
+    grid_profile_coordinator_factory,
+):
+    client = _FakeGridProfileClient()
+    coord = grid_profile_coordinator_factory(serials=[], client=client)
+    _set_grid_profile_gateway_inventory(coord, GATEWAY_SERIAL)
+    runtime = GridProfileRuntime(coord)
+    coord.grid_profile_runtime = runtime
+    runtime._start_pending_refresh = Mock()
+    client.async_get_activation_profile_status = AsyncMock(
+        return_value=(GATEWAY_SERIAL, "agf:common", "Current")
+    )
+    await runtime.async_refresh(force=True)
+    assert runtime.current_profile_display() == "Current"
+    assert client.activation_device_requests == 0
+    client.async_get_activation_profile_status.return_value = (
+        GATEWAY_SERIAL,
+        "agf:export",
+        "Target",
+    )
+    status = {"serial_num": GATEWAY_SERIAL, "selected_profile_id": "agf:export"}
+    client.async_get_activation_device_list = AsyncMock(
+        return_value={"devices": [status]}
+    )
+    await runtime.async_apply_grid_profile("agf:export", region_code="VIC")
+    assert runtime.pending_profile_id == "agf:export"
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.pending_profile_id == "agf:export"
+    status["requested_profile_id"] = None
+    await runtime.async_refresh_device_status(force=True)
+    assert runtime.pending_profile_id is None
+    client.async_get_activation_profile_status.assert_awaited_once()
+    assert len(client.apply_requests) == 1

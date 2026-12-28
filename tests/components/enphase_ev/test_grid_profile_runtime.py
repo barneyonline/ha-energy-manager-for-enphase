@@ -546,7 +546,7 @@ async def test_activation_api_helpers_use_cloud_payloads() -> None:
     activation_record = calls[1]
     assert activation_record[0] == "GET"
     assert activation_record[1].endswith(
-        "/service/activation_backend/api/gateway/v4/activations/3381244"
+        "/service/activation_backend_ms/api/v4/activations/3381244"
     )
     assert activation_record[2]["params"] == {"expand": "owner,host"}
     assert activation_record[2]["headers"]["Authorization"] == "Bearer TOKEN"
@@ -810,6 +810,9 @@ class _FakeGridProfileClient:
     async def async_get_activation_record(self) -> dict[str, object]:
         self.activation_record_requests += 1
         return self.activation_record
+
+    async def async_get_activation_profile_status(self):
+        return None
 
     async def async_get_activation_device_list(self) -> dict[str, object]:
         self.activation_device_requests += 1
@@ -3636,3 +3639,63 @@ async def test_failed_settings_refresh_still_requires_verified_status_after_rest
     await runtime.async_refresh_device_status(force=True)
     assert runtime.support_state == SUPPORT_UNAVAILABLE
     assert not runtime.installer_access_ever_confirmed
+
+
+async def test_profile_status_requires_consistent_provisioning(monkeypatch):
+    from custom_components.enphase_ev.api_client import export_limit_surface
+
+    client = _make_api_client()
+    assert await client.async_get_activation_profile_status() is None
+    client._activation_token = "manager"
+    gateway = {"serial_number": "test-envoy", "envoy_id": 200, "status": "normal"}
+    payload = {
+        "envoys": [gateway],
+        "envoy_serial_numbers": ["test-envoy"],
+        "provisioned_envoys": [{"envoy_serial_number": "test-envoy"}],
+    }
+    monkeypatch.setattr(
+        export_limit_surface, "_read_activation_json", AsyncMock(return_value=payload)
+    )
+    assert await client.async_get_activation_profile_status() is None
+    gateway["grid_profile_id"] = "agf:exact"
+    assert await client.async_get_activation_profile_status() == (
+        "test-envoy",
+        "agf:exact",
+        None,
+    )
+    payload["envoys"] = [gateway, gateway]
+    assert await client.async_get_activation_profile_status() is None
+    payload["envoys"] = [gateway]
+    payload["envoy_serial_numbers"] = ["other"]
+    with pytest.raises(OptionalEndpointUnavailable):
+        await client.async_get_activation_profile_status()
+    client._activation_json = AsyncMock(return_value={"system_id": "other"})
+    with pytest.raises(OptionalEndpointUnavailable):
+        await client.async_get_activation_record()
+
+
+async def test_portal_profile_survives_metadata_outage_but_not_inventory_change():
+    client = _FakeGridProfileClient()
+    client.async_get_activation_record = AsyncMock(
+        side_effect=aiohttp.ClientResponseError(None, (), status=503)
+    )
+    client.async_get_activation_profile_status = AsyncMock(
+        return_value=("gateway", "agf:current", "Current")
+    )
+    coordinator = _FakeCoordinator(client)
+    coordinator.inventory_view.verified_primary_gateway_identity = lambda: (
+        "gateway",
+        False,
+    )
+    runtime = GridProfileRuntime(coordinator)
+    await runtime.async_refresh(force=True, load_profiles=False)
+    assert runtime.current_profile_display() == "Current"
+    assert runtime.current_profile_available
+    assert coordinator.failures[0][0] == ACTIVATION_GRID_PROFILE_RECORD_FAMILY
+    coordinator.inventory_view.verified_primary_gateway_identity = lambda: (
+        "other",
+        False,
+    )
+    await runtime.async_refresh_device_status(force=True)
+    assert not runtime.current_profile_available
+    assert client.activation_device_requests == 0

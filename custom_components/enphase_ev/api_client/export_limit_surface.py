@@ -469,12 +469,19 @@ async def _fetch_activation_json(
         raise OptionalEndpointUnavailable("Invalid Activation response") from None
 
 
+def gateway_status_path(site: str) -> str:
+    """Use the same Activation inventory query for both gateway reads."""
+    return (
+        f"/api/gateway/v4/systems/{site}/status"
+        "?exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en"
+    )
+
+
 async def read_gateway_status(client: EnphaseEVClient) -> dict[str, object]:
-    """Read the single provisioned gateway using Activation's independent status API."""
+    """Expose only verified identity to Export Limit."""
     payload = await _read_activation_json(
         client,
-        f"/api/gateway/v4/systems/{client._site}/status"
-        "?exclude=integrator_gateways,arrays,battery_arrays,enstore_orders&locale=en",
+        gateway_status_path(str(client._site)),
         "gateway identity",
     )
     return parse_gateway_status(payload, str(client._site))
@@ -491,6 +498,16 @@ def _inactive_gateway(record: dict[str, Any]) -> bool:
 
 
 def parse_gateway_status(payload: Any, site_id: str) -> dict[str, object]:
+    """Keep the Export Limit identity contract independent of profile display."""
+    gateway = verified_gateway_row(payload, site_id)
+    return {
+        "envoys": [
+            {"id": gateway["envoy_id"], "serial_number": gateway["serial_number"]}
+        ]
+    }
+
+
+def verified_gateway_row(payload: Any, site_id: str) -> dict[str, Any]:
     """Require consistent inventory, provisioning and status before using the ID."""
     try:
         envoys = payload["envoys"]
@@ -536,7 +553,7 @@ def parse_gateway_status(payload: Any, site_id: str) -> dict[str, object]:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise OptionalEndpointUnavailable("Unverified Activation gateway") from None
-    return {"envoys": [{"id": gateway_id, "serial_number": serial}]}
+    return gateway
 
 
 async def read_settings(client: EnphaseEVClient) -> object:

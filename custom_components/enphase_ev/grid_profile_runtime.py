@@ -1831,6 +1831,32 @@ class GridProfileRuntime:
         intent_at_start = writes.pending
         started_after_submission = not writes.submitting
         try:
+            if intent_at_start is None:
+                profile = await self._async_read_activation_data(
+                    self.client.async_get_activation_profile_status,
+                    can_dispatch=self._legacy_read_can_dispatch,
+                    still_requested=lambda: writes.pending is None,
+                )
+                if profile is not None:
+                    serial, profile_id, name = profile
+                    primary, ambiguous = self._profile_gateway_identity()
+                    if ambiguous or primary != serial:
+                        raise OptionalEndpointUnavailable(
+                            "Activation gateway does not match inventory"
+                        )
+                    # Only the legacy device list can prove a pending request
+                    # settled or provide independent claims for write admission.
+                    self._active_legacy_gateways = None
+                    self._verified_primary_status = _VerifiedPrimaryStatus(
+                        serial,
+                        profile_id,
+                        _clean_text(name),
+                        getattr(self.client, "credential_revision", None),
+                    )
+                    self._settings_fallback = None
+                    self._device_status_denied_revision = None
+                    self._device_status_failed = False
+                    return True
             devices = await self._async_read_activation_data(
                 self.client.async_get_activation_device_list,
                 can_dispatch=self._legacy_read_can_dispatch,
@@ -1844,10 +1870,15 @@ class GridProfileRuntime:
                 self._device_status_denied_revision = getattr(
                     self.client, "credential_revision", 0
                 )
-            if _is_activation_server_error(err) or status_denied:
+            invalid_status = _is_activation_server_error(err) or (
+                intent_at_start is None
+                and isinstance(err, OptionalEndpointUnavailable)
+                and not status_denied
+            )
+            if invalid_status or status_denied:
                 self._verified_primary_status = None
                 self._device_gateway_ensembles.clear()
-            if _is_activation_server_error(err):
+            if invalid_status:
                 self._device_status_failed = True
             raise
         self._device_status_denied_revision = None

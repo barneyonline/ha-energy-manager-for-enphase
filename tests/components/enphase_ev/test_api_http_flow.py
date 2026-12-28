@@ -615,13 +615,17 @@ async def test_activation_record_requires_an_object():
         await client.async_get_activation_record()
 
 
+@pytest.mark.parametrize("portal", [False, True])
 async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
-    monkeypatch, loopback_sockets
+    monkeypatch, loopback_sockets, portal
 ):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
 
-    from custom_components.enphase_ev.api_client import activation_surface
+    from custom_components.enphase_ev.api_client import (
+        activation_surface,
+        export_limit_surface,
+    )
     from custom_components.enphase_ev.grid_profile_runtime import (
         SUPPORT_UNKNOWN,
         GridProfileRuntime,
@@ -641,6 +645,11 @@ async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
     app.router.add_get("/{path:.*}", respond)
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         monkeypatch.setattr(
+            export_limit_surface,
+            "_ACTIVATION_API",
+            str(server.make_url("/")).rstrip("/"),
+        )
+        monkeypatch.setattr(
             activation_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
         )
         client = api.EnphaseEVClient(
@@ -650,7 +659,7 @@ async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
             "session=fixture-old",
             cookie_header_session=session,
         )
-        client._activation_token = "old.header.signature"
+        client._activation_token = "old.header.signature" if portal else None
         client.async_prepare_activation_auth = AsyncMock(return_value=True)
         coordinator = _FakeCoordinator(client)
         runtime = GridProfileRuntime(coordinator)
@@ -664,7 +673,7 @@ async def test_grid_superseded_status_rejection_leaves_new_credentials_alone(
             await status
 
         assert client._activation_token == "new.header.signature"
-        client.async_prepare_activation_auth.assert_awaited_once_with(force=False)
+        assert client.async_prepare_activation_auth.await_count == (2 if portal else 1)
         assert runtime.support_state == SUPPORT_UNKNOWN
         assert coordinator.failures == []
 
@@ -862,9 +871,7 @@ async def test_activation_reference_retry_is_shared_and_endpoint_specific(
 
     app = web.Application()
     app.router.add_get("/reference", throttled)
-    app.router.add_get(
-        "/service/activation_backend/api/gateway/v4/activations/123", record
-    )
+    app.router.add_get("/service/activation_backend_ms/api/v4/activations/123", record)
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
         monkeypatch.setattr(
             activation_surface,
@@ -4679,3 +4686,90 @@ async def test_activation_settings_bootstrap_preserves_retry_before_body(
                 assert requests == ["GET"]
         finally:
             release.set()
+
+
+async def test_grid_portal_reads_use_separate_credentials_and_ignore_site_defaults(
+    monkeypatch, loopback_sockets
+):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from custom_components.enphase_ev.api_client import (
+        activation_surface,
+        export_limit_surface,
+    )
+    from custom_components.enphase_ev.grid_profile_runtime import GridProfileRuntime
+    from .test_grid_profile_runtime import _FakeCoordinator
+
+    metadata = "/service/activation_backend_ms/api/v4/activations/123"
+    exchange = "/api/v4/oauth2_token"
+    status = "/api/gateway/v4/systems/123/status"
+    calls = []
+    record = {
+        "system_id": 123,
+        "address": {"country": "AU", "state": "VIC"},
+        "grid_profile": "agf:site",
+        "requested_profile": "agf:site",
+        "envoy_serial_numbers": ["test-envoy"],
+        "provisioned_envoys": [{"envoy_serial_number": "test-envoy"}],
+    }
+    gateway = {
+        "serial_number": "test-envoy",
+        "envoy_id": 200,
+        "status": "normal",
+        "grid_profile_id": "agf:gateway",
+        "grid_profile_name": "Gateway profile",
+        "requested_profile_id": None,
+        "ensemble_envoy": True,
+    }
+
+    async def respond(request):
+        calls.append(request.path)
+        if request.path == metadata:
+            assert request.query["expand"] == "owner,host"
+            assert request.headers["Authorization"] == "Bearer manager"
+            return web.json_response(record)
+        assert not request.cookies
+        if request.path == exchange:
+            assert (
+                request.headers["Authorization"]
+                == request.headers["enlm-token"]
+                == "manager"
+            )
+            return web.Response(text="one.two.three")
+        assert request.path == status
+        assert request.headers["Authorization"] == "Bearer one.two.three"
+        assert "enlm-token" not in request.headers
+        return web.json_response({**record, "envoys": [gateway]})
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", respond)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        origin = str(server.make_url("/")).rstrip("/")
+        monkeypatch.setattr(activation_surface, "BASE_URL", origin)
+        monkeypatch.setattr(export_limit_surface, "_ACTIVATION_API", origin)
+        client = api.EnphaseEVClient(
+            session, "123", "saved", "session=local", cookie_header_session=session
+        )
+        client._activation_token = "manager"
+        client.async_prepare_activation_auth = AsyncMock(return_value=True)
+        client.async_get_activation_reference_data = AsyncMock(
+            return_value={"country_regions": {}}
+        )
+        coordinator = _FakeCoordinator(client)
+        coordinator.inventory_view.verified_primary_gateway_identity = lambda: (
+            "test-envoy",
+            False,
+        )
+        runtime = GridProfileRuntime(coordinator)
+        await runtime.async_refresh(force=True, load_profiles=False)
+        assert calls == [metadata, exchange, status]
+        assert runtime.current_profile_display() == "Gateway profile"
+        assert runtime.current_profile_attributes()["profile_id"] == "agf:gateway"
+        assert runtime.requested_profile_id is None
+        assert runtime.current_profile_id is None
+        assert not runtime.gateway_targets
+        assert runtime.apply_gateway_serial is None
+        assert await client.async_get_export_limit_gateway() == {
+            "envoys": [{"id": 200, "serial_number": "test-envoy"}]
+        }

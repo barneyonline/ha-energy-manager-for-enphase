@@ -438,6 +438,7 @@ async def test_grid_profile_sensor_discovers_settings_fallback_on_runtime_update
     for method in (
         "async_get_activation_reference_data",
         "async_get_activation_record",
+        "async_get_activation_profile_status",
         "async_get_activation_device_list",
     ):
         monkeypatch.setattr(

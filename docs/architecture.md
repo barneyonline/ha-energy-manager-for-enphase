@@ -333,12 +333,22 @@ config-entry migration enables the option only when an existing Current Grid
 Profile entity demonstrates prior use.
 When enabled, the Grid Profile Control menu remains visible during discovery
 failures. The current reference and catalog APIs supply region and discovery data.
+The Activation record comes from `activation_backend_ms`. Its site-level profile
+defaults can differ from the gateway's current profile even on a single-gateway
+site. The client excludes those defaults before parsing the record.
+For normal display, Grid Profile shares the Export Limit OAuth exchange and
+gateway validation. It checks the single provisioned gateway against the
+runtime's primary identity. Only the serial, profile ID and optional name reach
+the display path. Export Limit retains its identity-only response.
+When the Settings token is absent, multiple gateways are present or a verified
+row has no profile ID, the existing device list remains available. A pending
+change goes directly to the device list without an OAuth status request.
 During an Activation device-status server failure or an initial Activation
 metadata server failure, the Current Grid Profile sensor can display a fresh
 classic Settings label matched to its gateway. The label remains visible during
 a Settings refresh only while the gateway and authentication context still match.
 A failed refresh clears the fallback. Activation
-device status still supplies profile IDs and confirms pending changes. This
+device-list readback alone can confirm pending changes. This
 fallback preserves the Activation failure and retry deadline. The entry's
 discovery snapshot stores the HTTP status, consecutive failure count and UTC
 deadline separately for Activation Grid Profile status, record and catalogue
@@ -348,7 +358,7 @@ lookup for display. A 429 skips that lookup too. The next eligible metadata
 poll retries Activation, and success clears the saved failure. For a confirmed
 change, the existing write endpoint decides access when legacy installer status
 is inconclusive. Apply requires a verified active gateway and explicit ensemble
-metadata. If the legacy record is unavailable, expired dashboard inventory and
+metadata. If the Activation record is unavailable, expired dashboard inventory and
 phase-map preferences cannot establish the write target. The newer OAuth status
 route lacks a verified per-gateway pending marker.
 Grid Profile PUTs never follow redirects or replay. After a successful PUT, the
@@ -361,7 +371,7 @@ Home Assistant instance. After fast polling expires, routine refreshes prioritiz
 device status while the request remains pending. Cancellation after HTTP 403
 headers retains the provider retry deadline and clears the rejected intent. A local
 cooldown for a failing Activation record leaves a healthy device-status read
-available. Both legacy reads wait while a write is in flight and during a
+available. Metadata and status reads wait while a write is in flight and during a
 positive provider retry deadline, including during a manual refresh. An
 acknowledgement carrying this deadline keeps the change pending and defers the
 first readback.

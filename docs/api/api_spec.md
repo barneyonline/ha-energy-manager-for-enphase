@@ -217,8 +217,9 @@ Status labels:
 | BatteryConfig disclaimer accept | `POST` | `/service/batteryConfig/api/v1/batterySettings/acceptDisclaimer/<site_id>` | same BatteryConfig write planner as other battery settings mutations | Runtime |
 | Activation auth bootstrap | `GET` | `/systems/<site_id>/details` | authenticated Enlighten Settings HTML contains the short-lived Activation JWT and launch context; current pages interpolate it into `https://activations-ui.enphaseenergy.com/`, while older pages embed a same-origin `/app/activation_ui/` URL; token and referer are retained in memory only | Runtime |
 | Activation reference data | `GET` | `https://api.enphaseenergy.com/api/v4/details/reference_data` | `enlm-token` with the Activation JWT | Runtime |
-| Activation record | `GET` | `/service/activation_backend/api/gateway/v4/activations/<site_id>?expand=owner,host` | synchronized Activation cookie, exact embedded Activation UI referer, and `Authorization: Bearer <activation_jwt>`; requires account role with Activation access | Runtime |
-| Activation device list and grid-profile status | `GET` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/devices/list` | same synchronized Activation bearer/cookie/referer context; requires installer-level Activation access | Runtime |
+| Activation record | `GET` | `/service/activation_backend_ms/api/v4/activations/<site_id>?expand=owner,host` | synchronized Activation cookie, exact embedded Activation UI referer, and `Authorization: Bearer <activation_jwt>`; requires account role with Activation access | Runtime |
+| Activation current gateway profile | `GET` | `https://api.enphaseenergy.com/api/gateway/v4/systems/<site_id>/status` | portal OAuth bearer, single verified gateway, display only | Runtime |
+| Activation device list and pending grid-profile status | `GET` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/devices/list` | same synchronized Activation bearer/cookie/referer context; requires installer-level Activation access | Runtime |
 | Grid profile discovery | `POST` | `/service/activation_backend_ms/api/v4/systems/<site_id>/grid_profiles_filtered` | synchronized Activation bearer/cookie/referer context; Enphase decides catalog access | Runtime |
 | Apply grid profile | `PUT` | `/service/activation_backend/api/gateway/v4/systems/<site_id>/envoys` | synchronized Activation bearer/cookie/referer context and verified gateway metadata; Enphase decides write access | Runtime |
 | PES in-app banner/status | `GET` | `/service/pes_management/systems/<site_id>/inapp?type=<type>` | authenticated session cookies | Browser capture only |
@@ -8344,14 +8345,24 @@ Observed behavior:
 
 ### 5A.6 Activation Record and Pending Status
 ```
-GET /service/activation_backend/api/gateway/v4/activations/<site_id>?expand=owner,host
+GET /service/activation_backend_ms/api/v4/activations/<site_id>?expand=owner,host
 ```
-Reads the cloud-side activation record, including currently recorded and requested grid-profile data. The detailed response shape still needs a redacted fixture before runtime parsing is designed.
+Reads site metadata, including region and gateway inventory. Reject conflicting
+site IDs and discard site-level profile defaults. The 28 December 2026
+signed-in check returned HTTP 200 for both this record and the OAuth status
+read. In both responses the site-level current and requested IDs agreed with
+each other and differed from the sole matching gateway's profile ID.
+
+Use the verified `envoys[]` status row for routine display. Without a Manager
+token, with multiple gateways, or with no profile ID on a verified gateway,
+use the device list. While a change is pending, read the device list directly.
+The profile report and both Envoy summaries exposed no gateway-specific
+completion signal in this check. They are not polled.
 
 Implementation notes:
 - The v1 Home Assistant implementation is cloud-only. It must not call local Gateway `/installer/agf/*` endpoints, add local installer auth options, or expose local verification status.
 - A successful `PUT /envoys` means Activation accepted or queued the request. Keep it pending until Activation device status explicitly reports the exact selected profile ID and a null requested profile ID for the same Gateway.
-- Apply requires the verified Gateway serial and explicit ensemble metadata. Legacy Activation metadata supplies these when available. Verified dashboard inventory and a matching per-Gateway phase-map flag can supply them during a legacy outage. Include the Gateway part number when Activation provides it. The cloud endpoint has been observed accepting an omitted `part_num`.
+- Apply requires the verified Gateway serial and explicit ensemble metadata. Activation metadata supplies these when available. Verified dashboard inventory and a matching per-Gateway phase-map flag can supply them during a metadata outage. Include the Gateway part number when Activation provides it. The cloud endpoint has been observed accepting an omitted `part_num`.
 - Redact serials, part numbers, site IDs, profile IDs, raw URLs, cookies, JWTs, and Authorization headers in diagnostics.
 
 ---
