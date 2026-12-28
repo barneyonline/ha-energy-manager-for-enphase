@@ -87,26 +87,37 @@ async def test_site_energy_recorder_preserves_restored_total(
     expected_sum,
 ):
     """A lower first cloud sample must not lower restored recorder statistics."""
+    start = datetime(2026, 10, 2, 10, 5, tzinfo=timezone.utc)
+    now = start
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
     coord = coordinator_factory(serials=[])
+    coord.last_update_success = True
     entity = EnphaseSiteEnergySensor(coord, flow, f"site_{flow}", flow)
     entity.hass = hass
     entity.async_get_last_sensor_data = AsyncMock(
         return_value=SimpleNamespace(native_value=19753.49)
     )
-    entity.async_get_last_state = AsyncMock(return_value=None)
+    entity.entity_id = "sensor.site_energy"
+    entity.async_get_last_state = AsyncMock(
+        return_value=SimpleNamespace(
+            attributes={"last_verified_utc": (start - timedelta(minutes=1)).isoformat()}
+        )
+    )
     entity.async_get_last_extra_data = AsyncMock(return_value=None)
     await entity.async_added_to_hass()
 
     history = []
-    start = datetime(2026, 10, 2, 10, 5, tzinfo=timezone.utc)
     for index, value in enumerate(samples):
+        now = start + timedelta(seconds=index)
         # The new manager has no pre-restart high-water mark.
         source = {"grid_export": "solar_grid", "grid_import": "import"}.get(
             flow, "production"
         )
         coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(
-            {source: [value * 1000]}
+            {source: [value * 1000], "last_report_date": start.timestamp() + index}
         )
+        entity._process_energy_report()
+        assert entity.available
         history.append(
             State(
                 "sensor.site_energy",
@@ -133,6 +144,9 @@ async def test_site_energy_recorder_preserves_restored_total(
     coord.energy.site_energy = {}
     assert entity.native_value == float(expected_states[-1])
     assert entity.extra_restore_state_data.native_value == float(expected_states[-1])
+    now += timedelta(minutes=30)
+    assert not entity.available
+    await entity.async_will_remove_from_hass()
 
 
 @pytest.mark.parametrize(
@@ -185,6 +199,7 @@ async def test_directional_battery_records_only_increases_above_published_total(
             "discharge": idle,
         }
         await coord.energy._async_refresh_site_energy(force=True)
+        entity._process_energy_report()
         history.append(
             State(
                 "sensor.site_energy",
@@ -243,6 +258,7 @@ async def test_directional_battery_records_fractional_reattribution_at_sensor_pr
         }
         await coord.energy._async_refresh_site_energy(force=True)
         for entity, history in zip(entities, histories, strict=True):
+            entity._process_energy_report()
             assert entity.available
             history.append(
                 State(
@@ -299,8 +315,8 @@ async def test_directional_battery_marks_total_stale_without_another_poll(
     now += timedelta(minutes=1)
     async_fire_time_changed(hass, now)
     await hass.async_block_till_done()
-    assert float(hass.states.get(entity.entity_id).state) == 1.2
-    assert hass.states.get(entity.entity_id).attributes["using_stale"]
+    assert hass.states.get(entity.entity_id).state == "unavailable"
+    assert entity.native_value == 1.2
     await component.async_remove_entity(entity.entity_id)
 
 
@@ -699,7 +715,7 @@ async def test_recorder_serialization_excludes_live_metadata(
     if kind == "heatpump":
         coord._heatpump_daily_consumption = {
             "daily_energy_wh": 1000,
-            "day_key": "2026-09-05",
+            "day_key": dt_util.utcnow().date().isoformat(),
             "timezone": "UTC",
             "details": [1],
             "sampled_at_utc": "first",

@@ -10,18 +10,27 @@ Regular polls renew authentication settings and scheduler charge mode when
 the next poll could miss the five-minute cache deadline. The renewal window
 allows one slow interval plus 15 seconds for latency, including when
 charging stops during a fast poll. Readings younger than 15 seconds are
-reused during refresh bursts. Poll intervals approaching or exceeding five
-minutes can still leave a gap between confirmed readings. Control checks use
-the original expiry and require successful readback.
+reused during refresh bursts. For slow intervals of at least
+285 seconds, targeted authentication and Charge Mode reads run 270 seconds
+after each successful acquisition. Changing the interval recalculates their
+deadlines from the original observations, even when switching to a shorter
+interval. These reads share in-flight lookups with regular polls and leave the site update
+interval unchanged. Control checks still require a successful readback
+within five minutes. A slow or failed renewal can still cause a gap.
 
 Each charger tracks Charge Mode preference failures separately from Green
 Charging settings and schedule reads. A transient failure blocks selection
 and automatic resume until the preference endpoint confirms a mode. The
 Charge Mode sensor exposes `preference_readback_stale` and
 `last_confirmed_mode` during recovery. The latter can be null and never
-authorizes a write. Regular polls retry after one slow interval (at least
-60 seconds), then two intervals for subsequent failures. Longer provider
-Retry-After deadlines take precedence. Reload preserves the retry deadline.
+authorizes a write. The first retry is eligible after
+60 seconds. A targeted read runs if the slow interval is longer than the
+retry delay. Repeated failures wait for two slow intervals (at least 120
+seconds) and a regular poll. Longer provider Retry-After deadlines take
+precedence. A preference failure degrades scheduler health while other
+scheduler endpoints remain independent. Diagnostics count affected chargers
+in `scheduler.chargers_awaiting_preference` and report the remaining wait in
+`evse.charger_runtime_sources[].sources.preference_retry_in_seconds`. Reload preserves the retry deadline and reschedules a pending retry if it would otherwise fall before the next slow poll.
 Removing the charger clears it.
 
 Charger Status and Electrical Phase allow up to 15 seconds for the next
@@ -1200,14 +1209,54 @@ switches, so delayed battery capabilities or write access can create them on a
 later coordinator update. Existing registry entries are retained while write access
 is unknown; availability still requires confirmed access.
 
+### Availability and source timestamps
+
+`availability.py` calculates the earliest deadline from the contributing
+observations. The deadline is exclusive. At the deadline the entity becomes
+unavailable. The entity timer rechecks the source before publication so a
+newer unchanged sample supersedes a pending expiry. An outage must never
+synthesize a zero, a disconnected state or a successful command.
+
+Battery status combines the successful endpoint receipt with the device
+report time. Per-device entities check their own member. Combined settings
+and telemetry have separate clocks. Live frames can still supply overall
+charge independently. Health, cycle count and report timestamps are retained
+as diagnostic observations. The Last Reported diagnostic publishes report
+freshness separately from availability. For batteries its deadline uses the
+oldest known included report even though the displayed timestamp is the newest.
+Gateway and microinverter diagnostics likewise keep the newest timestamp visible
+while checking older connected or reporting members for stale data. A pump's
+Online status uses the pump's own reports and the 15-minute HEMS inventory
+window, independently of SG Ready gateways. Explicit battery faults use the
+status response time so stale charge readings cannot hide a current fault.
+
+Settings and schedule reads expire independently after 30 minutes. The
+coordinator schedules publication for controls and the heat pump SG Ready
+binary sensor, which shares the runtime sensor's 90-second window.
+Charger reads and writes reuse the accepted per-serial status deadline in
+normal operation and on cached reload. Stop and independent Summary readings
+keep their existing recovery paths. Refresh actions, local editors and
+read-only AI-managed displays retain their individual permission checks.
+Backup history is current for five minutes. After expiry or failure, queries
+ending by the last verified read can still use the saved events. Partial or malformed backup responses preserve the previous
+complete history. System history needs a complete scan to confirm an empty
+range. Firmware entities reject stale version sources. For chargers the
+version source is firmware details, while the catalogue supplies release notes. Weather,
+tariff periods, event history, confirmed alarms and VPP enrollment retain
+their independent source policies.
+
 Instantaneous site telemetry has bounded freshness: after a core outage, the
-last successful sample has a 30-minute grace period. Battery and heat-pump
-measurements with an established family success expire after 30 minutes without
-that family succeeding, even when core polling still works. Entity-owned timers
+last successful sample has a 30-minute grace period. Battery telemetry and grid mode have separate 30-minute windows. A live
+gateway operating profile cannot refresh import and export permissions.
+Daily heat-pump totals and their breakdown expire independently after 15
+minutes or at midnight in the source time zone, whichever comes first. Entity-owned timers
 publish expiry without waiting for another coordinator callback and are cancelled
 on recovery/removal. Current-power and VPP managers retain their separate
-source-specific policies. Cumulative energy totals remain available as historical
-measurements. Daily heat-pump totals expose a source-day `last_reset` so recorder
+source-specific policies. Cumulative energy totals retain their baselines internally while
+reported values expire after 30 minutes. Restoration retains the original clock.
+A rejected decrease cannot extend a counter's deadline. The inverter inventory
+persists the accepted counter with its verification time so a restart preserves
+the floor for both individual sensors and arrays. Daily heat-pump totals expose a source-day `last_reset` so recorder
 handles midnight and within-day corrections correctly.
 
 Site lifetime energy sensors preserve their last accepted total as the restore
@@ -1286,8 +1335,9 @@ so historical repairs cannot create a spike. Incomplete current readings
 do not advance any of the four totals. The entities hold the last verified kWh
 values with `using_stale` and retain `last_verified_utc` when known. On startup
 the validated site checkpoint can supply totals even if Home Assistant has
-no restored value. A first-use marker distinguishes new sensors waiting in
-Unknown from existing sensors with a missing baseline. The first verified
+no restored value. A first-use marker distinguishes new energy sensors from existing
+sensors with a missing baseline. Both show Unavailable until verified.
+Power can show Unknown while waiting for a second valid sample. The first verified
 report replaces this marker before publishing totals.
 After an upgrade from a checkpoint that lacks bucket coverage, a report that
 omits old days and changes their recorded totals requires a complete report
@@ -1541,11 +1591,33 @@ Microinverter Last Reported uses the latest valid inventory report or Enphase
 power sample timestamp across active inverters. The runtime retains each
 inverter’s latest report across refreshes when power expires or older samples
 arrive. Zero watts is a valid reading. Local receipt times never advance the
-report, and the report does not extend power availability or affect connectivity.
+report. The report does not extend power availability. Online and reporting
+count use the oldest known report among reporting members and the last
+successful read of each source supplying status flags. The count expires even for a partially
+reporting array. A valid observation can carry through the night and the
+first 30 minutes after sunrise. The inventory-only exception used by cloud
+incident detection applies to the member report deadline. An old report alone
+cannot establish that a device is offline. A restored roster alone cannot
+verify a zero reporting count. A fresh all-offline status can confirm zero.
+Complete per-device inventory flags also confirm zero when no aggregate
+inventory count contradicts them. Aggregate counts alone cannot confirm zero.
+
+The production endpoint supplies lifetime totals separately. Only a newly
+fetched, finite, nonnegative and nondecreasing member value advances
+`production_verified_at`. This is the verification time, since the range
+end date does not establish when a meter was read. Cached responses and
+omitted members retain the earlier clock. Downloaded diagnostics include
+`production_observations` with each member’s last verification time and the
+reason a replacement value was rejected. Array lifetime totals expire at
+the earliest member deadline. Membership changes still use the total state
+class to avoid inventing a reset.
 
 Inverter discovery uses `inverter_inventory.py` for bounded pagination with an
 explicit completeness result. Partial, repeated, or malformed inventory cannot
-authorize pruning previously known devices.
+authorize pruning previously known devices. On restart the integration restores
+the original production counters and deadlines. Discovery waits for authoritative
+inventory before publishing individual sensors or array sums. A confirmed
+removal still follows the existing registry cleanup policy.
 
 VPP/ELRP is a Cloud-device feature, not a separate device family. `calendar.py`
 and `sensor_vpp.py` dynamically publish six read-only entities only after a valid
@@ -1794,6 +1866,10 @@ a product identifier to fill the gap.
 
 ### Consumption Power Recovery
 
+An all-zero lifetime consumption report cannot seed a power calculation,
+including during startup before lifetime restoration completes. A positive
+total repeated across compatible reports can confirm zero watts.
+
 `EnphaseSiteConsumptionPowerSensor` derives average watts from compatible
 consumption buckets over at most 30 minutes. The averaging window and reading
 freshness are separate: a recovered average can span a 20-minute source gap,
@@ -1935,7 +2011,8 @@ intact. Ordinary refresh throttling applies to every completed response,
 including one with no usable flows.
 A supplied malformed primary timestamp is recorded as an invalid payload
 before optional enrichment or counter aggregation. An absent timestamp remains
-supported. The accepted cache retains its original age. Optional HEMS lifetime
+supported until that source supplies a dated report. Later undated responses
+cannot advance the lifetime guard or renew the last accepted total. The accepted cache retains its original age. Optional HEMS lifetime
 data has its own source watermark and can supply metadata only to the device flows it
 fills. Malformed, future-dated, and regressed HEMS timestamps leave primary
 flows eligible for publication. A HEMS response advances its watermark only

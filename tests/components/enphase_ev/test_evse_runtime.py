@@ -2245,6 +2245,7 @@ async def test_pending_charge_mode_refresh_reads_scheduler_despite_embedded_mode
 ):
     coord = coordinator_factory(serials=["EV1"])
     coord._has_successful_refresh = True
+    coord.data["EV1"][EVSE_STATUS_VALID_UNTIL] = dt_util.utcnow() + timedelta(minutes=1)
     coord.client.status = AsyncMock(
         return_value={
             "evChargerData": [
@@ -5191,6 +5192,8 @@ async def test_charge_mode_retry_and_recovery(coordinator_factory, monkeypatch):
     assert not runtime.charge_mode_control_ready("EV1")
     assert runtime._auto_resume_blocked("EV1")
     assert not coord.scheduler_backoff_active()
+    assert "scheduler" in coord.collect_site_metrics()["degraded_services"]
+    assert coord.scheduler_diagnostics()["chargers_awaiting_preference"] == 1
     with pytest.raises(ServiceValidationError):
         await runtime.async_set_charge_mode("EV1", "SCHEDULED_CHARGING")
     coord.client.set_charge_mode.assert_not_awaited()
@@ -5207,6 +5210,7 @@ async def test_charge_mode_retry_and_recovery(coordinator_factory, monkeypatch):
     assert coord.client.charge_mode.await_count == 5
     assert runtime.charge_mode_control_ready("EV1")
     assert sensor.native_value == "SCHEDULED_CHARGING"
+    assert "scheduler" not in coord.collect_site_metrics()["degraded_services"]
     assert "preference_readback_stale" not in sensor.extra_state_attributes
 
 
@@ -5226,3 +5230,347 @@ async def test_charge_mode_write_outage_survives_reload_and_prunes(coordinator_f
     assert not runtime.charge_mode_lookup_candidates([sn])
     runtime.prune_serial_runtime_state([])
     assert runtime.charge_mode_control_ready(sn)
+
+
+@pytest.fixture
+def settings_clock(monkeypatch):
+    from custom_components.enphase_ev import evse_runtime
+
+    # Whole seconds keep deadline arithmetic exact when advancing the fake clock.
+    clock = SimpleNamespace(now=10_000.0)
+    pending = {}
+
+    def schedule(_hass, delay, callback):
+        pending[callback] = clock.now + delay
+        return Mock(side_effect=lambda: pending.pop(callback, None))
+
+    def advance(seconds):
+        clock.now += seconds
+        for callback, due in tuple(pending.items()):
+            if due <= clock.now and callback in pending:
+                del pending[callback]
+                callback(dt_util.utcnow())
+
+    clock.timer = Mock(side_effect=schedule)
+    clock.pending_delays = lambda: sorted(due - clock.now for due in pending.values())
+    clock.advance = advance
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr(evse_runtime, "time", clock)
+    monkeypatch.setattr("custom_components.enphase_ev.coordinator.time", clock)
+    monkeypatch.setattr(evse_runtime, "async_call_later", clock.timer)
+    return clock
+
+
+async def test_targeted_settings_reads_on_long_polls(
+    coordinator_factory, settings_clock, hass
+):
+    from custom_components.enphase_ev.const import AUTH_RFID_SETTING
+    from custom_components.enphase_ev.switch import (
+        AppAuthenticationSwitch,
+        RfidAuthenticationSwitch,
+    )
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    coord.data = {sn: {"app_auth_supported": True, "rfid_auth_supported": True}}
+    coord._configured_slow_poll_interval = 300
+    coord.update_interval = timedelta(seconds=300)
+    runtime = coord.evse_runtime
+    timer = settings_clock.timer
+
+    def settings(value):
+        return [
+            {"key": key, "value": value, "status": 1}
+            for key in (AUTH_APP_SETTING, AUTH_RFID_SETTING)
+        ]
+
+    coord.client.charger_auth_settings = AsyncMock(
+        side_effect=[settings("disabled"), settings("enabled"), TimeoutError()]
+    )
+    await runtime.async_resolve_auth_settings([sn])
+    delay = timer.call_args.args[1]
+    assert delay == pytest.approx(270)
+    settings_clock.now += 260
+    await runtime.async_resolve_auth_settings([sn])
+    coord.client.charger_auth_settings.assert_awaited_once_with(sn)
+    settings_clock.advance(10)
+    await hass.async_block_till_done()
+    settings_clock.now += 40
+    for switch in (
+        AppAuthenticationSwitch(coord, sn),
+        RfidAuthenticationSwitch(coord, sn),
+    ):
+        assert switch.available and switch.is_on
+    assert coord.client.charger_auth_settings.await_count == 2
+    settings_clock.advance(230)
+    await hass.async_block_till_done()
+    assert not runtime.app_auth_control_ready(sn)
+    assert not runtime.rfid_auth_control_ready(sn)
+
+    coord.client.charge_mode = AsyncMock(
+        side_effect=[SchedulerUnavailable("private"), "MANUAL_CHARGING"]
+    )
+    await runtime.async_resolve_charge_modes([sn])
+    assert not runtime.charge_mode_control_ready(sn)
+    source = coord.evse_diagnostics_payloads()["charger_runtime_sources"][0]["sources"]
+    assert source["preference_readback_stale"] is True
+    assert source["last_confirmed_mode"] is None
+    assert source["preference_retry_in_seconds"] == 60
+    assert "private" not in str(source)
+    delay = timer.call_args.args[1]
+    assert delay == 60
+    settings_clock.advance(delay)
+    await hass.async_block_till_done()
+    assert runtime.charge_mode_control_ready(sn)
+    assert runtime.cached_charge_mode_preference(sn) == "MANUAL_CHARGING"
+    from custom_components.enphase_ev.sensor import EnphaseChargeModeSensor
+
+    assert (
+        EnphaseChargeModeSensor(coord, sn).extra_state_attributes["preferred_mode"]
+        == "MANUAL_CHARGING"
+    )
+    assert coord.evse_diagnostics_payloads()["charger_runtime_sources"][0][
+        "sources"
+    ] == {"charge_mode_pref_source": "scheduler_endpoint"}
+    assert coord.client.charge_mode.await_count == 2
+    assert coord.update_interval == timedelta(seconds=300)
+
+
+async def test_settings_timer_lifecycle_and_backoff(
+    coordinator_factory, settings_clock, hass
+):
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    timer = settings_clock.timer
+    coord.data = {sn: {}}
+    runtime = coord.evse_runtime
+    coord.client.charge_mode = AsyncMock()
+    coord.update_interval = timedelta(seconds=300)
+    runtime._note_charge_mode_failure(
+        sn, _client_response_error(429, headers={"Retry-After": "420"})
+    )
+    timer.assert_not_called()
+    runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
+    runtime._note_charge_mode_failure(sn, TimeoutError())
+    cancel = runtime._settings_timers[("mode", sn)]
+    runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
+    cancel.assert_called_once()
+    for scope in ("site", "scheduler"):
+        runtime._schedule_settings_read(("mode", sn), 60)
+        coord._backoff_until = settings_clock.now + 200 if scope == "site" else None
+        coord._scheduler_backoff_until = settings_clock.now + 200
+        settings_clock.advance(60)
+        await hass.async_block_till_done()
+    coord.client.charge_mode.assert_not_awaited()
+    runtime._schedule_settings_read(("auth", sn), 270)
+    cancel = runtime._settings_timers[("auth", sn)]
+    runtime._schedule_settings_read(("auth", sn), 270)
+    cancel.assert_called_once()
+    runtime._schedule_settings_read(("mode", "removed"), 60)
+    removed = runtime._settings_timers[("mode", "removed")]
+    runtime.prune_serial_runtime_state([sn])
+    removed.assert_called_once()
+    cancel = runtime._settings_timers[("auth", sn)]
+    coord.mark_runtime_stopped()
+    cancel.assert_called_once()
+    runtime._schedule_settings_read(("auth", sn), 270)
+    assert not runtime._settings_timers
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("explicit_status", "MANUAL_CHARGING"),
+        ("cache", "SCHEDULED_CHARGING"),
+        ("idle_inference", "SCHEDULED_CHARGING"),
+    ],
+)
+async def test_poll_option_change_renews_existing_controls(
+    hass, coordinator_factory, settings_clock, config_entry, source, expected
+):
+    from custom_components.enphase_ev.const import OPT_SLOW_POLL_INTERVAL
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(
+        serials=[sn], data={sn: {"sn": sn, "charge_mode": "MANUAL_CHARGING"}}
+    )
+    coord.config_entry = config_entry
+    coord.data[sn]["charge_mode_source"] = source
+    runtime = coord.evse_runtime
+    timer = settings_clock.timer
+    seed_charger_auth(coord, sn, app=False, rfid=False, observed_at=settings_clock.now)
+    runtime.set_charge_mode_cache(sn, "MANUAL_CHARGING")
+    runtime.set_charge_mode_cache("other", "MANUAL_CHARGING")
+    runtime._note_charge_mode_failure(
+        "other", _client_response_error(429, headers={"Retry-After": "900"})
+    )
+    settings_clock.now += 45
+    # Even the shorter interval misses the original five-minute deadline.
+    for interval in (600, 240, 240):
+        previous = config_entry.options
+        timer.reset_mock()
+        hass.config_entries.async_update_entry(
+            config_entry, options={**previous, OPT_SLOW_POLL_INTERVAL: interval}
+        )
+        await coord.async_apply_config_entry_options(previous)
+        assert set(runtime._settings_timers) == {("mode", sn), ("auth", sn)}
+        assert [args.args[1] for args in timer.call_args_list[-2:]] == [225, 225]
+        assert runtime.charge_mode_lookup_candidates([sn]) == []
+    coord.cached_reload = True
+    coord.client.charge_mode = AsyncMock(return_value="SCHEDULED_CHARGING")
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[{"key": AUTH_APP_SETTING, "value": "enabled", "status": 1}]
+    )
+    settings_clock.advance(225)
+    await hass.async_block_till_done()
+    settings_clock.now += 31
+    assert runtime.charge_mode_control_ready(sn)
+    assert runtime.app_auth_control_ready(sn)
+    assert coord.data[sn]["charge_mode_pref"] == "SCHEDULED_CHARGING"
+    assert coord.data[sn]["charge_mode"] == expected
+    assert coord.data[sn]["charge_mode_supported"] is True
+    assert coord.data[sn]["charge_mode_supported_source"] == "runtime"
+    assert coord.data[sn]["charge_mode_source"] == (
+        "explicit_status" if source == "explicit_status" else "scheduler_endpoint"
+    )
+    coord.client.charge_mode.assert_awaited_once_with(sn)
+    runtime.cancel_settings_timers()
+
+
+async def test_timer_failure_and_removal_preserve_mode_safety(
+    coordinator_factory, monkeypatch
+):
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(
+        serials=[sn], data={sn: {"charge_mode_pref": "MANUAL_CHARGING"}}
+    )
+    runtime = coord.evse_runtime
+    coord.client.charge_mode = AsyncMock(side_effect=TimeoutError())
+    await runtime._async_refresh_settings(("mode", sn))
+    assert not runtime.charge_mode_control_ready(sn)
+    assert coord.data[sn]["charge_mode_pref"] == "MANUAL_CHARGING"
+
+    async def retire(serials):
+        coord.data = {}
+        return {}
+
+    monkeypatch.setattr(runtime, "async_resolve_auth_settings", retire)
+    await runtime._async_refresh_settings(("auth", sn))
+    assert not coord.data
+
+
+async def test_reload_preserves_early_retry_deadline(
+    coordinator_factory, settings_clock, hass
+):
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(serials=[sn])
+    timer = settings_clock.timer
+    coord.update_interval = timedelta(seconds=600)
+    coord.evse_runtime._note_charge_mode_failure(sn, TimeoutError())
+    coord.mark_runtime_stopped()
+    handoff = coord.capture_reload_cooldowns()
+    settings_clock.now += 10
+    restored = coordinator_factory(serials=[sn], data={sn: {"sn": sn}})
+    restored._configured_slow_poll_interval = 600
+    restored.restore_reload_cooldowns(handoff)
+    restored.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    delay = timer.call_args.args[1]
+    assert delay == 50
+    assert not restored.evse_charge_mode_control_available(sn)
+    settings_clock.advance(delay)
+    await hass.async_block_till_done()
+    assert restored.evse_charge_mode_control_available(sn)
+    restored.evse_runtime.cancel_settings_timers()
+
+
+async def test_site_poll_preserves_interleaved_settings_renewals(
+    coordinator_factory, monkeypatch
+):
+    sn = RANDOM_SERIAL
+    old = {
+        "charge_mode": "MANUAL_CHARGING",
+        "charge_mode_source": "cache",
+        "app_auth_enabled": False,
+    }
+    coord = coordinator_factory(serials=[sn], data={sn: old})
+    runtime = coord.evse_runtime
+    coord.client.charge_mode = AsyncMock(return_value="SCHEDULED_CHARGING")
+    coord.client.charger_auth_settings = AsyncMock(
+        return_value=[{"key": AUTH_APP_SETTING, "value": "enabled", "status": 1}]
+    )
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def delayed_poll(context):
+        stale = dict(
+            old, charge_mode="GREEN_CHARGING", charge_mode_source="explicit_status"
+        )
+        started.set()
+        await resume.wait()
+        return {sn: stale}
+
+    monkeypatch.setattr(coord, "_async_update_data_impl", delayed_poll)
+    poll = asyncio.create_task(coord._async_update_data())
+    await started.wait()
+    try:
+        await runtime._async_refresh_settings(("auth", sn))
+        await runtime._async_refresh_settings(("mode", sn))
+        assert coord.data[sn]["charge_mode"] == "SCHEDULED_CHARGING"
+    finally:
+        resume.set()
+    row = (await poll)[sn]
+    assert row["app_auth_enabled"] is True
+    assert row["charge_mode_pref"] == "SCHEDULED_CHARGING"
+    assert row["charge_mode"] == "GREEN_CHARGING"
+    assert row["charge_mode_source"] == "explicit_status"
+    runtime.state._charge_mode_cache.clear()
+    data = {sn: row}
+    runtime.merge_settings_renewals(data, [("mode", sn)])
+    assert data[sn]["charge_mode_pref"] == "SCHEDULED_CHARGING"
+
+
+async def test_delayed_renewal_preserves_independent_rfid(
+    coordinator_factory, settings_clock, hass
+):
+    from custom_components.enphase_ev.const import AUTH_RFID_SETTING
+    from custom_components.enphase_ev.switch import RfidAuthenticationSwitch
+
+    sn = RANDOM_SERIAL
+    coord = coordinator_factory(
+        serials=[sn],
+        data={sn: {"rfid_auth_enabled": False, "rfid_auth_supported": True}},
+    )
+    coord._configured_slow_poll_interval = 600
+    runtime = coord.evse_runtime
+    seed_charger_auth(coord, sn, app=False, rfid=False, observed_at=settings_clock.now)
+    runtime.reschedule_settings_renewals()
+
+    async def delayed(serial):
+        settings_clock.now += 31
+        return [
+            {"key": AUTH_APP_SETTING, "reqValue": "enabled", "status": 2},
+            {"key": AUTH_RFID_SETTING, "value": "enabled", "status": 1},
+        ]
+
+    coord.client.charger_auth_settings = AsyncMock(side_effect=delayed)
+    settings_clock.advance(270)
+    await hass.async_block_till_done()
+    coord.client.charger_auth_settings.assert_awaited_once_with(sn)
+    assert not runtime.app_auth_control_ready(sn)
+    switch = RfidAuthenticationSwitch(coord, sn)
+    assert switch.available and switch.is_on
+    # The 31-second request leaves 269 seconds of validity. Renewal runs
+    # 30 seconds earlier, independent of the order callbacks were registered.
+    assert settings_clock.pending_delays() == [239, 269]
+    runtime.reschedule_settings_renewals()
+    assert settings_clock.pending_delays() == [239, 269]
+    data = {sn: {"rfid_auth_enabled": False}}
+    runtime.merge_settings_renewals(data, [("auth", sn)])
+    assert data[sn]["rfid_auth_enabled"] is True
+    runtime.cancel_settings_timers()
+    assert settings_clock.pending_delays() == [269]
+    settings_clock.advance(268)
+    assert switch.available and switch.is_on
+    settings_clock.advance(1)
+    assert not switch.available
+    assert not runtime.resolve_cached_auth_settings([sn])

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from typing import Any, cast
-from datetime import datetime, timedelta
+from datetime import datetime
 from collections.abc import Callable
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
@@ -17,7 +18,8 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from .entity import callback
 from homeassistant.util import dt as dt_util
 
-from .const import CLOUD_TELEMETRY_STALE_AFTER_S, DOMAIN
+from .availability import battery_deadline, deadline, expired, heatpump_power_deadline
+from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
 from .device_info_helpers import _cloud_device_info
 from .api_models import LiveStatusFrame
@@ -33,6 +35,7 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
     """Base entity for sensors associated with site-level equipment."""
 
     _attr_has_entity_name = True
+    _uses_battery_reports = False
     _unrecorded_attributes = frozenset(
         {
             "last_success_utc",
@@ -56,7 +59,7 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
         self._cancel_freshness_expiry: Callable[[], None] | None = None
         self._scheduled_freshness_deadline: datetime | None = None
         self._scheduled_freshness_key: object = None
-        self._source_first_observed: datetime | None = None
+        self._source_first_observed: datetime = dt_util.utcnow()
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_{key}"
 
     @property
@@ -67,8 +70,7 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
             self._coord, self._type_key
         ):
             return False
-        deadline = self._freshness_deadline()
-        if deadline is not None and dt_util.utcnow() >= deadline:
+        if expired(self._freshness_deadline()):
             return False
         if getattr(self._coord, "last_success_utc", None) is not None:
             return True
@@ -77,6 +79,11 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
     def _freshness_deadline(self) -> datetime | None:
         """Bound live readings while preserving cumulative and diagnostic state."""
 
+        if self._uses_battery_reports:
+            observation = battery_deadline(self._coord)
+            if observation is not None:
+                return observation
+            return deadline(self._source_first_observed)
         if self.device_class not in {
             SensorDeviceClass.POWER,
             SensorDeviceClass.BATTERY,
@@ -84,30 +91,21 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
         }:
             return None
         source_success: datetime | None = None
-        family_source = self._type_key in {"heatpump", "encharge"}
         if self._type_key == "heatpump":
-            source_success = getattr(
-                self._coord, "heatpump_power_last_success_utc", None
-            )
-        elif self._type_key == "encharge":
+            return heatpump_power_deadline(self._coord, self._source_first_observed)
+        if self._type_key == "encharge":
             getter = getattr(self._coord, "endpoint_family_last_success_utc", None)
             if callable(getter):
                 source_success = getter("battery_status")
-        if family_source and not isinstance(source_success, datetime):
-            if self._source_first_observed is None:
-                self._source_first_observed = dt_util.utcnow()
-            source_success = self._source_first_observed
+            if not isinstance(source_success, datetime):
+                source_success = self._source_first_observed
         if not isinstance(source_success, datetime):
             source_success = (
                 getattr(self._coord, "last_success_utc", None)
                 if not self._coord.last_update_success
                 else None
             )
-        return (
-            source_success + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S)
-            if source_success is not None
-            else None
-        )
+        return deadline(source_success)
 
     def _freshness_schedule(self) -> tuple[datetime | None, object]:
         """Return the deadline and its identity across coordinator updates."""
@@ -249,6 +247,29 @@ class EnphaseSiteSensorEntity(CoordinatorEntity, SensorEntity):  # type: ignore[
 
 # Compatibility alias for existing feature modules and third-party imports.
 _SiteBaseEntity = EnphaseSiteSensorEntity
+
+
+class ReportDiagnostic(EnphaseSiteSensorEntity):
+    """Keep the last observation visible when its dependent readings expire."""
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        until = self._report_deadline()
+        return until, until
+
+    @abstractmethod
+    def _report_deadline(self) -> datetime | None:
+        """Return the deadline for the evidence behind this report."""
+
+    def report_attributes(self) -> dict[str, object]:
+        until = self._report_deadline()
+        return (
+            {
+                "data_status": "stale" if expired(until) else "current",
+                "valid_until_utc": until.isoformat(),
+            }
+            if until
+            else {}
+        )
 
 
 class EnphaseLiveStatusSensor(EnphaseSiteSensorEntity):

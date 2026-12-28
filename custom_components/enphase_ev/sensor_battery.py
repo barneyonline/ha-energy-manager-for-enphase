@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 import math
 from typing import Any, TypedDict, cast
@@ -12,8 +12,8 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.helpers.entity import EntityCategory
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .availability import battery_deadline, family_deadline
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
 from .sensor_base import EnphaseSiteSensorEntity
@@ -35,6 +35,13 @@ BATTERY_LED_STATUS_STATE_MAP: dict[int, str] = {
     16: "idle",
     17: "idle",
 }
+
+
+def battery_fault_deadline(coord: EnphaseCoordinator) -> datetime:
+    """An explicit fault needs a verified status read, not fresh charge data."""
+    return family_deadline(coord, "battery_status") or datetime.min.replace(
+        tzinfo=timezone.utc
+    )
 
 
 class BatteryStorageSnapshot(TypedDict, total=False):
@@ -100,6 +107,10 @@ class BatterySensorModel:
         return snapshot
 
     @property
+    def reported_at(self) -> datetime | None:
+        return _battery_snapshot_last_reported(dict(self.snapshot() or {}))
+
+    @property
     def available(self) -> bool:
         """Return whether this battery family is present in inventory."""
 
@@ -115,7 +126,7 @@ class BatterySensorModel:
 
 class _EnphaseBatteryStorageBaseSensor(EnphaseSiteSensorEntity):
     _attr_has_entity_name = True
-    _expire_battery_charge = False
+    _live_measurement = False
     _unrecorded_attributes = frozenset(
         {"serial_number", "status", "sampled_at_utc", "state"}
     )
@@ -153,17 +164,24 @@ class _EnphaseBatteryStorageBaseSensor(EnphaseSiteSensorEntity):
     def available(self) -> bool:
         if not self._model.available:
             return False
-        available = (
+        return bool(
             super().available
-            if self._expire_battery_charge
-            else CoordinatorEntity.available.fget(self)
+            and self._snapshot() is not None
+            and (
+                not self._live_measurement or self.native_value not in (None, "unknown")
+            )
         )
-        return bool(available and self._snapshot() is not None)
 
     def _freshness_deadline(self) -> datetime | None:
-        if not self._expire_battery_charge:
+        if not self._live_measurement:
             return None
-        return super()._freshness_deadline()
+        report = self._model.reported_at
+        return battery_deadline(self._coord, report) or super()._freshness_deadline()
+
+    @property
+    def extra_state_attributes(self) -> Any:
+        report = self._model.reported_at
+        return {"sampled_at_utc": report.isoformat()} if report else {}
 
     @property
     def _battery_label(self) -> str:
@@ -198,7 +216,7 @@ class EnphaseBatteryStorageChargeSensor(_EnphaseBatteryStorageBaseSensor):
     """Per-battery state-of-charge sensor under the shared battery type device."""
 
     _attr_translation_key = "battery_storage_charge"
-    _expire_battery_charge = True
+    _live_measurement = True
     _attr_device_class = SensorDeviceClass.BATTERY
     _attr_native_unit_of_measurement = "%"
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -214,17 +232,18 @@ class EnphaseBatteryStorageChargeSensor(_EnphaseBatteryStorageBaseSensor):
     def native_value(self) -> Any:
         snapshot = self._snapshot() or {}
         value = snapshot.get("current_charge_pct")
-        if value is None:
+        if value is None or isinstance(value, bool):
             return None
         try:
-            return round(float(value), 1)  # type: ignore[arg-type]
+            charge = float(value)  # type: ignore[arg-type]
+            return round(charge, 1) if 0 <= charge <= 100 else None
         except Exception:  # noqa: BLE001
             return None
 
     @property
     def extra_state_attributes(self) -> Any:
         snapshot = self._snapshot() or {}
-        sampled_at = _battery_snapshot_last_reported(dict(snapshot))
+        sampled_at = self._model.reported_at
         return {
             "serial_number": snapshot.get("serial_number") or self._sn,
             "status": snapshot.get("status"),
@@ -235,7 +254,13 @@ class EnphaseBatteryStorageChargeSensor(_EnphaseBatteryStorageBaseSensor):
 
 
 class EnphaseBatteryStorageStatusSensor(_EnphaseBatteryStorageBaseSensor):
+    _live_measurement = True
     _attr_translation_key = "battery_storage_status"
+
+    def _freshness_deadline(self) -> datetime | None:
+        if self.native_value == "error":
+            return battery_fault_deadline(self._coord)
+        return super()._freshness_deadline()
 
     def __init__(self, coord: EnphaseCoordinator, serial: str) -> None:
         super().__init__(coord, serial, "_status")
@@ -370,4 +395,4 @@ class EnphaseBatteryStorageLastReportedSensor(_EnphaseBatteryStorageBaseSensor):
 
     @property
     def native_value(self) -> Any:
-        return _battery_snapshot_last_reported(dict(self._snapshot() or {}))
+        return self._model.reported_at

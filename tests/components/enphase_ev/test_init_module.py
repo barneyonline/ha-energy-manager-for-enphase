@@ -1969,6 +1969,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
     battery_restore_task = _RecordingTask()
     backoff_refresh_task = _RecordingTask()
     backoff_cancel = Mock()
+    source_cancel = Mock()
     schedule_sync = SimpleNamespace(async_stop=AsyncMock())
     session_history = SimpleNamespace(_enrichment_tasks={session_task})
 
@@ -1985,6 +1986,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
     class CleanupCoordinator:
         cached_reload = False
         startup_readiness = None
+        _clear_source_expiry = EnphaseCoordinator._clear_source_expiry
         _stop_runtime_publication = EnphaseCoordinator._stop_runtime_publication
         cleanup_runtime_state = EnphaseCoordinator.cleanup_runtime_state
 
@@ -1999,6 +2001,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
             self.auth_refresh_runtime.state._auth_refresh_task = auth_refresh_task
             self._battery_profile_recovery_restore_task = battery_restore_task
             self._backoff_cancel = backoff_cancel
+            self._cancel_source_expiry = source_cancel
             self._backoff_refresh_tasks = {backoff_refresh_task}
             self._backoff_until = 123.0
             self.backoff_ends_utc = datetime.now(timezone.utc)
@@ -2009,6 +2012,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
             self.schedule_sync = schedule_sync
             self.evse_runtime = SimpleNamespace(
                 prune_smart_charging_goals=Mock(),
+                cancel_settings_timers=Mock(),
                 cancel_charger_read_expiry=Mock(),
                 invalidate_amp_restart_intents=Mock(),
                 prune_runtime_caches=Mock(),
@@ -2035,6 +2039,7 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
     )
 
     coord.evse_runtime.prune_smart_charging_goals.assert_called_with(set())
+    coord.evse_runtime.cancel_settings_timers.assert_called()
     coord.evse_runtime.cancel_charger_read_expiry.assert_called()
     schedule_sync.async_stop.assert_awaited_once()
     assert warmup_task.cancelled
@@ -2046,6 +2051,8 @@ async def test_async_unload_entry_cancels_background_lifecycle_tasks(
     assert battery_restore_task.cancelled
     assert backoff_refresh_task.cancelled
     backoff_cancel.assert_called_once_with()
+    source_cancel.assert_called_once_with()
+    assert coord._cancel_source_expiry is None
     assert coord._warmup_task is None
     assert coord._amp_restart_tasks == {}
     assert coord._streaming_stop_task is None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 import hashlib
 import math
 from typing import Any
@@ -11,6 +12,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .availability import inverter_deadline, inverter_verified_at
 from .entity import callback
 from .coordinator import EnphaseCoordinator
 from .runtime_data import EnphaseConfigEntry
@@ -35,6 +37,10 @@ def _key(name: str, power: bool) -> str:
 
 class EnphaseInverterArraySensor(InverterSensor):
     """A complete sum of inverter production for one named array."""
+
+    _unrecorded_attributes = InverterSensor._unrecorded_attributes.union(
+        {"last_verified_utc"}
+    )
 
     def __init__(
         self, coord: EnphaseCoordinator, name: str, *, power: bool = False
@@ -61,10 +67,19 @@ class EnphaseInverterArraySensor(InverterSensor):
     def _members(self) -> tuple[str, ...]:
         return array_members(self._coord).get(self._array_name, ())
 
+    def _observations(self, members: tuple[str, ...]) -> tuple[dict[str, object], ...]:
+        return tuple(self._coord.inverter_data(sn) or {} for sn in members)
+
     def _power_reading(self) -> InverterPower | None:
         if not self._power:
             return None
         return self._coord.inverter_power(self._members())
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        if self._power:
+            return super()._freshness_schedule()
+        until = inverter_deadline(*self._observations(self._members()))
+        return until, until
 
     @property
     def available(self) -> bool:
@@ -92,8 +107,7 @@ class EnphaseInverterArraySensor(InverterSensor):
         if not members:
             return None
         values: list[float] = []
-        for serial in members:
-            snapshot = self._coord.inverter_data(serial) or {}
+        for snapshot in self._observations(members):
             raw = snapshot.get("lifetime_production_wh")
             if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
                 return None
@@ -108,7 +122,17 @@ class EnphaseInverterArraySensor(InverterSensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"array_name": self._array_name, "inverter_count": len(self._members())}
+        members = self._members()
+        attrs: dict[str, Any] = {
+            "array_name": self._array_name,
+            "inverter_count": len(members),
+        }
+        if not self._power:
+            verified = inverter_verified_at(*self._observations(members))
+            attrs["last_verified_utc"] = (
+                verified.isoformat() if verified is not None else None
+            )
+        return attrs
 
 
 @callback

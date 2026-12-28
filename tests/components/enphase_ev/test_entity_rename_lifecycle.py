@@ -13,7 +13,11 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.enphase_ev.sensor import EnphaseSiteBackoffEndsSensor
-from custom_components.enphase_ev.sensor_inverter import EnphaseInverterTelemetrySensor
+from custom_components.enphase_ev.sensor_inverter import (
+    EnphaseInverterLifetimeEnergySensor,
+    EnphaseInverterTelemetrySensor,
+    EnphaseMicroinverterReportingCountSensor,
+)
 from custom_components.enphase_ev.sensor_inverter_array import (
     EnphaseInverterArraySensor,
 )
@@ -33,6 +37,8 @@ from custom_components.enphase_ev.sensor_tariff import EnphaseCurrentTariffRateS
     [
         "freshness",
         "inverter",
+        "inverter_lifetime",
+        "inverter_reporting",
         "array_power",
         "array_energy",
         "energy",
@@ -56,6 +62,16 @@ async def test_registry_rename_keeps_one_subscription_and_unloads(
         lambda *_: True,
     )
     coord.last_success_utc = now[0]
+    if kind in ("inverter_lifetime", "inverter_reporting"):
+        coord.include_inverters = True
+        coord._inverter_data = {
+            "INV": {"lifetime_production_wh": 1200, "production_verified_at": now[0]}
+        }
+        coord.microinverter_inventory_summary = lambda: {
+            "total_inverters": 1,
+            "reporting_inverters": 1,
+            "latest_reported": now[0],
+        }
     coord.note_endpoint_family_success("battery_status")
     coord.async_set_updated_data(dict(coord.data))
     factories = {
@@ -68,6 +84,8 @@ async def test_registry_rename_keeps_one_subscription_and_unloads(
         "inverter": lambda: EnphaseInverterTelemetrySensor(
             coord, "INV", enabled_default=True
         ),
+        "inverter_lifetime": lambda: EnphaseInverterLifetimeEnergySensor(coord, "INV"),
+        "inverter_reporting": lambda: EnphaseMicroinverterReportingCountSensor(coord),
         "array_power": lambda: EnphaseInverterArraySensor(coord, "West", power=True),
         "array_energy": lambda: EnphaseInverterArraySensor(coord, "West"),
         "grid": lambda: EnphaseGridPowerSensor(coord),
@@ -99,6 +117,8 @@ async def test_registry_rename_keeps_one_subscription_and_unloads(
         unsubscribe = entity._remove_night_sources
         assert unsubscribe is not None
     timer = entity._cancel_freshness_expiry
+    if kind in ("inverter_lifetime", "inverter_reporting"):
+        assert timer is not None
     listener_count = len(coord._listeners)
     observed = entity._source_first_observed
     registry = er.async_get(hass)

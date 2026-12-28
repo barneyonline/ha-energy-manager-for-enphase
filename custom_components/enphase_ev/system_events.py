@@ -1033,6 +1033,21 @@ class SystemEventsRuntime:
             )
         )
 
+    def history_range_verified_empty(self, start: datetime, end: datetime) -> bool:
+        """Only a complete scan can confirm that a calendar range is empty."""
+        key = self._history_cache_key(start, end, self._history_locale())
+        entry = self._history_cached_range(key)
+        if entry is None:
+            entry = self._history_fallback(key)
+            if entry is None:
+                return False
+            # Projected ranges retain the feed's expiry. Reconstruct that
+            # scan's age rather than trusting success for a different query.
+            age = time.monotonic() - entry.expires_mono + SYSTEM_EVENT_HISTORY_CACHE_TTL
+            if key[1] > dt_util.utcnow() - timedelta(seconds=age):
+                return False
+        return not entry.truncated and not entry.events
+
     async def async_history_events(
         self,
         start: datetime,

@@ -31,6 +31,7 @@ from .device_types import (
 )
 from .log_redaction import redact_site_id, redact_text
 from .inventory_payload_helpers import hems_devices_groups
+from .availability import inverter_connectivity, inverter_meets_floor
 from .inverter_inventory import async_fetch_inverter_pages
 from .inverter_power import (
     EmptyPowerReport,
@@ -134,6 +135,12 @@ INVERTER_PARAMETER_ALIASES: dict[str, str] = {
     "firmware": "firmware",
     "sw_version": "firmware",
 }
+
+
+def _is_power_parameter(parameter_id: str) -> bool:
+    return INVERTER_PARAMETER_ALIASES.get(parameter_id.lower()) == "power"
+
+
 INVERTER_PARAMETER_REQUEST_TIMEOUT_S = 15.0
 INVERTER_PARAMETER_REQUEST_GAP_S = 1.0
 INVERTER_DIAGNOSTIC_INTERVAL_S = 3600.0
@@ -198,6 +205,7 @@ class InverterParameterFetchResult:
     authoritative_serials: frozenset[str]
     error: Exception | None = None
     empty_day: bool = False
+    inverters_with_power: int = 0
 
 
 class InventoryRuntime:
@@ -250,7 +258,9 @@ class InventoryRuntime:
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
+        self._last_power_response: Mapping[str, object] | None = None
         self.empty_power_report: EmptyPowerReport | None = None
+        self._restored_inverter_kwh: dict[str, float] = {}
         self._inverter_reports: dict[str, datetime] = {}
         self._timestamped_power_serials: set[str] = set()
         self._inverter_inventory_received_utc: datetime | None = None
@@ -263,6 +273,8 @@ class InventoryRuntime:
         self._unverified_gateway_serials: frozenset[str] = frozenset()
         self._gateway_inventory_empty = False
         self._gateway_inventory_observed = False
+        self.gateway_inventory_received_utc: datetime | None = None
+        self.gateway_dashboard_received_utc: datetime | None = None
         self._gateway_inventory_verified_until: float | None = None
         self._gateway_inventory_restored = False
         self._dashboard_inventory_observed = False
@@ -1824,6 +1836,8 @@ class InventoryRuntime:
         return (
             id(self._summary_type_bucket_source("envoy")),
             id(dashboard_envoy),
+            self.gateway_inventory_received_utc,
+            self.gateway_dashboard_received_utc,
             id(getattr(self, "_gateway_phase_map", None)),
             self.inventory_state.gateway_data_update_pending,
         )
@@ -1909,8 +1923,10 @@ class InventoryRuntime:
             dashboard_envoy = dashboard_envoy_fetcher()
         else:
             dashboard_envoy = self.coordinator.system_dashboard_envoy_detail()
+        connectivity_receipt = self.gateway_inventory_received_utc
         if not members and isinstance(dashboard_envoy, dict):
             members = [dict(dashboard_envoy)]
+            connectivity_receipt = self.gateway_dashboard_received_utc
         ip_address = self._gateway_summary_ip_address(members, dashboard_envoy)
         try:
             total_devices = int(str(bucket.get("count", len(members)) or 0))
@@ -1929,6 +1945,7 @@ class InventoryRuntime:
         property_keys: set[str] = set()
         connected_devices = 0
         disconnected_devices = 0
+        connected_reports: list[datetime] = []
         latest_reported: datetime | None = None
         latest_reported_device: dict[str, object] | None = None
         without_last_report_count = 0
@@ -1992,6 +2009,8 @@ class InventoryRuntime:
             if parsed_last_report is None:
                 without_last_report_count += 1
                 continue
+            if connected is True:
+                connected_reports.append(parsed_last_report)
             if latest_reported is None or parsed_last_report > latest_reported:
                 latest_reported = parsed_last_report
                 latest_reported_device = {
@@ -2037,6 +2056,8 @@ class InventoryRuntime:
         return {
             "total_devices": total_devices,
             "connected_devices": connected_devices,
+            "oldest_connected": min(connected_reports, default=None),
+            "connectivity_received_at": connectivity_receipt,
             "disconnected_devices": disconnected_devices,
             "unknown_connection_devices": unknown_connection_devices,
             "without_last_report_count": without_last_report_count,
@@ -2118,6 +2139,7 @@ class InventoryRuntime:
         latest_reported_device = (
             dict(latest_device_value) if isinstance(latest_device_value, dict) else None
         )
+        reporting_stamps: list[datetime] = []
         for member in safe_members:
             parsed_last = None
             for key in (
@@ -2131,6 +2153,17 @@ class InventoryRuntime:
                     break
             if parsed_last is None:
                 continue
+            reporting_status = member.get("reporting_status")
+            if reporting_status is None:
+                reporting_status = self._normalize_inverter_status(
+                    member.get("status") or member.get("statusText")
+                )
+            # Aggregate counts do not identify individual contributors.
+            # Bound positive counts by every possible reporting member.
+            if reporting_status in ("normal", "warning", "error") or (
+                reporting and not unknown and reporting_status == "unknown"
+            ):
+                reporting_stamps.append(parsed_last)
             if latest_reported is None or parsed_last > latest_reported:
                 latest_reported = parsed_last
                 latest_reported_device = {
@@ -2143,6 +2176,12 @@ class InventoryRuntime:
                     ),
                 }
         snapshot: dict[str, object] = {
+            "oldest_reporting": min(reporting_stamps, default=None),
+            "all_offline_confirmed": bucket.get("all_offline_confirmed", False),
+            "uses_inventory_status": bucket.get("uses_inventory_status", False),
+            "inventory_status_only": all(
+                member.get("status_from_inventory") for member in safe_members
+            ),
             "total_inverters": total_inverters,
             "reporting_inverters": reporting,
             "not_reporting_inverters": not_reporting,
@@ -2172,17 +2211,9 @@ class InventoryRuntime:
         }
         connectivity_state = bucket.get("connectivity_state")
         if not isinstance(connectivity_state, str) or not connectivity_state.strip():
-            connectivity_state = "degraded"
-            if total_inverters <= 0:
-                connectivity_state = None
-            elif reporting >= total_inverters:
-                connectivity_state = "online"
-            elif reporting == 0 and not_reporting > 0:
-                connectivity_state = "offline"
-            elif reporting > 0 and reporting < total_inverters:
-                connectivity_state = "degraded"
-            else:
-                connectivity_state = "unknown"
+            connectivity_state = inverter_connectivity(
+                total_inverters, reporting, not_reporting, unknown
+            )
         snapshot["connectivity_state"] = connectivity_state
         return snapshot
 
@@ -2363,6 +2394,7 @@ class InventoryRuntime:
             latest_reported: datetime | None = None
             latest_device: dict[str, object] | None = None
             status_texts: list[str] = []
+            reports: list[datetime] = []
             for member in type_members:
                 status_text = self._heatpump_status_text(member)
                 if status_text:
@@ -2379,6 +2411,8 @@ class InventoryRuntime:
                     parsed_last = self._parse_inverter_last_report(member.get(key))
                     if parsed_last is not None:
                         break
+                if parsed_last is not None:
+                    reports.append(parsed_last)
                 if parsed_last is not None and (
                     latest_reported is None or parsed_last > latest_reported
                 ):
@@ -2403,6 +2437,7 @@ class InventoryRuntime:
                 "status_counts": counts,
                 "status_summary": self._format_inverter_status_summary(counts),
                 "native_status": native_status,
+                "oldest_reported": min(reports, default=None),
                 "latest_reported": latest_reported,
                 "latest_reported_utc": (
                     latest_reported.isoformat() if latest_reported is not None else None
@@ -2514,6 +2549,8 @@ class InventoryRuntime:
             return
         # A partial response can retain old gateway members for display only.
         self._gateway_today_eligible = bool(grouped.get("envoy", {}).get("devices"))
+        if self._gateway_today_eligible:
+            self.gateway_inventory_received_utc = dt_util.utcnow()
         gateway_inventory_ready = self.gateway_inventory_ready
         self._dashboard_inventory_observed = True
         router_groups = [
@@ -3102,6 +3139,8 @@ class InventoryRuntime:
                 if not canonical_type:
                     continue
                 details_payloads.setdefault(canonical_type, {})[source_type] = payload
+                if source_type == "envoys":
+                    self.gateway_dashboard_received_utc = dt_util.utcnow()
 
         if coord.inventory_view.has_type(
             "envoy"
@@ -3241,15 +3280,7 @@ class InventoryRuntime:
         not_reporting = int(summary_counts.get("not_reporting", 0))
         unknown = int(summary_counts.get("unknown", 0))
         reporting = max(0, total - not_reporting - unknown)
-        if total <= 0:
-            return None
-        if reporting >= total:
-            return "online"
-        if reporting == 0 and unknown > 0 and not_reporting <= 0:
-            return "unknown"
-        if reporting > 0:
-            return "degraded"
-        return "offline"
+        return inverter_connectivity(total, reporting, not_reporting, unknown)
 
     @staticmethod
     def _parse_inverter_last_report(value: object) -> datetime | None:
@@ -3295,6 +3326,8 @@ class InventoryRuntime:
                     "sku_id": payload.get("sku_id"),
                     "status": payload.get("status"),
                     "statusText": payload.get("status_text"),
+                    "reporting_status": payload.get("reporting_status"),
+                    "status_from_inventory": payload.get("status_from_inventory"),
                     "last_report": (
                         self._inverter_reports[serial].isoformat()
                         if serial in self._inverter_reports
@@ -3358,6 +3391,27 @@ class InventoryRuntime:
                         firmware_counts[firmware] = firmware_counts.get(firmware, 0) + 1
             array_summary = self._format_inverter_model_summary(array_counts)
             firmware_summary = self._format_inverter_model_summary(firmware_counts)
+            inventory = getattr(self, "_inverters_inventory_payload", None) or {}
+            inventory_consistent_with_zero = all(
+                self._coerce_int(inventory.get(field, expected), default=-1) == expected
+                for field, expected in (
+                    ("normal_count", 0),
+                    ("warning_count", 0),
+                    ("error_count", 0),
+                    ("not_reporting", len(devices_out)),
+                )
+            )
+            all_offline = all(
+                member.get("reporting_status") == "not_reporting"
+                and (
+                    not member.get("status_from_inventory")
+                    or inventory_consistent_with_zero
+                )
+                for member in devices_out
+            )
+            connectivity = self._inverter_connectivity_state(status_counts)
+            if connectivity == "offline" and not all_offline:
+                connectivity = "unknown"
             buckets[key] = {
                 "type_key": key,
                 "type_label": "Microinverters",
@@ -3367,7 +3421,11 @@ class InventoryRuntime:
                 "model_summary": model_summary or "Microinverters",
                 "status_counts": status_counts,
                 "status_summary": self._format_inverter_status_summary(summary_counts),
-                "connectivity_state": self._inverter_connectivity_state(status_counts),
+                "uses_inventory_status": any(
+                    member.get("status_from_inventory") for member in devices_out
+                ),
+                "all_offline_confirmed": all_offline,
+                "connectivity_state": connectivity,
                 "reporting_count": max(
                     0,
                     int(status_counts.get("total", len(devices_out)))
@@ -3601,6 +3659,14 @@ class InventoryRuntime:
 
         if not isinstance(payload, dict):
             return False
+        if (
+            payload.get("error")
+            or payload.get("errors")
+            or payload.get("success", True) is not True
+            or str(payload.get("status", "success")).strip().lower()
+            not in {"success", "ok", "200"}
+        ):
+            return False
         return isinstance(payload.get("intervals"), list) or isinstance(
             payload.get("data"), list
         )
@@ -3673,22 +3739,14 @@ class InventoryRuntime:
     @staticmethod
     def _confirmed_empty_page(payload: dict[str, object]) -> bool:
         """Require an empty row list with no contradictory result metadata."""
-        if (
-            payload.get("intervals", []) != []
-            or payload.get("data", []) != []
-            or payload.get("error")
-            or payload.get("errors")
-            or payload.get("success", True) is not True
-            or str(payload.get("status", "success")).strip().lower()
-            not in {"success", "ok", "200"}
-        ):
+        if payload.get("intervals", []) != [] or payload.get("data", []) != []:
             return False
         for meta in (payload, *(payload.get(key, {}) for key in _PARAMETER_META)):
             if (
                 not isinstance(meta, dict)
                 or any(
                     str(meta.get(k, 0)) != "0"
-                    for k in (*_PARAMETER_TOTAL_ROWS, "count")
+                    for k in (*_PARAMETER_TOTAL_ROWS, "count", "total_intervals")
                 )
                 or any(
                     str(meta.get(k, 0)) not in ("0", "1")
@@ -3711,6 +3769,8 @@ class InventoryRuntime:
         """Fetch pages without discarding readings resolved before a failure."""
 
         requested_serials = set(serials)
+        is_power = _is_power_parameter(parameter_id)
+        power_serials: set[str] = set()
         readings: dict[str, tuple[object, object | None]] = {}
         deadline = time.monotonic() + INVERTER_PARAMETER_REQUEST_TIMEOUT_S
         for page in range(1, INVERTER_PARAMETER_MAX_PAGES + 1):
@@ -3753,7 +3813,6 @@ class InventoryRuntime:
             if not isinstance(raw_rows, list):
                 raw_rows = payload.get("data")
             assert isinstance(raw_rows, list)
-            is_power = INVERTER_PARAMETER_ALIASES.get(parameter_id.lower()) == "power"
             now = dt_util.utcnow()
             for serial, value, sampled_at in self._inverter_parameter_rows(
                 payload, parameter_id
@@ -3763,6 +3822,7 @@ class InventoryRuntime:
                     # interval may still contain the newest valid report time.
                     readings.setdefault(serial, (value, sampled_at))
                     if is_power and parse_inverter_watts(value) is not None:
+                        power_serials.add(serial)
                         self._record_inverter_report(
                             serial, sampled_at, now, power_sample=True
                         )
@@ -3772,12 +3832,18 @@ class InventoryRuntime:
                 or has_more_pages is False
                 or (has_more_pages is None and not raw_rows)
             ):
+                empty_day = page == 1 and not raw_rows
+                if empty_day and not self._confirmed_empty_page(payload):
+                    return InverterParameterFetchResult(
+                        readings,
+                        frozenset(),
+                        ValueError("Inconsistent empty parameter response"),
+                    )
                 return InverterParameterFetchResult(
                     readings,
                     frozenset(requested_serials),
-                    empty_day=page == 1
-                    and not raw_rows
-                    and self._confirmed_empty_page(payload),
+                    empty_day=empty_day,
+                    inverters_with_power=len(power_serials),
                 )
         return InverterParameterFetchResult(
             readings,
@@ -3912,6 +3978,7 @@ class InventoryRuntime:
                 telemetry_health.cache_stale = True
                 telemetry_health.using_cached_data = bool(cached_by_serial)
         if not serials:
+            self._last_power_response = None
             self.empty_power_report = None
             return cached_by_serial
         rate_limited = (
@@ -4027,9 +4094,9 @@ class InventoryRuntime:
             parameter_id
             for parameter_id in sorted(
                 parameter_ids,
-                key=lambda item: INVERTER_PARAMETER_ALIASES[item.lower()] != "power",
+                key=lambda item: not _is_power_parameter(item),
             )
-            if INVERTER_PARAMETER_ALIASES[parameter_id.lower()] == "power"
+            if _is_power_parameter(parameter_id)
             or now_mono
             - self._inverter_diagnostic_attempts.get(parameter_id, -math.inf)
             >= INVERTER_DIAGNOSTIC_INTERVAL_S
@@ -4044,7 +4111,8 @@ class InventoryRuntime:
                 # Treat their existing samples as retained, nonauthoritative data.
                 results.append(throttled_error)
                 continue
-            if INVERTER_PARAMETER_ALIASES[parameter_id.lower()] != "power":
+            is_power = _is_power_parameter(parameter_id)
+            if not is_power:
                 self._inverter_diagnostic_attempts[parameter_id] = time.monotonic()
             try:
                 result = await self._async_fetch_complete_inverter_parameter(
@@ -4055,6 +4123,18 @@ class InventoryRuntime:
                 )
             except Exception as err:  # noqa: BLE001 - preserve optional results
                 result = err
+            else:
+                if is_power and result.error is None:
+                    sun = coord.hass.states.get("sun.sun")
+                    self._last_power_response = MappingProxyType(
+                        {
+                            "received_utc": dt_util.utcnow().isoformat(),
+                            "sun_state": sun.state if sun else None,
+                            "empty_intervals": result.empty_day,
+                            "requested_inverters": len(serials),
+                            "inverters_with_power": result.inverters_with_power,
+                        }
+                    )
             results.append(result)
             error = result if isinstance(result, Exception) else result.error
             if (
@@ -4233,8 +4313,10 @@ class InventoryRuntime:
         coord = self.coordinator
         now = time.monotonic()
         if not self.include_inverters:
+            self._last_power_response = None
             self.empty_power_report = None
             self.inventory_state.overnight_power_candidates = frozenset()
+            self._restored_inverter_kwh.clear()
             self._inverter_reports.clear()
             self._timestamped_power_serials.clear()
             self._inverter_inventory_received_utc = None
@@ -4423,6 +4505,7 @@ class InventoryRuntime:
         start_date = self._inverter_start_date()
         end_date = self._site_local_current_date()
         production_payload: dict[str, object] = {}
+        production_received = None
         cached_production_payload = getattr(self, "_inverter_production_payload", None)
         if not isinstance(cached_production_payload, dict):
             cached_production_payload = {}
@@ -4463,6 +4546,7 @@ class InventoryRuntime:
                 else:
                     if isinstance(fetched_production, dict):
                         production_payload = fetched_production
+                        production_received = dt_util.utcnow()
                         self.health.note_endpoint_family_success(production_family)
                         self._set_shared_state_attr(
                             "_inverter_production_cache_key",
@@ -4544,7 +4628,11 @@ class InventoryRuntime:
             if inverter_id:
                 try:
                     raw_val = production_raw.get(inverter_id)
-                    production_wh = float(raw_val) if raw_val is not None else None
+                    production_wh = (
+                        float(raw_val)
+                        if raw_val is not None and not isinstance(raw_val, bool)
+                        else None
+                    )
                 except (TypeError, ValueError):
                     production_wh = None
             prev_wh: float | None = None
@@ -4555,13 +4643,27 @@ class InventoryRuntime:
                 prev_wh = None
             if prev_wh is not None and (not math.isfinite(prev_wh) or prev_wh < 0):
                 prev_wh = None
+            verified_at = previous_item.get("production_verified_at")
+            rejection = previous_item.get("production_rejection")
             if (
                 production_wh is None
                 or not math.isfinite(production_wh)
                 or production_wh < 0
             ):
+                if production_received is not None:
+                    rejection = (
+                        "invalid" if inverter_id in production_raw else "omitted"
+                    )
                 production_wh = prev_wh
             elif prev_wh is not None and production_wh < prev_wh:
+                if production_received is not None:
+                    rejection = "decrease"
+                production_wh = prev_wh
+            elif production_received is not None:
+                verified_at = production_received
+                rejection = None
+            elif prev_wh is not None:
+                # Cached responses cannot replace a verified counter.
                 production_wh = prev_wh
 
             query_start = self._normalize_iso_date(production_payload.get("start_date"))
@@ -4598,7 +4700,7 @@ class InventoryRuntime:
                 else (
                     status_item.get("status")
                     if status_item.get("status") is not None
-                    else item.get("status")
+                    else item.get("status") or item.get("statusText")
                 )
             )
             # Do not carry a previous status code into an overnight estimate.
@@ -4620,6 +4722,8 @@ class InventoryRuntime:
                 "sku": item.get("sku"),
                 "status": item.get("status"),
                 "status_text": item.get("statusText"),
+                "reporting_status": status_bucket,
+                "status_from_inventory": all(code is None for code in codes),
                 "last_report": item.get("last_report"),
                 "fw1": item.get("fw1"),
                 "fw2": item.get("fw2"),
@@ -4643,6 +4747,8 @@ class InventoryRuntime:
                 "issi": status_item.get("issi", previous_item.get("issi")),
                 "rssi": status_item.get("rssi", previous_item.get("rssi")),
                 "lifetime_production_wh": production_wh,
+                "production_verified_at": verified_at,
+                "production_rejection": rejection,
                 "lifetime_query_start_date": query_start,
                 "lifetime_query_end_date": query_end,
                 "telemetry": dict(telemetry_by_serial.get(serial, {})),
@@ -4650,38 +4756,30 @@ class InventoryRuntime:
             inverter_order.append(serial)
 
         total_count = len(inverter_data)
-        normal_count = int(
-            derived_status_counts.get("normal")
-            or self._coerce_int(inventory_payload.get("normal_count"), default=0)
-        )
-        warning_count = int(
-            derived_status_counts.get("warning")
-            or self._coerce_int(inventory_payload.get("warning_count"), default=0)
-        )
-        error_count = int(
-            derived_status_counts.get("error")
-            or self._coerce_int(inventory_payload.get("error_count"), default=0)
-        )
-        not_reporting_count = int(
-            derived_status_counts.get("not_reporting")
-            or self._coerce_int(inventory_payload.get("not_reporting"), default=0)
-        )
-        normal_count = max(0, normal_count)
-        warning_count = max(0, warning_count)
-        error_count = max(0, error_count)
-        not_reporting_count = max(0, not_reporting_count)
-        counts = {
-            "normal": normal_count,
-            "warning": warning_count,
-            "error": error_count,
-            "not_reporting": not_reporting_count,
-        }
+        # Never mix aggregate inventory counters with per-member status.
+        # An explicit zero in the latter supersedes a cached positive count.
+        counts = derived_status_counts
+        if not any(counts.values()) and all(
+            row["status_from_inventory"] for row in inverter_data.values()
+        ):
+            counts = {
+                key: max(
+                    0,
+                    self._coerce_int(
+                        inventory_payload.get(
+                            "not_reporting"
+                            if key == "not_reporting"
+                            else f"{key}_count"
+                        ),
+                        default=0,
+                    ),
+                )
+                for key in derived_status_counts
+            }
         known_total = sum(counts.values())
         if known_total > total_count:
             overflow = known_total - total_count
             for key in ("not_reporting", "error", "warning", "normal"):
-                if overflow <= 0:
-                    break
                 reducible = min(counts[key], overflow)
                 counts[key] -= reducible
                 overflow -= reducible
@@ -4718,7 +4816,11 @@ class InventoryRuntime:
             else frozenset()
         )
         self._timestamped_power_serials.intersection_update(inverter_data)
-        for cache in (self._inverter_reports, self._expired_inverter_power):
+        for cache in (
+            self._inverter_reports,
+            self._expired_inverter_power,
+            self._restored_inverter_kwh,
+        ):
             for removed_serial in cache.keys() - inverter_data.keys():
                 del cache[removed_serial]
         self._update_shared_state(
@@ -4894,6 +4996,14 @@ class InventoryRuntime:
             return report.reading(self.coordinator)
         return inverter_power(self.coordinator, members, self._expired_inverter_power)
 
+    def restore_inverter_floor(self, serial: str, kwh: float) -> None:
+        """Share the legacy sensor's rounded lower bound with its array."""
+        previous = self.inverter_data(serial)
+        self._restored_inverter_kwh[serial] = kwh
+        # An array can already be registered when a member finishes restoring.
+        if previous != self.inverter_data(serial):
+            self.coordinator.publish_runtime_state_update("inventory")
+
     def inverter_data(self, serial: str) -> dict[str, object] | None:
         """Return normalized inverter snapshot for a serial."""
         data = self._coordinator_backed_attr("_inverter_data")
@@ -4908,7 +5018,15 @@ class InventoryRuntime:
         payload = data.get(key)
         if not isinstance(payload, dict):
             return None
-        return dict(payload)
+        snapshot = dict(payload)
+        floor = self._restored_inverter_kwh.get(key)
+        wh = snapshot.get("lifetime_production_wh")
+        if floor is not None and not inverter_meets_floor(wh, floor):
+            # The old display value is not a precise Wh measurement. Neither
+            # it nor the regressed response may contribute to a verified sum.
+            snapshot.pop("lifetime_production_wh", None)
+            snapshot.pop("production_verified_at", None)
+        return snapshot
 
     def inverter_diagnostics_payloads(self) -> dict[str, object]:
         """Return inverter-related payload snapshots used by diagnostics."""
@@ -4925,6 +5043,19 @@ class InventoryRuntime:
         if isinstance(last_success_mono, (int, float)):
             cache_age_s = max(0.0, time.monotonic() - float(last_success_mono))
         bucket_snapshot = self.type_bucket("microinverter")
+        observations = []
+        for serial in self.iter_inverter_serials():
+            row = self.inverter_data(serial) or {}
+            verified = row.get("production_verified_at")
+            observations.append(
+                {
+                    "serial_number": serial,
+                    "last_verified_utc": (
+                        verified.isoformat() if isinstance(verified, datetime) else None
+                    ),
+                    "last_rejection": row.get("production_rejection"),
+                }
+            )
         return {
             "enabled": bool(getattr(self, "include_inverters", True)),
             "summary_counts": getattr(self, "_inverter_summary_counts", None),
@@ -4934,9 +5065,13 @@ class InventoryRuntime:
             "inventory_payload": getattr(self, "_inverters_inventory_payload", None),
             "status_payload": getattr(self, "_inverter_status_payload", None),
             "production_payload": getattr(self, "_inverter_production_payload", None),
+            "last_successful_power_response": (
+                dict(self._last_power_response) if self._last_power_response else None
+            ),
             "production_cache_key": cache_key,
             "production_cache_remaining_seconds": cache_remaining_s,
             "production_cache_age_seconds": cache_age_s,
+            "production_observations": observations,
             "bucket_snapshot": bucket_snapshot,
         }
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import cast
 import math
 
 from homeassistant.const import UnitOfPower
@@ -57,7 +56,10 @@ def parse_gateway_timestamp(value: object) -> datetime | None:
     if isinstance(value, datetime):
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+        try:
+            return value.astimezone(timezone.utc)
+        except OverflowError:
+            return None
 
     timestamp_seconds: float | None = None
     if isinstance(value, (int, float)):
@@ -81,9 +83,7 @@ def parse_gateway_timestamp(value: object) -> datetime | None:
                     parsed = datetime.fromisoformat(normalized)
                 except Exception:  # noqa: BLE001
                     return None
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            return cast(datetime, parsed.astimezone(timezone.utc))
+            return parse_gateway_timestamp(parsed)
     if timestamp_seconds is None:
         return None
     if timestamp_seconds > 1_000_000_000_000:

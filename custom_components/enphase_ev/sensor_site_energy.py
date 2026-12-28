@@ -25,9 +25,14 @@ from homeassistant.util.unit_conversion import PowerConverter
 from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
+from .availability import (
+    deadline,
+    expired,
+    heatpump_attribute_schedule,
+    filter_heatpump_attributes,
+)
 from .cloud_incident import measurement_stale
 from .const import (
-    CLOUD_TELEMETRY_STALE_AFTER_S,
     DOMAIN,
     CURRENT_POWER_STALE_AFTER_S,
     OPT_USE_15_MINUTE_POWER_AVERAGE,
@@ -38,6 +43,7 @@ from .device_info_helpers import _cloud_device_info
 from .directional_battery_energy import (
     DirectionalBatteryPowerReading,
     DirectionalTotalStatus,
+    SITE_ENERGY_SOURCE_FUTURE_SKEW_S,
     directional_total_status,
 )
 from .directional_battery_power import DIRECTIONAL_BATTERY_POWER_FIELDS
@@ -116,11 +122,13 @@ class _SiteEnergyRestoreData(SensorExtraStoredData):  # type: ignore[misc]
     composition_source_start_date: str | None
     composition_migration_checked: bool
     daily: DailyCheckpoint | None = None
+    last_verified_utc: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
             **super().as_dict(),
             **({"daily": asdict(self.daily)} if self.daily else {}),
+            "last_verified_utc": self.last_verified_utc,
             "composition_offset_kwh": self.composition_offset_kwh,
             "composition_offset_reset_at": self.composition_offset_reset_at,
             "composition_source_start_date": self.composition_source_start_date,
@@ -149,6 +157,7 @@ class _SiteEnergyRestoreData(SensorExtraStoredData):  # type: ignore[misc]
                 if sensor_restore is not None
                 else None
             ),
+            last_verified_utc=data.get("last_verified_utc"),
             composition_offset_kwh=offset,
             composition_offset_reset_at=(
                 reset_at if isinstance(reset_at, str) else None
@@ -407,15 +416,18 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             last_state = None
         if last_state is not None:
             attributes = last_state.attributes or {}
-            self._verified_at = attributes.get("last_verified_utc") or attributes.get(
-                "sampled_at_utc"
-            )
+            # Older sampled_at_utc could describe a rejected correction.
+            self._verified_at = attributes.get("last_verified_utc")
             reset_attr = attributes.get("last_reset_at")
             if isinstance(reset_attr, str):
                 self._restored_reset_at = reset_attr
         if self._flow_key == "grid_export" or self._restored_value is not None:
             last_extra = await self.async_get_last_extra_data()
             restored_data = last_extra.as_dict() if last_extra is not None else {}
+            # Unavailable states can lose attributes between restarts.
+            self._verified_at = restored_data.get(
+                "last_verified_utc", self._verified_at
+            )
             self._continuity.checkpoint = DailyCheckpoint.restore(
                 restored_data.get("daily"), self._restored_value
             )
@@ -442,6 +454,12 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 await self._async_verify_prior_day(self._restored_value)
 
         energy = getattr(self._coord, "energy", None)
+        verified = self._valid_report(parse_gateway_timestamp(self._verified_at))
+        self._verified_at = verified.isoformat() if verified is not None else None
+        if isinstance(energy, EnergyManager) and self._last_source_value is not None:
+            energy.restore_guard_report(
+                self._flow_key, verified, self._last_source_value
+            )
         if self._flow_key in DAILY_FLOWS and isinstance(energy, EnergyManager):
             self.async_on_remove(
                 energy.register_continuity_reader(
@@ -450,28 +468,27 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             )
 
         self._restore_complete = True
-        self._process_daily_report()
+        self._process_energy_report()
+        self._schedule_freshness_expiry()
 
     @callback
     def _handle_coordinator_update(self) -> None:
         # The subscription is live while Recorder is still checking history.
         if not self._restore_complete:
             return
-        self._process_daily_report()
+        self._process_energy_report()
         super()._handle_coordinator_update()
 
-    def _process_daily_report(self) -> None:
+    def _process_energy_report(self) -> None:
         """Apply a report once before HA reads the value and restore data."""
-        if self._flow_key not in DAILY_FLOWS:
-            return
-        if (
+        if self._flow_key in DAILY_FLOWS and (
             self._daily_active
             or self._continuity.checkpoint is not None
             or self._continuity.verified_floor is not None
             or isinstance(self._flow_data().get("daily_sample"), DailySample)
         ):
             self._daily_active = True
-            self._update_lifetime_total()
+        self._update_lifetime_total()
 
     def _continuity_diagnostics(
         self, sample: DailySample | None, source_wh: int | None
@@ -557,6 +574,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         if isinstance(entry, SiteEnergyFlow):
             return {
                 "value_kwh": entry.value_kwh,
+                "lifetime_sample_accepted": entry.lifetime_sample_accepted,
                 **({"daily_sample": entry.daily_sample} if entry.daily_sample else {}),
                 "bucket_count": entry.bucket_count,
                 "fields_used": entry.fields_used,
@@ -575,22 +593,18 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
     def _current_value(self) -> float | None:
         data = self._flow_data()
         val = data.get("value_kwh")
-        if val is None:
+        if val is None or isinstance(val, bool):
             return None
         try:
             value = float(val)  # type: ignore[arg-type]
         except Exception:  # noqa: BLE001
             return None
-        return value if math.isfinite(value) else None
+        return value if math.isfinite(value) and value >= 0 else None
 
-    def _ensure_composition_migration(self) -> None:
+    def _ensure_composition_migration(
+        self, data: dict[str, object], current_value: float
+    ) -> None:
         """Preserve total-increasing continuity across export composition changes."""
-
-        data = self._flow_data()
-        current_value = self._coerce_nonnegative_float(data.get("value_kwh"))
-        if current_value is None:
-            # Invalid flow metadata cannot retire the retained raw baseline.
-            return
         reset_at = data.get("last_reset_at")
         current_reset_at = reset_at if isinstance(reset_at, str) else None
         start_date = data.get("start_date")
@@ -631,15 +645,42 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         self._composition_source_start_date = current_start_date
         self._composition_migration_checked = True
 
+    @staticmethod
+    def _valid_report(source: object) -> datetime | None:
+        if (
+            isinstance(source, datetime)
+            and source.tzinfo is not None
+            and source
+            <= dt_util.utcnow() + timedelta(seconds=SITE_ENERGY_SOURCE_FUTURE_SKEW_S)
+        ):
+            return source
+        return None
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        if self._flow_key == "heat_pump":
+            return heatpump_attribute_schedule(self._coord, self._freshness_deadline())
+        return super()._freshness_schedule()
+
+    def _freshness_deadline(self) -> datetime | None:
+        # The base class schedules once before restore has loaded the floor.
+        if self.hass is not None and not self._restore_complete:
+            return None
+        # Only accepted reports change this clock. An incomplete refresh
+        # cannot shorten or extend the retained reading's lifetime.
+        return deadline(self._valid_report(parse_gateway_timestamp(self._verified_at)))
+
     @property
     def available(self) -> bool:
         if self._coord.last_success_utc is None and not bool(
             getattr(self._coord, "last_update_success", False)
         ):
             return False
-        if self._current_value() is not None:
-            return True
-        return self._restored_value is not None
+        until = self._freshness_deadline()
+        return (
+            until is not None
+            and not expired(until)
+            and self._restored_value is not None
+        )
 
     @property
     def device_info(self) -> Any:
@@ -659,19 +700,26 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
     @property
     def native_value(self) -> Any:
-        if self._daily_active:
-            return self._restored_value
-        # Other lifetime channels retain the existing direct read path.
-        return self._update_lifetime_total()
+        return self._restored_value
 
-    def _update_lifetime_total(self) -> float | None:
+    def _update_lifetime_total(self) -> None:
         current = self._current_value()
         if current is not None:
-            self._ensure_composition_migration()
+            flow = self._flow_data()
+            report = self._valid_report(flow.get("last_report_date"))
+            verified = parse_gateway_timestamp(self._verified_at)
+            if report is None or (verified is not None and report < verified):
+                return
+            if (
+                self._flow_key == "consumption"
+                and current == 0
+                and self._restored_value
+            ):
+                return
+            self._ensure_composition_migration(flow, current)
             value = round(
                 max(current - self._composition_offset_kwh, 0.0), self._value_precision
             )
-            flow = self._flow_data()
             reset_at = flow.get("last_reset_at")
             previous = self._restored_value
             previous_source = self._last_source_value
@@ -680,7 +728,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             # The manager's in-memory guard cannot protect the restored total
             # after a restart. Keep that baseline through cloud corrections,
             # while allowing confirmed resets and the manager's reset policy.
-            if (
+            held = (
                 decreased
                 and not new_reset
                 and not (
@@ -692,7 +740,8 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                         or current <= previous_source * LIFETIME_RESET_RATIO
                     )
                 )
-            ):
+            )
+            if held:
                 assert previous is not None
                 value = round(previous, self._value_precision)
             elif decreased or new_reset:
@@ -701,21 +750,23 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 value = self._continuity.apply(
                     flow.get("daily_sample"), value, self._composition_offset_kwh
                 )
+            # Only the accepted total or a verified daily observation can
+            # renew the clock. A lower correction alone cannot verify a floor.
+            checkpoint = self._continuity.checkpoint
+            if (not held and flow.get("lifetime_sample_accepted", True)) or (
+                checkpoint is not None and checkpoint.timestamp == report.timestamp()
+            ):
+                self._verified_at = report.isoformat()
             self._restored_value = value
-            # Attribute reads may already have cleared a migration offset.
             # Keep the corresponding raw baseline independently for resets.
             self._last_source_value = self._raw_baseline_kwh(value)
             if isinstance(reset_at, str):
                 self._restored_reset_at = reset_at
-            return value
-        if self._restored_value is None:
-            return None
-        return round(self._restored_value, self._value_precision)
+        elif self._restored_value is not None:
+            self._restored_value = round(self._restored_value, self._value_precision)
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData | None:
-        if self._flow_key != "grid_export" and self._continuity.checkpoint is None:
-            return super().extra_restore_state_data
         sensor_restore = super().extra_restore_state_data
         return _SiteEnergyRestoreData(
             native_value=sensor_restore.native_value,
@@ -725,15 +776,19 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             composition_source_start_date=self._composition_source_start_date,
             composition_migration_checked=self._composition_migration_checked,
             daily=self._continuity.checkpoint,
+            last_verified_utc=self._verified_at,
         )
 
     @property
     def extra_state_attributes(self) -> Any:
         data = self._flow_data()
-        if not self._daily_active:
-            self._ensure_composition_migration()
         attrs: dict[str, object] = {}
         last_report_raw = data.get("last_report_date")
+        accepted = parse_gateway_timestamp(self._verified_at)
+        if accepted is not None and accepted != last_report_raw:
+            attrs["last_verified_utc"] = self._verified_at
+            attrs["using_stale"] = True
+            last_report_raw = accepted
         parsed_sample_ts = _EnphaseSiteLifetimePowerSensor._parse_sample_timestamp(
             last_report_raw
         )
@@ -767,7 +822,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
         daily = getattr(self._coord, "heatpump_daily_consumption", None)
         if not isinstance(daily, dict):
-            return attrs
+            daily = {}
 
         for key in (
             "daily_energy_wh",
@@ -800,6 +855,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 "source": "daily_source",
             }.get(key, key)
             attrs[attr_key] = daily.get(key)
+        filter_heatpump_attributes(self._coord, attrs)
 
         return attrs
 
@@ -818,16 +874,18 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
 
     @property
     def available(self) -> bool:
+        if not site_battery_device_available(self._coord):
+            return False
+        status = self._total_status()
+        until = self._freshness_deadline()
         return (
-            site_battery_device_available(self._coord)
-            and self._total_status() != "missing"
+            status in {"current", "held"} and until is not None and not expired(until)
         )
 
-    def _current_value(self) -> float | None:
-        current = super()._current_value()
-        if current is None:
+    def _process_energy_report(self) -> None:
+        if self._current_value() is None:
             self._restore_checkpoint()
-        return current
+        super()._process_energy_report()
 
     def _restore_checkpoint(self) -> None:
         saved = self._coord.energy.restored_battery_total(self._flow_key)
@@ -862,9 +920,7 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
     def extra_state_attributes(self) -> Any:
         attrs = super().extra_state_attributes
         status = self._total_status()
-        if status == "current":
-            self._verified_at = attrs["sampled_at_utc"]
-        else:
+        if status != "current":
             if status == "held":
                 attrs["using_stale"] = True
             issue = self._coord.energy.directional_battery_energy_issue
@@ -873,12 +929,6 @@ class EnphaseDirectionalBatteryEnergySensor(EnphaseSiteEnergySensor):
         if self._verified_at is not None:
             attrs["last_verified_utc"] = self._verified_at
         return attrs
-
-    def _freshness_deadline(self) -> datetime | None:
-        source = self._flow_data().get("last_report_date")
-        if not isinstance(source, datetime) or source.tzinfo is None:
-            return None
-        return source + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S)
 
 
 class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
@@ -1617,8 +1667,6 @@ class _EnphaseSiteLifetimePowerSensor(EnphaseRestorableLiveStatusSensor):
             timestamp = self._parse_sample_timestamp(source or meta_timestamp)
             if timestamp is None:
                 # A missing clock cannot be renewed by unrelated core polls.
-                if self._source_first_observed is None:
-                    self._source_first_observed = now
                 timestamp = min(
                     self._source_first_observed.timestamp(),
                     self._last_sample_ts or self._source_first_observed.timestamp(),
@@ -2581,6 +2629,7 @@ class EnphaseSiteConsumptionPowerSensor(EnphaseRestorableLiveStatusSensor):
                 "update_pending": entry.update_pending,
                 "interval_minutes": entry.interval_minutes,
                 "power_sample_error": entry.power_sample_error,
+                "value_kwh": entry.value_kwh,
             }
         return entry if isinstance(entry, dict) else {}
 
@@ -2834,7 +2883,9 @@ class EnphaseSiteConsumptionPowerSensor(EnphaseRestorableLiveStatusSensor):
         if data.get("update_pending") is True:
             self._reject_sample("update_pending", data)
             return
-        if data.get("power_sample_error") is not None:
+        # Power can start before lifetime restore. An all-zero lifetime
+        # cannot establish a delta baseline until a usable counter arrives.
+        if data.get("power_sample_error") is not None or data.get("value_kwh") == 0:
             self._reject_sample("zero_lifetime_dropout", data, method="invalid_bucket")
             return
 

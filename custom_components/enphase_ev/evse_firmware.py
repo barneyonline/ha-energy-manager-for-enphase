@@ -9,6 +9,7 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
+from .firmware_catalog import firmware_deadline
 from .log_redaction import redact_text
 from .parsing_helpers import coerce_optional_text as _text
 from .runtime_helpers import (
@@ -85,6 +86,15 @@ class EvseFirmwareDetailsManager:
             self._using_stale = False
             self._expires_mono = time.monotonic() + self._ttl_seconds
             return self._details
+
+    @property
+    def fresh_until(self) -> datetime | None:
+        return firmware_deadline(
+            self._last_success_utc,
+            self._expires_mono,
+            self._using_stale,
+            self._last_error,
+        )
 
     def status_snapshot(self) -> dict[str, Any]:
         return {

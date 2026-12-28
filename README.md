@@ -133,6 +133,36 @@ network addresses or raw payloads are exposed by this sensor. Green Charging
 operation and physical-link reliability cannot be inferred from this diagnostic
 alone.
 
+### When an entity becomes unavailable
+
+Each reading depends on its own source. A successful cloud connection can
+coexist with an unavailable battery, charger or array reading. Home Assistant
+shows **Unavailable** after the reading expires. **Unknown** means the source
+cannot yet supply a meaningful value, for example while calculating power from
+two energy reports. Neither state means zero, off or disconnected.
+
+| What you see | What to check |
+| --- | --- |
+| Battery charge, status or available energy disappears | Check **Battery Last Reported**. A battery report expires after 30 minutes. An old member can invalidate a combined reading even when another battery just reported. Independently verified live charge can remain available. A fresh battery status response can still show a fault. |
+| Site or directional energy totals disappear | The source report has a 30-minute validity window. The integration retains the previous counter internally for continuity. |
+| Array lifetime energy disappears | Each member needs a valid production total. A missing or rejected value cannot renew its 30-minute window. The production request is separate from power telemetry. |
+| Microinverters stop reporting at night | Reporting checks allow 30 minutes after sunrise and account for the inventory refresh interval. Power still requires valid measurements or confirmed overnight zero production. |
+| Heat pump readings disappear | Power expires 30 minutes after the earlier of sampling and retrieval. Runtime and SG Ready expire after 90 seconds. Online status expires after 15 minutes. Daily energy and its breakdown expire independently after 15 minutes or at local midnight, whichever comes first. |
+| Battery Mode disappears | This setting needs its own evidence. A live gateway operating profile cannot confirm grid import or export permissions. |
+| Firmware updates disappear | The integration needs a successful, unexpired version lookup. Chargers use their own firmware details for this check. |
+| Controls are greyed out | Check permissions and the relevant settings or charger status. A displayed measurement alone cannot authorise a change. |
+
+On supported **Last Reported** sensors, check the attributes `data_status`
+and `valid_until_utc` for the report's freshness. The timestamp stays visible
+after expiry. A device report and an independent meter reading can have
+different timestamps. Battery health and cycle counts retain the last known
+values with `sampled_at_utc` when reported. Check **Service Status** and
+**Cloud Backoff Ends** for cloud problems and retry information.
+
+Recovery is automatic, including when a new report confirms the same value.
+In automations, use `has_value()` before numeric comparisons and avoid converting
+missing readings to zero.
+
 ### Cloud energy sensors
 
 Production, Grid and Battery Power are cloud energy-derived averages over their
@@ -281,7 +311,7 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
   - This adjustment requires daily channels that can be added directly. Grid import calculated by subtraction and incomplete reports still rely on the lifetime total.
   - The sensor may miss usage during a correction. If today's counter drops, the adjustment waits for it to exceed its previous high or for a new day. An upgrade without saved daily readings can also require waiting until the next day.
   - If Enphase moves missing historical energy into today's reading, both counters can rise together. The sensor cannot distinguish that redistribution from new usage and can overcount.
-- Directional battery energy on the IQ Battery device for sites with verified daily Enphase lifetime reporting. Home Assistant 2026.12 can use the four cumulative kWh sensors for energy from the grid and solar into the battery and from the battery to the home and grid. Configure all four together in the Energy Dashboard. The sensors are enabled by default and can be turned off under **Features → Device Features → Enable Directional Battery Energy**. When Enphase corrects its totals, the sensors preserve previously reported values and count only net increases in charging or discharging energy. If an older day is incomplete, the sensors continue from the saved baseline using verified daily readings. Without a baseline they start with today’s readings. Later repairs to older days do not increase those totals. If today’s readings fail validation, the sensors keep their last verified totals with `using_stale: true`. They show **Unknown** before the first verified reading.
+- Directional battery energy on the IQ Battery device for sites with verified daily Enphase lifetime reporting. Home Assistant 2026.12 can use the four cumulative kWh sensors for energy from the grid and solar into the battery and from the battery to the home and grid. Configure all four together in the Energy Dashboard. The sensors are enabled by default and can be turned off under **Features → Device Features → Enable Directional Battery Energy**. When Enphase corrects its totals, the sensors preserve previously reported values and count only net increases in charging or discharging energy. If an older day is incomplete, the sensors continue from the saved baseline using verified daily readings. Without a baseline they start with today’s readings. Later repairs to older days do not increase those totals. If today’s readings fail validation, the sensors keep their last verified totals with `using_stale: true` until the original report expires. They show **Unavailable** before the first verified reading.
 - **Enable Directional Battery Power** adds four opt-in IQ Battery sensors for the same directions. They appear as **Unknown** while waiting for their first verified readings. They report watts derived from Enphase cloud data and support **Use 15-minute Power Average**. If older daily readings are incomplete or inconsistent, power can resume after a verified window today independently of cumulative energy. Check `site_energy.meta.directional_battery_issue` in downloaded diagnostics for details. When Enphase moves energy between directions and the direct meters confirm the net increase, power readings continue using only new energy. When a direct meter stays flat, a downward correction or exact transfer of up to 1 Wh in that pair can also keep readings current. Other corrections can hold the last reading until a fresh window is available or the reading expires. Check `site_energy.meta.directional_power_last_revision` for the affected counters and the action taken. Expect delays from Enphase reporting and the five-minute lifetime-energy refresh cadence. Configure all four power inputs together in the Home Assistant 2026.12 Energy Dashboard, which treats omitted directions as zero. [Source-window details](docs/api/directional_battery_power.md)
 - EV charging controls, actual charging status, and session history
   - In **Manual** mode on supported non-Gen1 chargers, **Charging Current** changes the persistent **Default Charge Level** without restarting the session. If support changes during an adjustment, check the mode and retry after the next refresh. Other chargers keep their existing current controls.
@@ -317,6 +347,7 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
   - If AI Optimisation is configured while the battery reports another active mode, known grid charging and discharge schedule states remain visible as read-only. The System Profile still shows the active mode. Missing schedule states remain unavailable.
   - **Charge From Grid** and **Charge From Grid Schedule** have separate states. In AI Optimisation the schedule switch stays unavailable unless Enphase explicitly supports the schedule and reports its state. An unavailable schedule does not mean grid charging is off.
 - Array monitoring and optional per-microinverter energy and power sensors
+  - In downloaded diagnostics, `coordinator.inverters.last_successful_power_response` records the time, sun state, whether Enphase returned empty intervals, and how many requested inverters supplied power values. An empty daytime response leaves power unavailable. The counts describe the last successful response and do not guarantee fresh readings.
   - Overnight, individual and array power sensors can show **0 W** when Enphase returns an empty daily power report, all affected microinverters are healthy and a fresh **Production Power** reading confirms zero. The fallback ends at sunrise or when that evidence expires. Failed requests and partial readings do not qualify.
 - Heat-pump status, SG-Ready mode, and energy monitoring
 - Gateway and charger firmware information with release-note links when available. If there is no applicable catalog release, the IQ Gateway shows up to date only when Enphase confirms it. The `latest_version_source` attribute identifies `catalog` or `gateway_status`. If Enphase asks the integration to wait before checking IQ Gateway firmware progress again, even a forced refresh respects that delay.
@@ -327,6 +358,8 @@ See the [Wiki](https://github.com/barneyonline/ha-energy-manager-for-enphase/wik
 - Opted-in Grid Profile and Export Limit readings can remain available during an Activation outage. Export Limit verifies the editable Enlighten form, and Grid Profile can submit a confirmed change for a verified gateway when legacy installer status is inconclusive. Enphase decides whether to accept either write.
 - Battery settings and Storm Guard normally refresh every five minutes. Schedule changes made outside Home Assistant and new standing alarms can take 15 minutes plus up to 90 seconds and the next poll to appear. Schedule edits and Savings After Peak changes recheck older data before saving.
 - After rate limits, server errors or connection failures, affected Enphase services keep their retry delays across Home Assistant restarts and integration reloads. Manual refresh can retry an isolated failure early. While controls await confirmation, unrelated reads keep their usual schedule. When two or more endpoints are rate-limited, battery, outage and system event polling can pause even during manual refresh. Grid Profile catalogue and write confirmation requests still respect their own retry limits.
+  - App and RFID authentication settings and the Charge Mode preference refresh 30 seconds before expiry when the slow poll interval is at least 285 seconds. If the refresh fails, the switches remain protected against stale writes.
+  - A temporary Charge Mode preference failure marks the scheduler as degraded and blocks mode changes until Enphase confirms the preference. The integration can retry after one minute without waiting for a longer site poll. Enphase retry deadlines take priority. Download diagnostics to see affected chargers, their last confirmed modes and retry delays.
   - After five consecutive charger status server errors (HTTP 5xx), the integration chooses a fresh random delay of 8 to 10 minutes for each retry. Site energy and charger energy history reads each track their own transient failures and use 13½ to 15 minutes from the fifth failure onward. Longer waits requested by Enphase take precedence. Rate limits (HTTP 429) use a separate shared cooldown.
 - During a server outage, the current Grid Profile name can come from Settings after the integration verifies the gateway. The name stays visible while Settings refreshes for the same gateway and session. A failed refresh clears that label. For a single verified gateway, the sensor normally reads the profile directly from the gateway row in Enphase’s Activation status response. A matching display alone cannot confirm a change. The request stays pending until the device list reports the selected profile and explicitly clears the requested profile for that gateway.
 - Storm Alert controls and guided battery profile recovery through Repairs

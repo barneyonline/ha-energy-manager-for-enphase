@@ -706,6 +706,13 @@ class DummyCoordinator(SimpleNamespace):
             "production_cache_key": self._inverter_production_cache_key,
             "production_cache_remaining_seconds": 300.0,
             "production_cache_age_seconds": 120.0,
+            "production_observations": [
+                {
+                    "serial_number": RANDOM_SERIAL,
+                    "last_verified_utc": "2026-03-08T10:00:00+00:00",
+                    "last_rejection": "omitted",
+                }
+            ],
         }
 
     def evse_diagnostics_payloads(self):
@@ -717,6 +724,15 @@ class DummyCoordinator(SimpleNamespace):
                 {
                     "serial": RANDOM_SERIAL,
                     "flags": self._evse_feature_flags_by_serial[RANDOM_SERIAL],
+                }
+            ],
+            "charger_runtime_sources": [
+                {
+                    "serial": RANDOM_SERIAL,
+                    "sources": {
+                        "preference_readback_stale": True,
+                        "preference_retry_in_seconds": 60,
+                    },
                 }
             ],
             "charger_support_sources": [
@@ -852,6 +868,13 @@ async def test_config_entry_diagnostics_includes_coordinator(
         is not None
     )
     assert diag["coordinator"]["inverters"]["production_cache_age_seconds"] is not None
+    assert diag["coordinator"]["inverters"]["production_observations"] == [
+        {
+            "serial_number": "**REDACTED**",
+            "last_verified_utc": "2026-03-08T10:00:00+00:00",
+            "last_rejection": "omitted",
+        }
+    ]
     assert (
         diag["coordinator"]["battery_config"]["site_settings_payload"]["userId"]
         == "[redacted]"
@@ -974,6 +997,15 @@ async def test_config_entry_diagnostics_includes_coordinator(
         ]
         is True
     )
+    assert diag["coordinator"]["evse"]["charger_runtime_sources"] == [
+        {
+            "serial": "**REDACTED**",
+            "sources": {
+                "preference_readback_stale": True,
+                "preference_retry_in_seconds": 60,
+            },
+        }
+    ]
     assert (
         diag["coordinator"]["evse"]["charger_support_sources"][0]["serial"]
         == "**REDACTED**"

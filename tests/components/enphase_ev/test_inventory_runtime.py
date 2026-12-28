@@ -576,6 +576,13 @@ async def test_inventory_runtime_refresh_inverters_preserves_previous_lifetime_o
     assert payload["inverter_id"] == "1001"
     assert payload["device_id"] == 11
     assert payload["lifetime_production_wh"] == 2_000_000.0
+    assert payload["production_verified_at"] is None
+    assert (
+        runtime.inverter_diagnostics_payloads()["production_observations"][0][
+            "last_verified_utc"
+        ]
+        is None
+    )
     assert payload["lifetime_query_start_date"] == "2022-08-10"
     assert payload["lifetime_query_end_date"] == "2026-02-09"
 
@@ -3621,8 +3628,8 @@ async def test_inventory_runtime_refresh_inverters_pagination_and_error_paths(
         "total": 3,
         "normal": 1,
         "warning": 1,
-        "error": 1,
-        "not_reporting": 0,
+        "error": 0,
+        "not_reporting": 1,
         "unknown": 0,
     }
     assert runtime._inverter_panel_info is None  # noqa: SLF001
@@ -3835,8 +3842,10 @@ async def test_inventory_runtime_refresh_inverters_uses_success_cache_ttls(
     assert coord._inverters_inventory_cache_until is not None  # noqa: SLF001
     assert coord._inverter_status_cache_until is not None  # noqa: SLF001
     assert coord._inverter_production_cache_until is not None  # noqa: SLF001
-
+    verified = coord.inverter_data("INV-A")["production_verified_at"]
+    assert verified is not None
     await runtime._async_refresh_inverters()  # noqa: SLF001
+    assert coord.inverter_data("INV-A")["production_verified_at"] == verified
 
     assert coord.client.inverters_inventory.await_count == 1
     assert coord.client.inverter_status.await_count == 1
@@ -4224,7 +4233,7 @@ def test_retired_only_selection_does_not_enable_other_device_families(
 
 @pytest.mark.asyncio
 async def test_parameter_requests_prioritize_power_pace_pages_and_stop_on_429(
-    coordinator_factory, monkeypatch
+    coordinator_factory, monkeypatch, hass
 ) -> None:
     coord = coordinator_factory()
     runtime = coord.inventory_runtime
@@ -4249,10 +4258,12 @@ async def test_parameter_requests_prioritize_power_pace_pages_and_stop_on_429(
 
     monkeypatch.setattr(inventory_runtime_mod.asyncio, "sleep", sleep)
     requests = []
+    hass.states.async_set("sun.sun", "above_horizon")
 
     async def fetch(serials, parameter, *, per_page, page):
         requests.append((parameter, page, clock[0]))
         if parameter == "temperature":
+            hass.states.async_set("sun.sun", "below_horizon")
             raise api.InvalidPayloadError("rate limited", status=429)
         return {
             "intervals": [{"serial_number": serials[page - 1], "value": 200}],
@@ -4269,6 +4280,15 @@ async def test_parameter_requests_prioritize_power_pace_pages_and_stop_on_429(
         ("temperature", 1, 1002),
     ]
     assert sleeps == [1.0, 1.0]
+    response = runtime.inverter_diagnostics_payloads()["last_successful_power_response"]
+    assert response["sun_state"] == "above_horizon"
+    response.clear()
+    assert (
+        runtime.inverter_diagnostics_payloads()["last_successful_power_response"][
+            "inverters_with_power"
+        ]
+        == 2
+    )
     assert result["INV-A"]["power"] == 200
     assert result["INV-B"]["power"] == 200
     health = coord._endpoint_family_state("inverter_parameter_telemetry")
@@ -4610,6 +4630,37 @@ def test_invalid_inverter_reports(coordinator_factory, stamp):
     assert not runtime._inverter_reports
 
 
+async def test_reporting_deadline_uses_only_counted_inverters(coordinator_factory):
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "inverters": [
+                {
+                    "serial_number": serial,
+                    "status": "normal",
+                    "statusText": "Normal",
+                    "last_report": f"2025-01-02T0{hour}:00:00Z",
+                }
+                for hour, serial in enumerate(("INV-A", "INV-B", "INV-C", "INV-D"))
+            ]
+        }
+    )
+    coord.client.inverter_status = AsyncMock(
+        return_value={
+            "1001": {"serialNum": "INV-A", "statusCode": "offline"},
+            "1002": {"serialNum": "INV-B", "statusCode": "unknown"},
+            "1003": {"serialNum": "INV-C", "statusCode": "warning"},
+        }
+    )
+    coord.client.inverter_production = AsyncMock(return_value={})
+    await coord.inventory_runtime._async_refresh_inverters()
+    summary = coord.microinverter_inventory_summary()
+    assert summary["reporting_inverters"] == 2
+    assert summary["oldest_reporting"] == datetime(2025, 1, 2, 2, tzinfo=timezone.utc)
+    assert summary["latest_reported"] == datetime(2025, 1, 2, 3, tzinfo=timezone.utc)
+
+
 async def test_cached_future_inventory_report_stays_rejected(
     coordinator_factory, monkeypatch, site_retry_clock
 ):
@@ -4638,3 +4689,376 @@ async def test_cached_future_inventory_report_stays_rejected(
     await runtime._async_refresh_inverters()
     assert sensor.native_value is None
     coord.client.inverters_inventory.assert_awaited_once()
+
+
+async def test_verified_inverter_production_survives_restart(
+    coordinator_factory, monkeypatch
+):
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseInverterLifetimeEnergySensor,
+    )
+    from custom_components.enphase_ev.sensor_inverter_array import (
+        EnphaseInverterArraySensor,
+    )
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    coord = coordinator_factory()
+    coord._inverter_order = ["A", "B"]
+    coord._inverter_data = {
+        sn: {
+            "serial_number": sn,
+            "array_name": "North",
+            "inverter_id": str(i),
+            "lifetime_production_wh": 1001.25,
+            "production_verified_at": now,
+        }
+        for i, sn in enumerate(("A", "B"), 1)
+    }
+    manager = coord.discovery_snapshot
+    manager._store = SimpleNamespace(async_save=AsyncMock())
+    manager.schedule_save()
+    await coord.hass.async_block_till_done()
+    assert not manager.critical_save_pending
+    saved = manager._store.async_save.call_args.args[0]
+    first = now
+    now += timedelta(minutes=30)
+
+    async def restart(total):
+        restored = coordinator_factory()
+        restored.discovery_snapshot.apply(saved)
+        restored._devices_inventory_payload = {"curr_date_site": "2026-02-09"}
+        restored.energy._site_energy_meta = {"start_date": "2022-08-10"}
+        restored._selected_type_keys = {"microinverter"}
+        restored._devices_inventory_ready = True
+        restored.last_update_success = True
+        restored.client.inverters_inventory = AsyncMock(
+            return_value={
+                "total": 2,
+                "inverters": [
+                    {"serial_number": sn, "array_name": "North", "status": "normal"}
+                    for sn in ("A", "B")
+                ],
+            }
+        )
+        restored.client.inverter_status = AsyncMock(
+            return_value={
+                str(i): {"serialNum": sn, "statusCode": "normal"}
+                for i, sn in enumerate(("A", "B"), 1)
+            }
+        )
+        production = {"2": 1001.25}
+        if total is not None:
+            production["1"] = total
+        from custom_components.enphase_ev.api_client.dashboard_surface import (
+            inverter_production,
+        )
+
+        client = SimpleNamespace(
+            _site="site",
+            _layout_headers={},
+            _json=AsyncMock(return_value={"production": production}),
+        )
+        restored.client.inverter_production = AsyncMock(
+            return_value=await inverter_production(
+                client, start_date="2022-08-10", end_date="2026-02-09"
+            )
+        )
+        await restored.inventory_runtime._async_refresh_inverters()
+        return restored
+
+    for total, reason in (
+        (None, "omitted"),
+        (False, "invalid"),
+        ("bad", "invalid"),
+        (-1, "invalid"),
+        (1000, "decrease"),
+    ):
+        restored = await restart(total)
+        # A cached poll must preserve the reason for retaining this member.
+        await restored.inventory_runtime._async_refresh_inverters()
+        assert restored.inverter_diagnostics_payloads()["production_observations"] == [
+            {
+                "serial_number": "A",
+                "last_verified_utc": first.isoformat(),
+                "last_rejection": reason,
+            },
+            {
+                "serial_number": "B",
+                "last_verified_utc": now.isoformat(),
+                "last_rejection": None,
+            },
+        ]
+    member = EnphaseInverterLifetimeEnergySensor(restored, "A")
+    array = EnphaseInverterArraySensor(restored, "North")
+    assert restored.inverter_data("A")["lifetime_production_wh"] == 1001.25
+    assert not member.available and not array.available
+    assert member.extra_state_attributes["last_verified_utc"] == first.isoformat()
+    assert array.extra_state_attributes["last_verified_utc"] == first.isoformat()
+    restored._inverter_production_payload["production"]["1"] = 1200
+    await restored.inventory_runtime._async_refresh_inverters()
+    assert restored.inverter_data("A")["lifetime_production_wh"] == 1001.25
+    restored = await restart(1001.25)
+    assert EnphaseInverterLifetimeEnergySensor(restored, "A").available
+    assert EnphaseInverterArraySensor(restored, "North").available
+    assert restored.inverter_data("A")["production_verified_at"] == now
+    saved["inverter_order"] = ["A"]
+    saved["inverter_production"]["A"] = [123, (now + timedelta(hours=1)).isoformat()]
+    restored.discovery_snapshot.apply(saved)
+    assert restored.inverter_data("B") is None
+    assert "production_verified_at" not in restored.inverter_data("A")
+
+
+async def test_cancelled_verified_counter_save_retries(coordinator_factory):
+    coord = coordinator_factory()
+    manager = coord.discovery_snapshot
+    coord._inverter_data = {
+        "A": {
+            "lifetime_production_wh": 1,
+            "production_verified_at": datetime.now(timezone.utc),
+        }
+    }
+    manager._store = SimpleNamespace(
+        async_save=AsyncMock(side_effect=asyncio.CancelledError)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await manager.async_save()
+    assert manager.critical_save_pending
+    manager._store.async_save = AsyncMock()
+    await manager.async_save()
+    assert not manager.critical_save_pending
+
+
+def test_inverter_production_ignores_malformed_snapshot(coordinator_factory):
+    from custom_components.enphase_ev.discovery_snapshot import _production_pairs
+
+    assert not _production_pairs(None)
+    assert not _production_pairs({"A": None})
+    coord = coordinator_factory()
+    coord.discovery_snapshot.apply(
+        {
+            "inverter_order": ["A", "B", "C", "D"],
+            "inverter_data": {
+                sn: {"lifetime_production_wh": 123, "production_verified_at": "bad"}
+                for sn in ("A", "B", "C", "D")
+            },
+            "inverter_production": {
+                "A": [123, "2026-01-01T00:00:00"],
+                "B": [123, "bad"],
+                "C": [True, "2026-01-01T00:00:00Z"],
+                "D": [123],
+            },
+        }
+    )
+    for sn in ("A", "B", "C", "D"):
+        assert coord.inverter_data(sn) == {}
+
+
+async def test_fresh_offline_status_overrides_cached_inventory(
+    coordinator_factory, site_retry_clock
+):
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "normal_count": 2,
+            "inverters": [
+                {"serial_number": "A", "status": "offline"},
+                {"serial_number": "B", "status": "offline"},
+            ],
+        }
+    )
+    offline = {
+        "1": {"serialNum": "A", "statusCode": "offline"},
+        "2": {"serialNum": "B", "statusCode": "offline"},
+    }
+    coord.client.inverter_status = AsyncMock(
+        side_effect=[offline, {}, {"1": offline["1"]}]
+    )
+    coord.client.inverter_production = AsyncMock(return_value={})
+    count = EnphaseMicroinverterReportingCountSensor(coord)
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.microinverter_inventory_summary()["connectivity_state"] == "offline"
+    assert count.available and count.native_value == 0
+    for _ in range(2):
+        site_retry_clock.value += 900
+        await coord.inventory_runtime._async_refresh_inverters()
+        assert not count.available and count.native_value is None
+
+
+async def test_empty_status_does_not_renew_inventory_flags(
+    coordinator_factory, site_retry_clock, monkeypatch
+):
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterConnectivityStatusSensor,
+    )
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={"inverters": [{"serial_number": "A", "status": "normal"}]}
+    )
+    coord.client.inverter_status = AsyncMock(return_value={})
+    coord.client.inverter_production = AsyncMock(return_value={})
+    entity = EnphaseMicroinverterConnectivityStatusSensor(coord)
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert entity.available
+    now += timedelta(minutes=31)
+    site_retry_clock.value += 1860
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert not entity.available
+    # A new inventory alone can reconfirm all flags after the status cache expires.
+    now += timedelta(hours=7)
+    site_retry_clock.value += 7 * 3600
+    coord.client.inverter_status.side_effect = TimeoutError()
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert entity.available
+    coord.client.inverter_status.side_effect = None
+    coord.client.inverter_status.return_value = {
+        "1": {"serialNum": "A", "statusCode": "normal"}
+    }
+    site_retry_clock.value += 310
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert entity.available
+
+
+@pytest.mark.parametrize(
+    ("second", "state", "expected_count"),
+    [("unknown", "unknown", None), ("normal", "degraded", 1)],
+)
+async def test_mixed_inverter_status_keeps_offline_report_separate(
+    coordinator_factory, second, state, expected_count
+):
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "normal_count": 1,
+            "inverters": [
+                {"serial_number": "A", "last_report": "2025-01-02T01:00:00Z"},
+                {"serial_number": "B"},
+            ],
+        }
+    )
+    coord.client.inverter_status = AsyncMock(
+        return_value={
+            "1": {"serialNum": "A", "statusCode": "offline"},
+            "2": {"serialNum": "B", "statusCode": second},
+        }
+    )
+    coord.client.inverter_production = AsyncMock(return_value={})
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.microinverter_inventory_summary()["connectivity_state"] == state
+    count = EnphaseMicroinverterReportingCountSensor(coord)
+    assert count.native_value == expected_count
+    assert count.available == (expected_count is not None)
+
+
+async def test_explicit_unknown_overrides_aggregate_inventory_count(
+    coordinator_factory,
+):
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "normal_count": 1,
+            "inverters": [{"serial_number": "A", "status": "normal"}],
+        }
+    )
+    coord.client.inverter_status = AsyncMock(
+        return_value={"1": {"serialNum": "A", "statusCode": "unknown"}}
+    )
+    coord.client.inverter_production = AsyncMock(return_value={})
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.microinverter_inventory_summary()["connectivity_state"] == "unknown"
+    assert not EnphaseMicroinverterReportingCountSensor(coord).available
+
+
+@pytest.mark.parametrize("reporting", [1, 2])
+async def test_aggregate_reporting_count_respects_oldest_report(
+    coordinator_factory, reporting
+):
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterConnectivityStatusSensor,
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            "normal_count": reporting,
+            "not_reporting": 2 - reporting,
+            "inverters": [
+                {"serial_number": "A", "last_report": "2025-01-02T01:00:00Z"},
+                {"serial_number": "B", "last_report": dt_util.utcnow().isoformat()},
+            ],
+        }
+    )
+    coord.client.inverter_status = AsyncMock(return_value={})
+    coord.client.inverter_production = AsyncMock(return_value={})
+    await coord.inventory_runtime._async_refresh_inverters()
+    assert coord.microinverter_inventory_summary()["reporting_inverters"] == reporting
+    assert not EnphaseMicroinverterReportingCountSensor(coord).available
+    if reporting == 2:
+        assert not EnphaseMicroinverterConnectivityStatusSensor(coord).available
+
+
+@pytest.mark.parametrize(
+    ("counts", "confirmed"),
+    [
+        ({}, True),
+        ({"not_reporting": 1}, True),
+        ({"not_reporting": 0}, False),
+        ({"normal_count": 1}, False),
+    ],
+)
+async def test_complete_offline_inventory_confirms_zero(
+    coordinator_factory, monkeypatch, counts, confirmed
+):
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    coord = coordinator_factory(serials=[])
+    coord.include_inverters = True
+    coord.client.inverters_inventory = AsyncMock(
+        return_value={
+            **counts,
+            "inverters": [{"serial_number": "A", "status": "offline"}],
+        }
+    )
+    coord.client.inverter_status = AsyncMock(side_effect=TimeoutError())
+    coord.client.inverter_production = AsyncMock(return_value={})
+    await coord.inventory_runtime._async_refresh_inverters()
+    count = EnphaseMicroinverterReportingCountSensor(coord)
+    assert coord.microinverter_inventory_summary()["connectivity_state"] == (
+        "offline" if confirmed else "unknown"
+    )
+    assert count.available is confirmed
+    assert count.native_value == (0 if confirmed else None)
+    now += timedelta(minutes=30)
+    assert not count.available

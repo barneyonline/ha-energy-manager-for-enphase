@@ -53,6 +53,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
+from .availability import expired, family_deadline, family_window, heatpump_deadline
 from .cloud_incident import CloudIncident, stale_sources, transient_failure
 from .cloud_retry import (
     ReadCooldown,
@@ -96,6 +97,7 @@ from .const import (
     EVSE_RESTORED_POWER_UNTIL,
     EVSE_SUMMARY_READ_FIELDS,
     EVSE_STATUS_VALID_UNTIL,
+    CLOUD_TELEMETRY_STALE_AFTER_S,
     AUTH_BLOCKED_COOLDOWN_S,
     BATTERY_MIN_SOC_FALLBACK,
     CONF_ACCESS_TOKEN,
@@ -726,6 +728,19 @@ class EnphaseCoordinator(
     def reload_core_refresh_pending(self) -> bool:
         return self._reload_core_pending
 
+    @property
+    def has_successful_refresh(self) -> bool:
+        """Whether core refresh has established live per-serial deadlines."""
+        return self._has_successful_refresh
+
+    @property
+    def hems_inventory_expiry_seconds(self) -> float:
+        """Use the inventory family policy for publication and recovery."""
+        return (
+            self._endpoint_family_policies["hems_inventory"].stale_after_s
+            or CLOUD_TELEMETRY_STALE_AFTER_S
+        )
+
     def has_authoritative_evse_status(self) -> bool:
         """Report whether status can reconcile cached charger inventory."""
         return bool(getattr(self, "_status_charger_data_authoritative", False))
@@ -1355,12 +1370,45 @@ class EnphaseCoordinator(
         self.auth_refresh_runtime.cancel_pending_refresh()
         self.battery_runtime.profile_mismatch.invalidate()
 
+    _cancel_source_expiry: Callable[[], None] | None = None
+
+    def _clear_source_expiry(self) -> None:
+        if self._cancel_source_expiry:
+            self._cancel_source_expiry()
+            self._cancel_source_expiry = None
+
+    def _schedule_source_expiry(self) -> None:
+        """Republish time-sensitive controls and binary states even in backoff."""
+        self._clear_source_expiry()
+        now = dt_util.utcnow()
+        pending = (
+            family_deadline(self, "battery_settings"),
+            family_deadline(self, "battery_schedules"),
+            family_deadline(self, "battery_backup_history"),
+            heatpump_deadline(self),
+        )
+        next_due = min(
+            (due for due in pending if due is not None and due > now), default=None
+        )
+        if next_due is not None:
+
+            @_typed_callback
+            def publish(_now: datetime) -> None:
+                self._cancel_source_expiry = None
+                self.publish_runtime_state_update("source_expiry")
+
+            self._cancel_source_expiry = async_call_later(
+                self.hass, (next_due - now).total_seconds(), publish
+            )
+
     def _stop_runtime_publication(self) -> None:
         """Prevent new publications from this lifecycle and release its observers."""
 
         self._runtime_stopped = True
         self.evse_runtime.prune_smart_charging_goals(set())
+        self.evse_runtime.cancel_settings_timers()
         self.evse_runtime.cancel_charger_read_expiry()
+        self._clear_source_expiry()
         if self.startup_readiness is not None:
             self.startup_readiness.stop()
         for name, method in (("summary", "stop"), ("evse_timeseries", "stop")):
@@ -1421,12 +1469,38 @@ class EnphaseCoordinator(
                 battery_health.last_success_utc if battery_health else None,
             ),
             ("heatpump_power", self.heatpump_state._heatpump_power_last_success_utc),
+            ("heatpump_runtime", self.heatpump_runtime_state_last_success_utc),
+            ("heatpump_daily", self.heatpump_daily_consumption_last_success_utc),
+            ("heatpump_split", self.heatpump_daily_split_last_success_utc),
+            ("battery_grid_mode", self.battery_grid_mode_verified_at),
+            (
+                "gateway_inventory",
+                self.inventory_runtime.gateway_inventory_received_utc,
+            ),
+            (
+                "gateway_dashboard",
+                self.inventory_runtime.gateway_dashboard_received_utc,
+            ),
+            *(
+                (key, self.endpoint_family_last_success_utc(key))
+                for key in (
+                    "inventory_topology",
+                    "hems_inventory",
+                    "inverter_status",
+                    "inverter_inventory",
+                    "battery_settings",
+                    "battery_schedules",
+                    "battery_backup_history",
+                    "inverter_production",
+                )
+            ),
         ):
             if not isinstance(success, datetime):
                 continue
             previous_success = family_success.get(family)
+            window = family_window(self, family)
             if previous_success is None or success - previous_success >= timedelta(
-                minutes=30
+                seconds=window
             ):
                 key = f"freshness:{family}"
                 self._runtime_publication_revisions[key] = (
@@ -1510,6 +1584,9 @@ class EnphaseCoordinator(
             health=(
                 self.evse_status_available,
                 self.evse_control_status_available,
+                self.endpoint_family_last_success_utc("battery_backup_history")
+                is not None,
+                self.endpoint_family_has_failures("battery_backup_history"),
                 self.scheduler_available,
                 self.auth_settings_available,
                 getattr(self.session_history, "service_available", None),
@@ -1630,6 +1707,7 @@ class EnphaseCoordinator(
         ):
             self.data = CoordinatorData(data, snapshot)
         self.evse_runtime.schedule_charger_read_expiry(data)
+        self._schedule_source_expiry()
         if dispatch:
             self._dispatch_snapshot(snapshot)
 
@@ -1926,6 +2004,19 @@ class EnphaseCoordinator(
             self._ensure_serial_tracked(serial)
         self.always_update = self.site_only or not self.serials
 
+    @property
+    def configured_slow_poll_interval(self) -> int:
+        return self._configured_slow_poll_interval
+
+    def can_refresh_charger_settings(self, serial: str) -> bool:
+        """Check background admission again when a scheduled read starts."""
+        return bool(
+            self.runtime_active
+            and not self.cloud_retry_delay
+            and not self._auth_block_active()
+            and serial in (self.data or {})
+        )
+
     def apply_auth_storage_config(self, config: Mapping[str, Any]) -> None:
         """Apply credential-storage preferences that do not affect the session."""
 
@@ -2055,6 +2146,8 @@ class EnphaseCoordinator(
             for serial, payload in current_data.items()
             if isinstance(payload, dict)
         }
+        # Publishing any live option change restarts Home Assistant's poll timer.
+        self.evse_runtime.reschedule_settings_renewals()
         self.async_set_updated_data(published)
 
     async def async_cancel_startup_power(self) -> None:
@@ -2966,7 +3059,7 @@ class EnphaseCoordinator(
                     len(pending),
                 )
                 return False
-        if self.discovery_snapshot.endpoint_retry_save_pending:
+        if self.discovery_snapshot.critical_save_pending:
             await self.discovery_snapshot.async_save()
         return True
 
@@ -3670,6 +3763,7 @@ class EnphaseCoordinator(
         try:
             while True:
                 self._inverter_poll_requested = False
+                previous_inventory = self._inverter_data
                 with request_metrics_scope("inverter_poll"):
                     try:
                         await self._async_refresh_inverters()
@@ -3680,6 +3774,11 @@ class EnphaseCoordinator(
                         return
                 # Never publish partial changes from an unfinished core refresh.
                 async with self._refresh_lock:
+                    if (
+                        self.runtime_active
+                        and previous_inventory is not self._inverter_data
+                    ):
+                        self.discovery_snapshot.schedule_save(reuse_inventory=True)
                     self.publish_enrichment(
                         dict(self.data or {}), only_when_changed=True
                     )
@@ -3798,6 +3897,10 @@ class EnphaseCoordinator(
             or 1800.0
         )
 
+    def restore_inverter_floor(self, serial: str, kwh: float) -> None:
+        """Apply a legacy lifetime floor to all views of the same inverter."""
+        self.inventory_runtime.restore_inverter_floor(serial, kwh)
+
     def inverter_data(self, serial: str) -> dict[str, object] | None:
         return self.inventory_runtime.inverter_data(serial)
 
@@ -3879,6 +3982,7 @@ class EnphaseCoordinator(
             backoff_ends = backoff_ends.isoformat()
         return {
             "available": self.scheduler_available,
+            "chargers_awaiting_preference": self.evse_runtime.chargers_awaiting_preference,
             "last_error": self.scheduler_last_error,
             "failures": getattr(self, "_scheduler_failures", None),
             "backoff_until_monotonic": getattr(self, "_scheduler_backoff_until", None),
@@ -3965,6 +4069,7 @@ class EnphaseCoordinator(
             last_set_amps = self.last_set_amps.get(serial)
             if last_set_amps is not None:
                 runtime_sources["last_set_amps"] = last_set_amps
+            runtime_sources.update(self.evse_runtime.charge_mode_diagnostics(serial))
             if runtime_sources:
                 charger_runtime_sources.append(
                     {"serial": serial, "sources": runtime_sources}
@@ -4911,7 +5016,7 @@ class EnphaseCoordinator(
             )
             outcome = "success"
             try:
-                with self.battery_runtime.core_poll():
+                with self.battery_runtime.core_poll(), self.evse_runtime.track_settings_renewals() as renewals:
                     data = await self._async_update_data_impl(context)
                 if data is context.fallback_data:
                     # A fallback has no new charger rows. Use the latest
@@ -4954,7 +5059,9 @@ class EnphaseCoordinator(
                 if not self.evse_status_available:
                     data = {sn: dict(row) for sn, row in data.items()}
                     apply_outage_summary(self, data)
+                self.evse_runtime.merge_settings_renewals(data, renewals)
                 self.evse_runtime.schedule_charger_read_expiry(data)
+                self._schedule_source_expiry()
                 self.observe_cloud_incident(data)
                 snapshot = self._build_integration_snapshot(data)
                 completing_reload = (
@@ -8245,6 +8352,7 @@ class EnphaseCoordinator(
         return (
             self.battery_runtime.settings_read_failed
             or self.endpoint_family_has_failures("battery_settings")
+            or expired(family_deadline(self, "battery_settings"))
         )
 
     @property
@@ -8254,6 +8362,7 @@ class EnphaseCoordinator(
             self.battery_settings_read_failed
             or self.battery_runtime.schedules_read_failed
             or self.endpoint_family_has_failures("battery_schedules")
+            or expired(family_deadline(self, "battery_schedules"))
         )
 
     @property
@@ -8396,6 +8505,11 @@ class EnphaseCoordinator(
     @property
     def battery_grid_mode(self) -> str | None:
         return getattr(self, "_battery_grid_mode", None)
+
+    @property
+    def battery_grid_mode_verified_at(self) -> datetime | None:
+        """Return when the battery grid permissions were last confirmed."""
+        return self.battery_runtime.grid_mode_verified_at
 
     @property
     def battery_mode_display(self) -> str | None:
@@ -9198,6 +9312,10 @@ class EnphaseCoordinator(
     @property
     def heatpump_runtime_state(self) -> dict[str, object]:
         return self.heatpump_runtime.heatpump_runtime_state
+
+    @property
+    def heatpump_retained_report(self) -> datetime | None:
+        return self.heatpump_runtime.retained_runtime_report
 
     @property
     def heatpump_runtime_state_last_error(self) -> str | None:

@@ -615,6 +615,11 @@ async def charge_mode(self: EnphaseEVClient, sn: str) -> str | None:
     check_enlighten_read_current()
     response = mapping_or_empty(data)
     payload = mapping_or_empty(response.get("data"))
+    code = str(mapping_or_empty(response.get("error")).get("code"))
+    if code in ("408", "429") or (
+        len(code) == 3 and code.startswith("5") and code.isdecimal()
+    ):
+        raise SchedulerUnavailable(f"Charge mode preference error {code}")
     modes = mapping_or_empty(payload.get("modes"))
     solar_entries = (
         ("smartCharging", "SMART_CHARGING"),

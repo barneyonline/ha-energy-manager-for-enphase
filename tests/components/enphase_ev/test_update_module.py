@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from freezegun import freeze_time
 from homeassistant.components.update import UpdateEntityDescription
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from unittest.mock import AsyncMock, MagicMock
 
@@ -42,12 +44,28 @@ TEST_EVSE_SERIAL = "EVSE-SERIAL-0001"
 TEST_EVSE_SITE_ID = 1234567
 
 
-class DummyCatalogManager:
+class DummyFirmwareSource:
+    @property
+    def fresh_until(self):
+        status = self._status
+        if (
+            not status["last_success_utc"]
+            or status["using_stale"]
+            or status["last_error"] is not None
+        ):
+            return None
+        until = dt_util.parse_datetime(status["cache_expires_utc"] or "")
+        return until if until and until > dt_util.utcnow() else None
+
+
+class DummyCatalogManager(DummyFirmwareSource):
     def __init__(self, catalog):
         self.cached_catalog = catalog
         self._status = {
             "last_fetch_utc": "2026-03-01T00:00:00+00:00",
+            "cache_expires_utc": (dt_util.utcnow() + timedelta(hours=1)).isoformat(),
             "last_error": None,
+            "last_success_utc": dt_util.utcnow().isoformat(),
             "catalog_generated_at": catalog.get("generated_at"),
             "catalog_source_age_seconds": 30.0,
             "using_stale": False,
@@ -60,12 +78,12 @@ class DummyCatalogManager:
         return dict(self._status)
 
 
-class DummyEvseFirmwareManager:
+class DummyEvseFirmwareManager(DummyFirmwareSource):
     def __init__(self, details):
         self.cached_details = details
         self._status = {
-            "cache_expires_utc": "2026-03-01T01:00:00+00:00",
             "last_fetch_utc": "2026-03-01T00:00:00+00:00",
+            "cache_expires_utc": (dt_util.utcnow() + timedelta(hours=1)).isoformat(),
             "last_success_utc": "2026-03-01T00:00:00+00:00",
             "last_error": None,
             "using_stale": False,
@@ -779,6 +797,13 @@ async def test_gateway_update_entity_states_and_release_url_selection(hass) -> N
 
     entity._refresh_from_catalog(manager.cached_catalog)
     assert entity.installed_version == "8.2.4300"
+    manager._status["using_stale"] = True
+    assert not entity.available
+    manager._status["using_stale"] = False
+    manager._status["last_error"] = "timeout"
+    assert not entity.available
+    manager._status["last_error"] = None
+    assert entity.available
     assert entity.latest_version == "8.2.4401"
     assert entity.state == "on"
     assert entity.supported_features == 0
@@ -1020,6 +1045,12 @@ async def test_charger_update_entity_uses_fw_details_payload(hass) -> None:
     assert entity.installed_version == "25.37.1.13"
     assert entity.latest_version == "25.37.1.14"
     assert entity.state == "on"
+    catalog_manager._status["using_stale"] = True
+    assert entity.available
+    manager._status["using_stale"] = True
+    assert not entity.available
+    manager._status["using_stale"] = False
+    catalog_manager._status["using_stale"] = False
     assert entity.available is True
     assert entity.supported_features == 0
     assert device_info_fields(entity.device_info)["identifiers"] == {
@@ -1812,6 +1843,8 @@ async def test_gateway_without_regional_release_uses_only_confirmed_status(monke
         status = await manager.async_get_status()
         entity._apply_progress(status)
         assert entity.latest_version == entity.installed_version == "8.2.4300"
+        entity._manager._status["last_error"] = ""
+        assert entity.available
         assert (
             entity.extra_state_attributes["latest_version_source"] == "gateway_status"
         )
@@ -1819,6 +1852,7 @@ async def test_gateway_without_regional_release_uses_only_confirmed_status(monke
         entity._apply_progress(status)
         assert entity.latest_version == "8.2.4401"
         assert entity.extra_state_attributes["latest_version_source"] == "catalog"
+        assert not entity.available
         entity._refresh_from_catalog({})
         assert entity.latest_version == "8.2.4300"
         assert entity.release_url is None
@@ -1956,3 +1990,89 @@ async def test_gateway_without_regional_release_uses_only_confirmed_status(monke
         with pytest.raises(asyncio.CancelledError):
             await entity._async_refresh_progress_loop()
         assert writes == [None]
+
+
+@pytest.mark.parametrize("charger", [True, False])
+async def test_firmware_requires_current_source(hass, monkeypatch, charger):
+    coord = DummyCoordinator()
+    catalog = DummyCatalogManager(_catalog_payload())
+    if charger:
+        manager = DummyEvseFirmwareManager(_evse_payload())
+        entity = ChargerFirmwareUpdateEntity(
+            coordinator=coord,
+            manager=manager,
+            catalog_manager=catalog,
+            serial=TEST_EVSE_SERIAL,
+            description=UpdateEntityDescription(key="charger_firmware"),
+        )
+    else:
+        manager = catalog
+        entity = FirmwareUpdateEntity(
+            coordinator=coord,
+            manager=manager,
+            device_type="envoy",
+            translation_key="gateway_firmware",
+            description=UpdateEntityDescription(key="gateway_firmware"),
+            installed_version_getter=_gateway_installed_version,
+        )
+    entity.hass = hass
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    status = manager._status
+    status.update(last_error="", last_success_utc=None)
+    assert not entity.available
+    status["last_error"] = None
+    assert not entity.available
+    status["last_success_utc"] = now.isoformat()
+    status["cache_expires_utc"] = None
+    assert not entity.available
+    status["cache_expires_utc"] = (now + timedelta(minutes=1)).isoformat()
+    assert entity.available
+    published = []
+    entity.async_write_ha_state = lambda: published.append(entity.available)
+    schedule = MagicMock()
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.update.async_track_point_in_utc_time", schedule
+    )
+    entity._watch_source = True
+    entity._schedule_expiry()
+    now += timedelta(minutes=1)
+    schedule.call_args.args[1](now)
+    assert published == [False]
+    assert entity._cancel_expiry is None
+    monkeypatch.setattr(CoordinatorEntity, "async_will_remove_from_hass", AsyncMock())
+    await entity.async_will_remove_from_hass()
+    status["cache_expires_utc"] = (now + timedelta(minutes=1)).isoformat()
+    assert entity.available
+
+
+async def test_expiry_applies_catalog_refreshed_by_another_entry(hass):
+    manager = DummyCatalogManager(_catalog_payload())
+
+    def consumer():
+        entity = FirmwareUpdateEntity(
+            coordinator=DummyCoordinator(),
+            manager=manager,
+            device_type="envoy",
+            translation_key="gateway_firmware",
+            description=UpdateEntityDescription(key="gateway_firmware"),
+            installed_version_getter=_gateway_installed_version,
+        )
+        entity.hass = hass
+        return entity
+
+    first, second = consumer(), consumer()
+    assert first.latest_version == "8.2.4401"
+    published = []
+    first.async_write_ha_state = lambda: published.append(
+        (first.available, first.latest_version)
+    )
+    second.async_write_ha_state = lambda: None
+    manager.cached_catalog = _catalog_payload()
+    releases = manager.cached_catalog["devices"]["envoy"]
+    releases["latest_by_locale"]["fr-fr"]["version"] = "8.2.4500"
+    releases["latest_by_country"]["AU"]["version"] = "8.2.4500"
+    await second._async_refresh_catalog()
+    assert second.latest_version == "8.2.4500"
+    first._expire_source(dt_util.utcnow())
+    assert published == [(True, "8.2.4500")]

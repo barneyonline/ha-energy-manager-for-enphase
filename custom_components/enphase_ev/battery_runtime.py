@@ -316,6 +316,7 @@ class BatteryRuntime:
         self.coordinator = coordinator
         self.health = RuntimeHealthServices(coordinator)
         self._state = state
+        self.grid_mode_verified_at: datetime | None = None
         self._grid_mode_read_deferred = False
         self.schedule_actions = BatteryScheduleActions(self)
         self.ev_preferences = EVBatteryPreferences(self)
@@ -1024,6 +1025,12 @@ class BatteryRuntime:
         if callable(func):
             return cast(str | None, func(value))
         return None
+
+    def _record_grid_mode(self, value: object) -> None:
+        grid_mode = self._normalize_battery_grid_mode(value)
+        if grid_mode is not None:
+            self.battery_state._battery_grid_mode = grid_mode
+            self.grid_mode_verified_at = dt_util.utcnow()
 
     def _normalize_minutes_of_day(self, value: object) -> int | None:
         func = getattr(self.coordinator, "_normalize_minutes_of_day", None)
@@ -4908,6 +4915,7 @@ class BatteryRuntime:
                 total_records,
                 len(events),
             )
+            return None
         if total_backup >= 0:
             parsed_total_backup = sum(
                 cast(int, item["duration_seconds"]) for item in events
@@ -4919,6 +4927,11 @@ class BatteryRuntime:
                     total_backup,
                     parsed_total_backup,
                 )
+                return None
+        # Gaps can make a requested day look empty. Keep the last complete
+        # history until a response accounts for every event.
+        if len(events) != len(histories):
+            return None
         return events
 
     def _clear_locked_reserve_profile_evidence(self) -> None:
@@ -5831,9 +5844,7 @@ class BatteryRuntime:
         state._battery_region = _as_text(data.get("region"))
         state._battery_locale = _as_text(data.get("locale"))
         state._battery_timezone = _as_text(data.get("timezone"))
-        grid_mode = self._normalize_battery_grid_mode(data.get("batteryGridMode"))
-        if grid_mode is not None:
-            state._battery_grid_mode = grid_mode
+        self._record_grid_mode(data.get("batteryGridMode"))
         raw_feature_details = data.get("featureDetails")
         feature_details: dict[str, object] = {}
         if isinstance(raw_feature_details, dict):
@@ -5972,9 +5983,7 @@ class BatteryRuntime:
             return
         state = self.battery_state
 
-        grid_mode = self._normalize_battery_grid_mode(data.get("batteryGridMode"))
-        if grid_mode is not None:
-            state._battery_grid_mode = grid_mode
+        self._record_grid_mode(data.get("batteryGridMode"))
         hide_cfg = self._coerce_optional_bool(data.get("hideChargeFromGrid"))
         if hide_cfg is not None:
             state._battery_hide_charge_from_grid = hide_cfg

@@ -117,6 +117,8 @@ class LifetimeGuardState:
     pending_value: float | None = None
     pending_ts: float | None = None
     pending_count: int = 0
+    reported_at: datetime | None = None
+    restored_floor: float | None = None
 
 
 @dataclass(slots=True)
@@ -138,6 +140,7 @@ class SiteEnergyFlow:
     raw_bucket_count: int = 0
     daily_sample: DailySample | None = None
     power_sample_error: str | None = None
+    lifetime_sample_accepted: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -684,6 +687,29 @@ class EnergyManager:
             return direct_total, direct_count, direct_fields
         return fallback_total, fallback_count, fallback_fields
 
+    def restore_guard_report(
+        self, flow: str, verified: datetime | None, baseline: float
+    ) -> None:
+        """Keep the restored floor for zero dropout checks, not reset inference."""
+        guard = self._site_energy_guard.get(flow)
+        if verified is not None and (
+            guard is None or guard.reported_at is None or guard.reported_at < verified
+        ):
+            self._site_energy_guard[flow] = LifetimeGuardState(
+                reported_at=verified, restored_floor=baseline
+            )
+            self._site_energy_last_reset.pop(flow, None)
+        # A startup zero can arrive before HA restores the lifetime sensor.
+        # Exclude its buckets from power even when the report itself is newer.
+        if flow == "consumption" and baseline > 0:
+            self._site_energy_guard.setdefault(
+                flow, LifetimeGuardState()
+            ).restored_floor = baseline
+            current = self.site_energy.get(flow)
+            if isinstance(current, SiteEnergyFlow) and current.value_kwh == 0:
+                current.power_sample_error = "zero_lifetime_dropout"
+                current.lifetime_sample_accepted = False
+
     def _apply_site_energy_guard(
         self,
         flow: str,
@@ -976,24 +1002,41 @@ class EnergyManager:
                 return
             total_kwh = round(total_wh / 1000.0, 3)
             directional = flow in DIRECTIONAL_BATTERY_ENERGY_FIELDS
+            from_hems = fields[0] in hems_device_channels
+            report = hems_report_date if from_hems else last_report_date
+            guard_state = self._site_energy_guard.get(flow)
+            watermark = guard_state.reported_at if guard_state else None
             prev_entry = prev.get(flow)
+            if apply_guards and report is not None and watermark is None:
+                # A first dated report supersedes provisional discovery values.
+                if guard_state is not None:
+                    guard_state = LifetimeGuardState(
+                        restored_floor=guard_state.restored_floor
+                    )
+                    self._site_energy_guard[flow] = guard_state
+                prev_entry = None
             prev_value = None
             prev_reset_at = None
-            if isinstance(prev_entry, SiteEnergyFlow):
+            if isinstance(prev_entry, SiteEnergyFlow) and (
+                watermark is None or prev_entry.last_report_date == watermark
+            ):
                 prev_value = prev_entry.value_kwh
                 prev_reset_at = prev_entry.last_reset_at
-            guard_state = self._site_energy_guard.get(flow)
-            accepted_baseline = (
-                guard_state.last
-                if guard_state is not None
-                and guard_state.last is not None
-                and guard_state.last > 0
-                else prev_value
-            )
+            accepted_baseline = prev_value
+            if guard_state is not None:
+                accepted_baseline = (
+                    guard_state.last or guard_state.restored_floor or prev_value
+                )
             filtered: float | None
             reset_at: str | None
             power_sample_error = None
-            if not apply_guards or directional:
+            # Keep undated data available for discovery without letting it
+            # advance a verified counter or confirm a pending meter reset.
+            if (
+                not apply_guards
+                or directional
+                or (watermark is not None and (report is None or report < watermark))
+            ):
                 # Keep enough parsed information to recognize a valid response,
                 # without changing any counter or reset state. The directional
                 # group has its own persisted monotonic baseline.
@@ -1029,10 +1072,16 @@ class EnergyManager:
                 )
             if filtered is None:
                 return
+            if (
+                apply_guards
+                and not directional
+                and report is not None
+                and (watermark is None or report > watermark)
+            ):
+                self._site_energy_guard[flow].reported_at = report
             last_reset = (
                 reset_at or prev_reset_at or self._site_energy_last_reset.get(flow)
             )
-            from_hems = fields[0] in hems_device_channels
             pending = hems_pending if from_hems else update_pending
             flow_interval = hems_interval_minutes if from_hems else interval_minutes
             if directional:
@@ -1043,7 +1092,7 @@ class EnergyManager:
                 bucket_count=bucket_count,
                 fields_used=fields,
                 start_date=hems_start_date if from_hems else start_date,
-                last_report_date=hems_report_date if from_hems else last_report_date,
+                last_report_date=report,
                 update_pending=bool(pending) if pending is not None else None,
                 source_unit=source_unit,
                 last_reset_at=last_reset,
@@ -1056,6 +1105,9 @@ class EnergyManager:
                     daily_sample(flow, fields, source_wh) if total_wh > 0 else None
                 ),
                 power_sample_error=power_sample_error,
+                # Both values use the same three-decimal kWh precision. A
+                # repeated reading verifies the total, a substituted floor does not.
+                lifetime_sample_accepted=filtered == total_kwh,
             )
             if apply_guards and flow in DAILY_FLOWS:
                 self._source_readings[flow] = (flows[flow], source_wh)

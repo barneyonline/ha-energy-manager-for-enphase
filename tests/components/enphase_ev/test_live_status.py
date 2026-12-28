@@ -1618,10 +1618,9 @@ async def test_shared_mode_attributes_expire_without_changing_controls(
             assert value_key not in entity._unrecorded_attributes
         assert "live_status_received_at_utc" not in grid_state.attributes
         assert not trial.covers_grid_mode_read
-        coord._battery_grid_mode = None
         assert trial.start_live_power(hass, stream, RANDOM_SERIAL)
         await hass.async_block_till_done()
-        assert hass.states.get(battery.entity_id).state == "unknown"
+        assert hass.states.get(battery.entity_id).state == "Import and Export"
         assert (
             hass.states.get(battery.entity_id).attributes["gateway_battery_mode"]
             == "backup_only"
@@ -1641,6 +1640,9 @@ async def test_shared_mode_attributes_expire_without_changing_controls(
         assert (
             "generator_relay_status" not in hass.states.get(grid.entity_id).attributes
         )
+        coord._battery_grid_mode = None
+        battery.async_write_ha_state()
+        assert hass.states.get(battery.entity_id).state == "unavailable"
     finally:
         await trial.async_stop()
         await trial.async_stop_sampling()
