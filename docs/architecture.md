@@ -1591,6 +1591,8 @@ freshness limit. On stop, expiry or source change the display returns to
 normal polling, releases the MQTT socket, and stops the cloud lease unless a
 charging control operation still uses it. No local meter API, additional
 integration, credential storage, or new polling schedule is introduced.
+On standalone sites without a polled grid reading, the grid power sensor is
+unavailable outside a Live Power session.
 
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including
