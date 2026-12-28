@@ -13,6 +13,9 @@ from pytest_homeassistant.common import MockConfigEntry
 from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.enphase_ev.const import (
+    CONF_ACCESS_TOKEN,
+    CONF_AUTH_TOKEN_RETRY,
+    CONF_TOKEN_EXPIRES_AT,
     CONF_AUTH_BLOCK_REASON,
     CONF_AUTH_BLOCKED_UNTIL,
     CONF_AUTH_REFRESH_ATTEMPT_COUNT,
@@ -484,7 +487,7 @@ def test_persist_auth_refresh_suspension_state_stores_field(hass, monkeypatch):
     )
 
 
-def test_persist_auth_refresh_counters(hass, monkeypatch):
+def test_persist_auth_refresh_state(hass, monkeypatch):
     from custom_components.enphase_ev.coordinator import EnphaseCoordinator
 
     entry = _make_entry(hass)
@@ -503,7 +506,7 @@ def test_persist_auth_refresh_counters(hass, monkeypatch):
 
     monkeypatch.setattr(hass.config_entries, "async_update_entry", _update_entry)
 
-    coord._persist_auth_refresh_counters()
+    coord._persist_auth_refresh_state()
 
     assert captured[-1][CONF_AUTH_REFRESH_ATTEMPT_COUNT] == 7
     assert captured[-1][CONF_AUTH_REFRESH_SUCCESS_COUNT] == 5
@@ -1084,6 +1087,277 @@ async def test_network_error_dns_issue_reporting(hass, monkeypatch):
     assert issue is not None
     assert issue.config_entry_id == entry.entry_id
     assert issue.translation_key == ISSUE_DNS_RESOLUTION
+
+
+class _EnphaseTokenRetry:
+    """Record one scheduled login and allow tests to fire it without sleeping."""
+
+    def __init__(self, coord):
+        self.coord = coord
+        self.login = AsyncMock()
+        self.pending = None
+        self.delay = None
+
+    def schedule(self, hass, delay, callback):
+        assert self.pending is None
+        self.pending = callback
+        self.delay = delay
+        return self.cancel
+
+    def cancel(self):
+        self.pending = None
+
+    async def fire_retry(self):
+        callback = self.pending
+        assert callback is not None
+        self.pending = None
+        await callback(datetime.now(timezone.utc))
+
+
+@pytest.fixture
+async def enphase_token_retry(monkeypatch, hass):
+    from custom_components.enphase_ev import api, auth_refresh_runtime as runtime
+    from custom_components.enphase_ev.coordinator import EnphaseCoordinator
+
+    from .test_hems_credentials import ACCESS, MANAGER
+
+    session = SimpleNamespace(cookie_jar=aiohttp.CookieJar())
+    cookie = f"enlighten_manager_token_production={MANAGER}"
+    monkeypatch.setattr(runtime, "async_get_clientsession", lambda *_: session)
+    coord = _attach_evse_runtime(EnphaseCoordinator.__new__(EnphaseCoordinator))
+    coord.hass = hass
+    coord.config_entry = _make_entry(
+        hass,
+        {
+            CONF_SESSION_ID: "old",
+            CONF_COOKIE: cookie,
+            CONF_ACCESS_TOKEN: ACCESS,
+            CONF_EAUTH: ACCESS,
+            CONF_TOKEN_EXPIRES_AT: 2000000000,
+        },
+    )
+    coord._email = "user@example.com"
+    coord._stored_password = "test"
+    coord._remember_password = True
+    coord._unauth_errors = 0
+    coord._tokens = api.AuthTokens(
+        cookie=cookie,
+        session_id="old",
+        access_token=ACCESS,
+        token_expires_at=2000000000,
+    )
+    coord.client = api.EnphaseEVClient(session, "2", ACCESS, cookie)
+
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(runtime.dt_util, "utcnow", lambda: now)
+    retry = _EnphaseTokenRetry(coord)
+    monkeypatch.setattr(runtime, "async_call_later", retry.schedule)
+    return retry
+
+
+@pytest.mark.asyncio
+async def test_refresh_token_endpoint_outage(monkeypatch, enphase_token_retry, caplog):
+    """A same-session login must preserve a usable token without claiming success."""
+    from .test_hems_credentials import ACCESS, MANAGER
+    from custom_components.enphase_ev import api
+    from custom_components.enphase_ev.api_client import authentication
+
+    retry = enphase_token_retry
+    coord = retry.coord
+    coord._auth_refresh_rejected_count = 1
+    attempts = 0
+
+    async def request(session, method, url, **kwargs):
+        nonlocal attempts
+        if url == api.LOGIN_URL:
+            session.cookie_jar.update_cookies(
+                {"enlighten_manager_token_production": MANAGER},
+                response_url=aiohttp.client.URL(api.BASE_URL),
+            )
+            return {"session_id": "old"}
+        if url == api.SELF_TOKEN_URL:
+            attempts += 1
+            if attempts == 1:
+                raise _client_response_error(500)
+            return {"token": "replacement", "expires_at": 2100000000}
+        assert url == api.SITE_SEARCH_URL
+        return {"sites": [{"id": 2}]}
+
+    monkeypatch.setattr(authentication, "_request_json", request)
+    for _ in range(2):
+        with pytest.raises(UpdateFailed, match="did not return an access token") as exc:
+            await coord._handle_client_unauthorized()
+        assert 0 < exc.value.retry_after <= 300
+    assert attempts == 1
+    assert "returned no access token" in caplog.text
+    data = coord.config_entry.data
+    assert (
+        data[CONF_ACCESS_TOKEN]
+        == data[CONF_EAUTH]
+        == coord.client._eauth
+        == coord._tokens.access_token
+        == ACCESS
+    )
+    assert data[CONF_TOKEN_EXPIRES_AT] == coord._tokens.token_expires_at == 2000000000
+    assert data[CONF_SESSION_ID] == coord._tokens.session_id == "old"
+    assert (
+        f"enlighten_manager_token_production={MANAGER}"
+        == data[CONF_COOKIE]
+        == coord.client._cookie
+        == coord._tokens.cookie
+    )
+    assert (
+        data[CONF_AUTH_REFRESH_ATTEMPT_COUNT]
+        == data[CONF_AUTH_REFRESH_FAILURE_COUNT]
+        == 1
+    )
+    assert data[CONF_AUTH_REFRESH_SUCCESS_COUNT] == 0
+    assert coord._auth_refresh_rejected_count == 1
+    assert coord._auth_refresh_last_failure_reason == "token_unavailable"
+    assert not coord._auth_refresh_recent_success_active()
+
+    assert retry.delay == 300
+    await retry.fire_retry()
+    assert attempts == 2
+    data = coord.config_entry.data
+    assert CONF_AUTH_TOKEN_RETRY not in data
+    assert (
+        data[CONF_ACCESS_TOKEN]
+        == data[CONF_EAUTH]
+        == coord.client._eauth
+        == "replacement"
+    )
+    assert data[CONF_TOKEN_EXPIRES_AT] == 2100000000
+    assert (
+        data[CONF_AUTH_REFRESH_SUCCESS_COUNT]
+        == data[CONF_AUTH_REFRESH_FAILURE_COUNT]
+        == 1
+    )
+    assert coord._auth_refresh_last_failure_reason is None
+    assert coord._auth_refresh_rejected_count == 0
+
+
+@pytest.fixture
+async def enphase_pending_token_retry(monkeypatch, enphase_token_retry):
+    from custom_components.enphase_ev import api, auth_refresh_runtime as runtime
+
+    retry = enphase_token_retry
+    coord = retry.coord
+    retry.login.return_value = (api.AuthTokens(cookie="new"), [])
+    monkeypatch.setattr(runtime, "async_authenticate", retry.login)
+    assert not await coord._attempt_auto_refresh()
+    assert CONF_SESSION_ID not in coord.config_entry.data
+    assert CONF_ACCESS_TOKEN not in coord.config_entry.data
+    assert CONF_EAUTH not in coord.config_entry.data
+    assert CONF_TOKEN_EXPIRES_AT not in coord.config_entry.data
+    assert coord.client._eauth is coord._tokens.access_token is None
+    assert coord.config_entry.data[CONF_COOKIE] == coord.client._cookie == "new"
+    return retry
+
+
+@pytest.mark.asyncio
+async def test_restore_partial_refresh_after_setup_failure(
+    enphase_pending_token_retry, hass
+):
+    from custom_components.enphase_ev.api import AuthTokens
+    from custom_components.enphase_ev.const import (
+        CONF_EMAIL,
+        CONF_PASSWORD,
+        CONF_REMEMBER_PASSWORD,
+    )
+    from custom_components.enphase_ev.coordinator import EnphaseCoordinator
+
+    retry = enphase_pending_token_retry
+    entry = retry.coord.config_entry
+    retry.coord.auth_refresh_runtime.cancel_pending_refresh()
+    config = {
+        **entry.data,
+        CONF_EMAIL: "user@example.com",
+        CONF_PASSWORD: "test",
+        CONF_REMEMBER_PASSWORD: True,
+    }
+    replacement = EnphaseCoordinator(hass, config, config_entry=entry)
+    assert not await replacement._attempt_auto_refresh()
+    assert 0 < retry.delay <= 300
+    retry.login.return_value = (AuthTokens(cookie="new"), [])
+    await retry.fire_retry()
+    assert retry.login.await_count == 2
+    assert entry.data[CONF_AUTH_TOKEN_RETRY]["pending"] is False
+    replacement.mark_runtime_stopped()
+    second = EnphaseCoordinator(hass, {**config, **entry.data}, config_entry=entry)
+    assert not await second._attempt_auto_refresh()
+    assert retry.pending is None
+    second.mark_runtime_stopped()
+
+
+def test_invalid_token_retry_deadline(coordinator_factory):
+    coord = coordinator_factory(
+        config={
+            CONF_SITE_ID: "111111",
+            CONF_SERIALS: [],
+            CONF_AUTH_TOKEN_RETRY: {"until": "invalid"},
+        }
+    )
+    assert coord.auth_refresh_runtime.token_retry_state() is None
+
+
+@pytest.mark.asyncio
+async def test_partial_refresh_unload(enphase_pending_token_retry):
+    retry = enphase_pending_token_retry
+    retry.coord.auth_refresh_runtime.cancel_pending_refresh()
+    assert retry.pending is None
+    assert not retry.coord.auth_refresh_runtime.token_retry_remaining()
+
+
+@pytest.mark.asyncio
+async def test_partial_refresh_manual_recovery(enphase_pending_token_retry):
+    from custom_components.enphase_ev.api import AuthTokens
+
+    retry = enphase_pending_token_retry
+    retry.login.return_value = (
+        AuthTokens(cookie="restored", access_token="replacement"),
+        [],
+    )
+    assert (await retry.coord.async_try_reauth_now()).success
+    assert retry.coord.config_entry.data[CONF_EAUTH] == "replacement"
+    assert retry.pending is None
+    assert not retry.coord.auth_refresh_runtime.token_retry_remaining()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_failed_manual_refresh_preserves_pending_retry(
+    enphase_pending_token_retry, unavailable
+):
+    from custom_components.enphase_ev.api import AuthTokens, EnlightenAuthUnavailable
+
+    retry = enphase_pending_token_retry
+    retry.login.side_effect = [
+        EnlightenAuthUnavailable() if unavailable else (AuthTokens(cookie="newer"), []),
+        (AuthTokens(cookie="restored", access_token="replacement"), []),
+    ]
+    assert not (await retry.coord.async_try_reauth_now()).success
+    assert not await retry.coord._attempt_auto_refresh()
+    await retry.fire_retry()
+    assert retry.login.await_count == 3
+    assert retry.coord.config_entry.data[CONF_EAUTH] == "replacement"
+
+
+@pytest.mark.asyncio
+async def test_partial_retry_does_not_loop_after_manual_outage(
+    enphase_pending_token_retry,
+):
+    from custom_components.enphase_ev.api import AuthTokens, EnlightenAuthUnavailable
+
+    retry = enphase_pending_token_retry
+    retry.login.side_effect = [EnlightenAuthUnavailable(), (AuthTokens(cookie=""), [])]
+    assert not (await retry.coord.async_try_reauth_now()).success
+    await retry.fire_retry()
+    assert not await retry.coord._attempt_auto_refresh()
+    assert retry.login.await_count == 3
+    assert retry.coord._auth_refresh_failure_count == 3
+    assert retry.coord.config_entry.data[CONF_COOKIE] == "new"
+    assert retry.pending is None
 
 
 @pytest.mark.asyncio
@@ -2215,6 +2489,7 @@ async def test_activate_auth_block_from_login_wall_reuses_existing_block(hass):
     coord.auth_refresh_runtime = SimpleNamespace(
         note_login_wall_block=MagicMock(),
         auth_refresh_rejected_active=MagicMock(return_value=True),
+        token_retry_remaining=MagicMock(return_value=0),
     )
 
     err = EnphaseLoginWallUnauthorized(

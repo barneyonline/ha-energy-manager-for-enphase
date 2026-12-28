@@ -6,10 +6,12 @@ import asyncio
 import logging
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone as _tz
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .api import (
@@ -20,6 +22,7 @@ from .api import (
     async_authenticate,
 )
 from .api_client.vpp_auth import _expiry_state, strict_account_identity
+from .api_models import AuthTokens
 from .auth_refresh_protocol import AuthRefreshHost
 from .auth_refresh_state import AuthRefreshSnapshot, AuthRefreshState
 from .const import (
@@ -33,6 +36,7 @@ from .const import (
 from .log_redaction import redact_text
 
 _LOGGER = logging.getLogger(__name__)
+_TOKEN_RETRY_DELAY_S = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +69,10 @@ class AuthRefreshRuntime:
                 )
         coordinator.__dict__["auth_state"] = self.state
         self._task_lock = asyncio.Lock()
+        self._cancel_token_retry: Callable[[], None] | None = None
+        self._token_retry_until_mono = 0.0
+        self._token_retry_deadline_utc: datetime | None = None
+        self._token_retry_consumed = False
 
     @property
     def snapshot(self) -> AuthRefreshSnapshot:
@@ -98,7 +106,7 @@ class AuthRefreshRuntime:
         if self.auth_refresh_recent_success_active():
             return True
 
-        if self.auth_refresh_rejected_active():
+        if self._automatic_login_cooling_down():
             return False
 
         task = self.state._auth_refresh_task
@@ -111,7 +119,7 @@ class AuthRefreshRuntime:
             if not coord.runtime_active or coord._auth_refresh_suspended_active():
                 return False
 
-            if self.auth_refresh_rejected_active():
+            if self._automatic_login_cooling_down():
                 return False
 
             if self.auth_refresh_recent_success_active():
@@ -254,9 +262,57 @@ class AuthRefreshRuntime:
             )
             return _MANUAL_REFRESH_FAILED
 
+    def _automatic_login_cooling_down(self) -> bool:
+        return self.auth_refresh_rejected_active() or self.token_retry_remaining() > 0
+
+    def token_retry_remaining(self) -> float:
+        """Return the automatic login cooldown after a partial refresh."""
+
+        return max(0.0, self._token_retry_until_mono - time.monotonic())
+
+    def token_retry_state(self) -> dict[str, object] | None:
+        """Preserve the deadline and one-shot retry budget across setup attempts."""
+
+        if self._token_retry_deadline_utc is None:
+            return None
+        return {
+            "until": self._token_retry_deadline_utc.isoformat(),
+            "pending": not self._token_retry_consumed,
+        }
+
+    def restore_token_retry(self, deadline: datetime, *, pending: bool) -> None:
+        """Resume a pending login or the cooldown after its single attempt."""
+
+        delay = max(
+            0.0,
+            min(_TOKEN_RETRY_DELAY_S, (deadline - dt_util.utcnow()).total_seconds()),
+        )
+        self._token_retry_deadline_utc = deadline
+        self._token_retry_until_mono = time.monotonic() + delay
+        self._token_retry_consumed = not pending
+        if pending:
+            self._cancel_token_retry = async_call_later(
+                self.coordinator.hass, delay, self._retry_missing_token
+            )
+
+    def _clear_token_retry(self) -> None:
+        if self._cancel_token_retry is not None:
+            self._cancel_token_retry()
+            self._cancel_token_retry = None
+        self._token_retry_until_mono = 0.0
+        self._token_retry_deadline_utc = None
+        self._token_retry_consumed = False
+
+    async def _retry_missing_token(self, _now: datetime) -> None:
+        self._cancel_token_retry = None
+        self._token_retry_until_mono = 0.0
+        self._token_retry_consumed = True
+        await self.attempt_auto_refresh()
+
     def cancel_pending_refresh(self) -> asyncio.Task[bool] | None:
         """Request cancellation once and return any login still unwinding."""
 
+        self._clear_token_retry()
         task = self.state._auth_refresh_task
         if task is None:
             return None
@@ -356,7 +412,7 @@ class AuthRefreshRuntime:
         if not isinstance(email, str) or not isinstance(password, str):
             return False
         self.state._auth_refresh_attempt_count += 1
-        coord._persist_auth_refresh_counters()
+        coord._persist_auth_refresh_state()
         self._publish_counters()
         try:
             tokens, _ = await async_authenticate(session, email, password)
@@ -367,6 +423,50 @@ class AuthRefreshRuntime:
         if not coord.runtime_active:
             return False
 
+        if not tokens.access_token and (
+            coord._tokens.access_token or self._token_retry_deadline_utc is not None
+        ):
+            # A fresh cookie can keep polling alive indefinitely without another
+            # 401. Schedule one retry per outage, then wait for demand.
+            # A manual attempt before the timer fires does not consume the retry.
+            pending = not self._token_retry_consumed
+            self._clear_token_retry()
+            self.restore_token_retry(
+                dt_util.utcnow() + timedelta(seconds=_TOKEN_RETRY_DELAY_S),
+                pending=pending,
+            )
+            self.state._auth_refresh_last_success_mono = None
+            if tokens.cookie:
+                previous = coord._tokens
+                # A transient token endpoint failure can leave a login cookie-only.
+                # Carry forward only a live token bound to the very same session.
+                if (
+                    tokens.cookie == previous.cookie
+                    and tokens.session_id == previous.session_id
+                    and previous.access_token
+                    and _expiry_state(
+                        previous.access_token, dt_util.utcnow().timestamp()
+                    )
+                    == "not_expired"
+                    and (identity := strict_account_identity(previous.access_token))
+                    and identity
+                    == strict_account_identity(coord.client.scheduler_bearer() or "")
+                ):
+                    tokens.access_token = previous.access_token
+                    tokens.token_expires_at = previous.token_expires_at
+                coord._tokens = tokens
+                coord.client.update_credentials(
+                    eauth=tokens.access_token or "", cookie=tokens.cookie
+                )
+            self._record_failure("token_unavailable", session=tokens)
+            _LOGGER.warning(
+                "Stored-credential refresh returned no access token. "
+                "Pausing automatic login for %s seconds",
+                _TOKEN_RETRY_DELAY_S,
+            )
+            return False
+
+        self._clear_token_retry()
         self.state._auth_refresh_success_count += 1
         self.state._auth_refresh_rejected_until = None
         self.state._auth_refresh_rejected_ends_utc = None
@@ -378,22 +478,6 @@ class AuthRefreshRuntime:
         self.state._auth_refresh_last_failure_reason = None
         coord._clear_auth_block(persist=False)
         coord._clear_hems_auth_circuit(persist=False, reset_failure_count=True)
-        # A transient token endpoint failure can leave a login cookie-only.
-        # Carry forward only a live token bound to the very same session.
-        if (
-            not tokens.access_token
-            and tokens.cookie
-            and tokens.cookie == (previous := coord._tokens).cookie
-            and tokens.session_id == previous.session_id
-            and previous.access_token
-            and _expiry_state(previous.access_token, dt_util.utcnow().timestamp())
-            == "not_expired"
-            and (identity := strict_account_identity(previous.access_token))
-            and identity
-            == strict_account_identity(coord.client.scheduler_bearer() or "")
-        ):
-            tokens.access_token = previous.access_token
-            tokens.token_expires_at = previous.token_expires_at
         coord._tokens = tokens
         coord.client.update_credentials(
             eauth=tokens.access_token or "",
@@ -405,16 +489,19 @@ class AuthRefreshRuntime:
 
     def _note_authentication_failure(self, err: Exception) -> None:
         if isinstance(err, EnlightenAuthInvalidCredentials):
+            self._clear_token_retry()
             self._record_failure("invalid_credentials")
             self.note_auth_refresh_rejected(
                 "Stored Enlighten credentials were rejected; reauthenticate via the integration options"
             )
         elif isinstance(err, EnlightenAuthMFARequired):
+            self._clear_token_retry()
             self._record_failure("mfa_required")
             self.note_auth_refresh_rejected(
                 "Enphase account requires multi-factor authentication; complete MFA in the browser and reauthenticate"
             )
         elif isinstance(err, EnlightenAuthTooManySessions):
+            self._clear_token_retry()
             self._record_failure("too_many_active_sessions")
             self.note_login_wall_block(reason="too_many_active_sessions")
             _LOGGER.warning(
@@ -433,12 +520,14 @@ class AuthRefreshRuntime:
                 redact_text(err),
             )
 
-    def _record_failure(self, reason: str) -> None:
+    def _record_failure(
+        self, reason: str, *, session: AuthTokens | None = None
+    ) -> None:
         """Record and publish one completed stored-credential login failure."""
 
         self.state._auth_refresh_failure_count += 1
         self.state._auth_refresh_last_failure_reason = reason
-        self.coordinator._persist_auth_refresh_counters()
+        self.coordinator._persist_auth_refresh_state(session=session)
         self._publish_counters()
 
     def _publish_counters(self) -> None:
