@@ -499,13 +499,20 @@ def site_retry_clock(monkeypatch) -> SimpleNamespace:
         cloud_retry,
         coordinator,
         energy,
+        heatpump_runtime,
         inventory_runtime,
         tariff,
     )
 
     now = SimpleNamespace(value=1000.0)
     timer = SimpleNamespace(monotonic=lambda: now.value)
-    for module in (cloud_retry, coordinator, energy, inventory_runtime):
+    for module in (
+        cloud_retry,
+        coordinator,
+        energy,
+        heatpump_runtime,
+        inventory_runtime,
+    ):
         monkeypatch.setattr(module, "time", timer)
     monkeypatch.setattr(tariff, "monotonic", timer.monotonic)
     return now
