@@ -462,6 +462,15 @@ sensor uses the saved setting or the coordinator’s start-current fallback.
 An active safe limit during charging takes precedence in those modes. The
 sensor does not measure the current drawn by the vehicle.
 
+Config-entry diagnostics include `coordinator.evse.charger_config`. Each
+charger's `settings` records the most recent read of `DefaultChargeLevel`,
+`sessionAuthentication` and `rfidSessionAuthentication` in memory. Each
+observation includes its age in seconds and whether the response returned
+the setting. An absent field differs from an explicit `null`. The integration
+keeps only recognized values for `value`, `reqValue` and `status` and redacts
+unexpected content. A requested value does not confirm an applied change.
+Downloading diagnostics makes no additional charger requests.
+
 For chargers with configuration-confirmed Default Charge Level support and an
 explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
 persistent current setting. Charging Current retains its entity ID, but mirrors
