@@ -3,9 +3,11 @@
     "live_power_card_active_count": "Actief: {active} van {total}",
     "live_power_card_battery_microinverters": "Micro-omvormers van de batterij",
     "live_power_card_charge": "Laadniveau",
+    "live_power_card_charger_power": "Laadvermogen",
     "live_power_card_charging": "Aan het opladen",
     "live_power_card_connecting": "Verbinding maken",
     "live_power_card_consuming": "Verbruik",
+    "live_power_card_current": "Laadstroom",
     "live_power_card_disabled": "Uitgeschakeld",
     "live_power_card_discharging": "Aan het ontladen",
     "live_power_card_enabled": "Ingeschakeld",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "Rechtstreeks",
     "live_power_card_mqtt_sample": "MQTT-metingen",
     "live_power_card_not_charging": "Laadt niet op",
+    "live_power_card_phase_view": "Faseweergave",
     "live_power_card_polling": "Periodiek opvragen",
     "live_power_card_producing": "Productie",
     "live_power_card_profile": "Profiel",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Stoppen",
     "live_power_card_time_left": "Nog {duration}",
     "live_power_card_toggle_failed": "Home Assistant kon de sessie voor livevermogen niet wijzigen.",
+    "live_power_card_total": "Totaal",
     "live_power_card_unavailable": "Livevermogen niet beschikbaar",
-    "live_power_card_updated_at": "Bijgewerkt om {time}"
+    "live_power_card_updated_at": "Bijgewerkt om {time}",
+    "live_power_card_voltage": "Spanning"
   },
   "config": {
     "step": {

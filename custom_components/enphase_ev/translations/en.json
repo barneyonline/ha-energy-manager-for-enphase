@@ -3,9 +3,11 @@
     "live_power_card_active_count": "{active} of {total} active",
     "live_power_card_battery_microinverters": "Battery Microinverters",
     "live_power_card_charge": "Charge",
+    "live_power_card_charger_power": "Charging power",
     "live_power_card_charging": "Charging",
     "live_power_card_connecting": "Connecting",
     "live_power_card_consuming": "Consuming",
+    "live_power_card_current": "Charging current",
     "live_power_card_disabled": "Disabled",
     "live_power_card_discharging": "Discharging",
     "live_power_card_enabled": "Enabled",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "Live",
     "live_power_card_mqtt_sample": "MQTT readings",
     "live_power_card_not_charging": "Not charging",
+    "live_power_card_phase_view": "Phase view",
     "live_power_card_polling": "Polling",
     "live_power_card_producing": "Producing",
     "live_power_card_profile": "Profile",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Stop",
     "live_power_card_time_left": "{duration} left",
     "live_power_card_toggle_failed": "Home Assistant could not change the Live Power session.",
+    "live_power_card_total": "Total",
     "live_power_card_unavailable": "Live Power unavailable",
-    "live_power_card_updated_at": "Updated at {time}"
+    "live_power_card_updated_at": "Updated at {time}",
+    "live_power_card_voltage": "Voltage"
   },
   "config": {
     "step": {

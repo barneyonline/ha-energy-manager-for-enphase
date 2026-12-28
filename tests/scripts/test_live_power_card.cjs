@@ -883,3 +883,327 @@ test("battery-free sites synchronize only the advertised channels", async () => 
   assert.equal(card.readings.battery_w.hidden, false);
   assert.equal(card.readings.home_w.hidden, false);
 });
+
+test("standalone EVSE renders live grid without a solar sensor", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 0, 379, 0, 0]);
+  states["switch.site"].attributes.power_entities = { grid_w: "sensor.site_grid_w" };
+  const hass = makeHass(states);
+  await render(card, hass);
+  assert.equal(card.card.dataset.source, "live_status");
+  assert.equal(card.readings.solar_w.hidden, true);
+  assert.equal(card.readings.home_w.hidden, true);
+  assert.equal(card.readings.battery_w.hidden, true);
+  assert.equal(card.readings.grid_w.hidden, false);
+  assert.equal(card.readings.grid_w.title, "379 W");
+  assert.equal(card.sampleTime.dateTime, stamp);
+});
+
+test("standalone phase views preserve signed readings, zeros and missing values", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 0, 379, 0, 0]);
+  const control = states["switch.site"];
+  control.attributes.power_entities = { grid_w: "sensor.site_grid_w" };
+  control.attributes.data_source = "standalone_evse";
+  control.attributes.context_entities = { charger_power: ["sensor.charger"] };
+  const grid = states["sensor.site_grid_w"];
+  grid.attributes.phase_measurements = {
+    l1: { grid_w: -120, charger_w: 0, voltage_v: 230.5, current_a: 0 },
+    l2: { grid_w: 0, charger_w: 1234, voltage_v: null },
+    l3: { grid_w: 499, charger_w: 0, current_a: "0" },
+  };
+  states["sensor.charger"] = {
+    entity_id: "sensor.charger",
+    state: "1234",
+    attributes: { unit_of_measurement: "W", source: "live_status", sampled_at_utc: stamp },
+  };
+  const hass = makeHass(states);
+  await render(card, hass);
+  const cell = (field, phase) => card.phasePanel
+    .querySelector(`[data-field="${field}"]`).querySelector(`[data-phase="${phase}"]`);
+  assert.equal(card.phasePanel.hidden, false);
+  assert.equal(card.phaseSelect.value, "agg");
+  assert.equal(card.evseReading.hidden, false);
+  assert.equal(card.readings.grid_w.title, "379 W");
+  assert.equal(card.readings.grid_w.querySelector(".value").textContent, "379");
+  assert.equal(card.readings.grid_w.querySelector(".unit").textContent, " W");
+  assert.equal(card.evseReading.title, "1,234 W");
+  assert.equal(cell("grid_w", "l1").textContent, "-120 W");
+  assert.equal(cell("current_a", "l1").textContent, "0 A");
+  assert.equal(cell("voltage_v", "l2").textContent, "—");
+  assert.equal(cell("current_a", "l3").textContent, "—");
+
+  card.phaseSelect.value = "l1";
+  card.phaseSelect.change();
+  assert.equal(card.readings.grid_w.title, "-120 W");
+  assert.equal(card.readings.grid_w.querySelector(".direction").textContent,
+    catalogFor("en").common.live_power_card_exporting);
+  assert.equal(card.evseReading.title, "0 W");
+  assert.equal(card.evseReading.querySelector(".value").textContent, "0");
+  assert.equal(card.evseReading.querySelector(".unit").textContent, " W");
+  assert.equal(cell("grid_w", "l2").hidden, true);
+
+  card.phaseSelect.value = "l2";
+  card.phaseSelect.change();
+  assert.equal(card.readings.grid_w.title, "0 W");
+  assert.equal(card.evseReading.title, "1,234 W");
+
+  states["sensor.charger"].attributes.sampled_at_utc = "old";
+  card.phaseSelect.value = "agg";
+  card.phaseSelect.change();
+  assert.equal(card.evseReading.querySelector(".value").textContent, "—");
+
+  card.hass = { ...hass, connection: { connected: false } };
+  assert.equal(card.phasePanel.hidden, true);
+  assert.equal(card.readings.grid_w.querySelector(".value").textContent, "—");
+  assert.equal(card.footer.hidden, true);
+
+  grid.attributes.phase_measurements = { l1: { grid_w: 0 } };
+  card.hass = hass;
+  assert.equal(card.phaseSelect.querySelector('[value="l2"]').disabled, true);
+  card.phaseSelect.value = "l2";
+  card.phaseSelect.change();
+  assert.equal(card.phaseSelect.value, "agg");
+  control.attributes.source = "polling";
+  control.state = "off";
+  card.hass = hass;
+  assert.equal(card.phasePanel.hidden, true);
+  assert.equal(card.readings.grid_w.querySelector(".value").textContent, "—");
+
+  control.attributes.data_source = "gateway";
+  control.attributes.source = "live_status";
+  control.state = "on";
+  card.hass = hass;
+  assert.equal(card.phasePanel.hidden, true);
+  assert.equal(card.evseReading.hidden, true);
+});
+
+test("standalone power magnitudes switch units at one kilowatt in every phase", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 0, 315.6, 0, 0]);
+  const control = states["switch.site"];
+  control.attributes.power_entities = { grid_w: "sensor.site_grid_w" };
+  control.attributes.data_source = "standalone_evse";
+  control.attributes.context_entities = { charger_power: ["sensor.charger"] };
+  const grid = states["sensor.site_grid_w"];
+  const charger = states["sensor.charger"] = {
+    entity_id: "sensor.charger", state: "0",
+    attributes: { unit_of_measurement: "W", source: "live_status", sampled_at_utc: stamp },
+  };
+  grid.attributes.phase_measurements = {
+    l1: { grid_w: 192, charger_w: 0.3 },
+    l2: { grid_w: 51.1, charger_w: 999 },
+    l3: { grid_w: -38.4, charger_w: 1000 },
+  };
+  const hass = makeHass(states, { language: "de" });
+  await render(card, hass);
+  const display = (node) => [node.querySelector(".value").textContent, node.querySelector(".unit").textContent];
+  for (const [phase, expectedGrid, expectedCharger] of [
+    ["agg", ["316", " W"], ["0", " W"]],
+    ["l1", ["192", " W"], ["<1", " W"]],
+    ["l2", ["51", " W"], ["999", " W"]],
+    ["l3", ["38", " W"], ["1,0", " kW"]],
+  ]) {
+    card.phaseSelect.value = phase;
+    card.phaseSelect.change();
+    assert.deepEqual(display(card.readings.grid_w), expectedGrid, phase);
+    assert.deepEqual(display(card.evseReading), expectedCharger, phase);
+  }
+  assert.equal(card.readings.grid_w.title, "-38 W");
+  assert.equal(card.readings.grid_w.querySelector(".direction").textContent,
+    catalogFor("de").common.live_power_card_exporting);
+
+  card.phaseSelect.value = "agg";
+  card.phaseSelect.change();
+  for (const [state, unit, expected] of [
+    ["0", "W", ["0", " W"]],
+    ["-0.2", "W", ["<1", " W"]],
+    ["49.4", "W", ["49", " W"]],
+    ["50", "W", ["50", " W"]],
+    ["999", "W", ["999", " W"]],
+    ["1000", "W", ["1,0", " kW"]],
+    ["4250", "W", ["4,3", " kW"]],
+    ["-0.192", "kW", ["192", " W"]],
+    ["1", "kW", ["1,0", " kW"]],
+  ]) {
+    grid.state = state;
+    grid.attributes.unit_of_measurement = unit;
+    card.hass = hass;
+    assert.deepEqual(display(card.readings.grid_w), expected, state);
+  }
+  charger.state = "unavailable";
+  card.hass = hass;
+  assert.deepEqual(display(card.evseReading), ["—", ""]);
+
+  // The gateway route retains its original formatting.
+  control.attributes.data_source = "gateway";
+  grid.state = "51.1";
+  grid.attributes.unit_of_measurement = "W";
+  card.hass = hass;
+  assert.deepEqual(display(card.readings.grid_w), ["0,1", " kW"]);
+  assert.equal(card.phasePanel.hidden, true);
+});
+
+test("standalone phase telemetry survives missing aggregate values", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 0, 290, 0, 0]);
+  const control = states["switch.site"];
+  control.attributes.power_entities = { grid_w: "sensor.site_grid_w" };
+  control.attributes.data_source = "standalone_evse";
+  control.attributes.context_entities = { charger_power: ["sensor.charger"] };
+  const grid = states["sensor.site_grid_w"];
+  const charger = states["sensor.charger"] = {
+    entity_id: "sensor.charger", state: "700",
+    attributes: { unit_of_measurement: "W", source: "live_status", sampled_at_utc: stamp },
+  };
+  grid.attributes.phase_measurements = {
+    l1: { grid_w: -200, charger_w: 700, voltage_v: 236.5, current_a: 3 },
+    l2: { grid_w: 0, charger_w: 0, voltage_v: 235, current_a: 0 },
+    l3: { voltage_v: 237 },
+  };
+  const hass = makeHass(states);
+  await render(card, hass);
+  const cell = (field, phase) => card.phasePanel
+    .querySelector(`[data-field="${field}"]`).querySelector(`[data-phase="${phase}"]`);
+  const select = (phase) => {
+    card.phaseSelect.value = phase;
+    card.phaseSelect.change();
+  };
+  const display = (node) => [node.querySelector(".value").textContent, node.querySelector(".unit").textContent];
+
+  select("l1");
+  grid.state = "unknown";
+  card.hass = hass;
+  assert.equal(card.phasePanel.hidden, false);
+  assert.equal(card.phaseSelect.value, "l1");
+  assert.equal(card.footer.hidden, false);
+  assert.equal(card.sampleTime.dateTime, stamp);
+  assert.deepEqual(display(card.readings.grid_w), ["200", " W"]);
+  assert.equal(card.readings.grid_w.title, "-200 W");
+  assert.deepEqual(display(card.evseReading), ["700", " W"]);
+  assert.equal(cell("voltage_v", "l1").textContent, "236.5 V");
+  assert.equal(cell("current_a", "l1").textContent, "3 A");
+
+  select("agg");
+  assert.deepEqual(display(card.readings.grid_w), ["—", ""]);
+  assert.equal(card.readings.grid_w.querySelector(".direction").textContent, "—");
+  assert.deepEqual(display(card.evseReading), ["700", " W"]);
+  assert.equal(cell("grid_w", "l2").textContent, "0 W");
+  assert.equal(cell("grid_w", "l3").textContent, "—");
+
+  select("l2");
+  assert.deepEqual(display(card.readings.grid_w), ["0", " W"]);
+  assert.deepEqual(display(card.evseReading), ["0", " W"]);
+  select("l3");
+  assert.deepEqual(display(card.readings.grid_w), ["—", ""]);
+  assert.deepEqual(display(card.evseReading), ["—", ""]);
+  assert.equal(cell("voltage_v", "l3").textContent, "237 V");
+
+  // A later charger aggregate must not replace the coherent phase snapshot.
+  charger.attributes.sampled_at_utc = "2026-12-04T00:00:05+00:00";
+  select("agg");
+  assert.deepEqual(display(card.evseReading), ["—", ""]);
+  select("l1");
+  assert.deepEqual(display(card.evseReading), ["700", " W"]);
+
+  // The other aggregate can also be absent without hiding its valid phases.
+  grid.state = "290";
+  charger.state = "unknown";
+  charger.attributes.sampled_at_utc = stamp;
+  select("agg");
+  assert.deepEqual(display(card.readings.grid_w), ["290", " W"]);
+  assert.deepEqual(display(card.evseReading), ["—", ""]);
+  select("l1");
+  assert.deepEqual(display(card.evseReading), ["700", " W"]);
+  assert.equal(card.footer.hidden, false);
+});
+
+test("standalone partial frames require a live source and valid timestamp", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 0, "unknown", 0, 0]);
+  const control = states["switch.site"];
+  control.attributes.power_entities = { grid_w: "sensor.site_grid_w" };
+  control.attributes.data_source = "standalone_evse";
+  control.attributes.context_entities = { charger_power: ["sensor.charger"] };
+  const grid = states["sensor.site_grid_w"];
+  const phases = { l1: { grid_w: 0, charger_w: 700, voltage_v: 236, current_a: 3 } };
+  grid.attributes.phase_measurements = phases;
+  const charger = states["sensor.charger"] = {
+    entity_id: "sensor.charger", state: "700",
+    attributes: { unit_of_measurement: "W", source: "live_status", sampled_at_utc: stamp },
+  };
+  const hass = makeHass(states);
+  await render(card, hass);
+  const assertCurrent = () => {
+    card.hass = hass;
+    assert.equal(card.phasePanel.hidden, false);
+    assert.equal(card.footer.hidden, false);
+    assert.equal(card.evseReading.querySelector(".value").textContent, "700");
+    card.phaseSelect.value = "l1";
+    card.phaseSelect.change();
+  };
+  const assertCleared = () => {
+    assert.equal(card.phasePanel.hidden, true);
+    assert.equal(card.phaseSelect.value, "agg");
+    assert.equal(card.footer.hidden, true);
+    assert.equal(card.readings.grid_w.querySelector(".value").textContent, "—");
+    assert.equal(card.evseReading.querySelector(".value").textContent, "—");
+  };
+  assertCurrent();
+
+  for (const invalidStamp of [undefined, "", "invalid"]) {
+    grid.attributes.live_status_received_at_utc = invalidStamp;
+    charger.attributes.sampled_at_utc = invalidStamp;
+    card.hass = hass;
+    assertCleared();
+    grid.attributes.live_status_received_at_utc = stamp;
+    charger.attributes.sampled_at_utc = stamp;
+    assertCurrent();
+  }
+  for (const source of ["polling", "mqtt_sample"]) {
+    grid.attributes.source = source;
+    card.hass = hass;
+    assertCleared();
+    grid.attributes.source = "live_status";
+    assertCurrent();
+  }
+
+  grid.state = "unavailable";
+  card.hass = hass;
+  assertCleared();
+  grid.state = "unknown";
+  assertCurrent();
+
+  // An expired backend frame removes its live metadata and phase attributes.
+  grid.attributes = { unit_of_measurement: "W" };
+  card.hass = hass;
+  assertCleared();
+  grid.attributes = {
+    unit_of_measurement: "W", source: "live_status",
+    live_status_received_at_utc: stamp, phase_measurements: phases,
+  };
+  assertCurrent();
+
+  card.hass = { ...hass, connection: { connected: false } };
+  assertCleared();
+  assertCurrent();
+
+  control.state = "off";
+  control.attributes.source = "polling";
+  card.hass = hass;
+  assertCleared();
+  control.state = "on";
+  control.attributes.source = "live_status";
+  assertCurrent();
+
+  delete grid.attributes.phase_measurements;
+  card.hass = hass;
+  assert.equal(card.phasePanel.hidden, true);
+  assert.equal(card.footer.hidden, false);
+  assert.equal(card.evseReading.querySelector(".value").textContent, "700");
+});

@@ -640,10 +640,18 @@ async def async_setup_entry(
             )
         else:
             _async_remove_site_sensor_entity("site_consumption_power")
-        if has_grid:
+        standalone_grid = runtime.standalone_live_capability()
+        if (
+            has_grid
+            or standalone_grid is True
+            or (
+                standalone_grid is None and _site_sensor_entity_registered("grid_power")
+            )
+        ):
             _add_site_entity("grid_power", EnphaseGridPowerSensor(coord))
-        else:
+        elif standalone_grid is False:
             _async_remove_site_sensor_entity("grid_power")
+        # Incomplete discovery must not delete an existing registry entry.
         _add_site_entity("site_last_error_code", EnphaseSiteLastErrorCodeSensor(coord))
         _add_site_entity(
             "site_service_status",
@@ -1290,6 +1298,8 @@ async def async_setup_entry(
             populated_bucket_keys,
             known_channels,
             gateway_meter_shape,
+            runtime.standalone_live_serial(),
+            runtime.standalone_live_capability(),
         )
 
     @callback
@@ -2149,6 +2159,7 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
     _RESET_DROP_KWH = 0.25  # minimum backward delta treated as a meter reset
     _STATIC_MAX_WATTS = 19200  # IQ EV Charger 2 max continuous throughput (~80A @ 240V)
     _charger_live_status: LiveStatusRuntime | None = None
+    _unrecorded_attributes = frozenset({"phase_measurements"})
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
         super().__init__(coord, sn)
@@ -2582,13 +2593,16 @@ class EnphasePowerSensor(EnphaseBaseEntity, SensorEntity, RestoreEntity):  # typ
         )
         if (mqtt := self._mqtt_charging_power) is not None:
             source, reading = mqtt
-            return {
+            attributes: dict[str, object] = {
                 "source": source,
                 "sampled_at_utc": reading.received_at.isoformat(),
                 "last_window_seconds": None,
                 "method": "charger_mqtt",
                 "actual_charging": actual_charging,
             }
+            if reading.phase_measurements is not None:
+                attributes["phase_measurements"] = reading.phase_measurements
+            return attributes
         sampled = data.get("derived_sampled_at_utc") or data.get("sampled_at_utc")
         if sampled is None and self._last_sample_ts is not None:
             sampled = datetime.fromtimestamp(

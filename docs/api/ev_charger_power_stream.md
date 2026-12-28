@@ -31,6 +31,14 @@ The archived broker handler parses JSON from `v<digits>/evse/<environment>/live-
 | Voltage and current | `ac_rms_v`, `ac_rms_i` | `ac_rms_v_imp.agg`, `ac_rms_i_imp.agg` |
 | Grid meter | `meter` | `meter.agg` |
 
+The standalone v2 Live Power implementation uses the observed `meter` and
+`power_imp` phase keys in watts, `ac_rms_v_imp` in volts and
+`ac_rms_i_imp` in amperes. It retains signed grid readings and explicitly
+reported zeroes, ignores missing, malformed or out-of-range values, and does
+not derive aggregate power from partial phases. Voltage and current are
+charger measurements, not readings of household current. The standalone
+phase data expires with its MQTT observation; gateway routes are unchanged.
+
 Non-v1 per-phase input keys are `l1`, `l2`, and `l3`. The parser writes their corresponding `_l1`, `_l2`, and `_l3` fields. In the absence of `agg`, the frontend's normalization takes the largest available phase reading. An aggregate-watts sensor needs a verified total or independent evidence for summing the phases. The UI derives net EV demand by subtracting discharge watts from charging watts in the home-power calculation. Until a live frame confirms both directions and units, the separate fields are a code-derived mapping. [Archived `core.js` and `live.js`][archived] (`JD`, `getEvLiveVitalData`, EVSE-only energy flow)
 
 ## Other telemetry routes

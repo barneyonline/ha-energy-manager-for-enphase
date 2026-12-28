@@ -3,9 +3,11 @@
     "live_power_card_active_count": "Aktīvi: {active} no {total}",
     "live_power_card_battery_microinverters": "Akumulatora mikroinvertori",
     "live_power_card_charge": "Uzlādes līmenis",
+    "live_power_card_charger_power": "Uzlādes jauda",
     "live_power_card_charging": "Uzlāde",
     "live_power_card_connecting": "Notiek savienošana",
     "live_power_card_consuming": "Patēriņš",
+    "live_power_card_current": "Uzlādes strāva",
     "live_power_card_disabled": "Atspējots",
     "live_power_card_discharging": "Izlāde",
     "live_power_card_enabled": "Iespējots",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "Reāllaikā",
     "live_power_card_mqtt_sample": "MQTT rādījumi",
     "live_power_card_not_charging": "Netiek uzlādēts",
+    "live_power_card_phase_view": "Fāžu skats",
     "live_power_card_polling": "Periodiska aptauja",
     "live_power_card_producing": "Ražošana",
     "live_power_card_profile": "Profils",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Apturēt",
     "live_power_card_time_left": "Atlicis {duration}",
     "live_power_card_toggle_failed": "Home Assistant nevarēja mainīt reāllaika jaudas sesiju.",
+    "live_power_card_total": "Kopā",
     "live_power_card_unavailable": "Reāllaika jauda nav pieejama",
-    "live_power_card_updated_at": "Atjaunināts plkst. {time}"
+    "live_power_card_updated_at": "Atjaunināts plkst. {time}",
+    "live_power_card_voltage": "Spriegums"
   },
   "config": {
     "step": {

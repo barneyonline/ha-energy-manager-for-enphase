@@ -21,6 +21,24 @@ const READINGS = {
 };
 const READING_KEYS = [...Object.keys(READINGS), "battery_charge_pct"];
 const FRAME_TIMESTAMP = "live_status_received_at_utc";
+const PHASES = ["l1", "l2", "l3"];
+const PHASE_FIELDS = {
+  grid_w: "W", charger_w: "W", voltage_v: "V", current_a: "A",
+};
+
+function phaseValue(phases, phase, field) {
+  const value = phases?.[phase]?.[field];
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function phaseAvailable(phases, phase) {
+  return Object.keys(PHASE_FIELDS).some((field) => phaseValue(phases, phase, field) !== undefined);
+}
+
+function phaseTableRow(field) {
+  return `<tr data-field="${field}"><th scope="row"></th>
+    ${PHASES.map((phase) => `<td data-phase="${phase}"></td>`).join("")}</tr>`;
+}
 
 function entityNameKey(platform, entity) {
   return `component.${DOMAIN}.entity.${platform}.${entity}.name`;
@@ -149,6 +167,25 @@ const CARD_CONTENT = `
       max-width: 470px; margin: 14px auto 0; direction: ltr;
     }
     .reading { text-align: center; min-width: 0; }
+    .flow[data-standalone="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .flow[data-standalone="true"] .grid_w { grid-area: 1 / 1; }
+    .flow[data-standalone="true"] .evse_w { grid-area: 1 / 2; color: var(--home); }
+    .flow[data-standalone="true"] .junction { display: none; }
+    .phase-panel { border-top: var(--line); padding-top: 12px; margin-top: 12px; }
+    .phase-panel select {
+      width: 100%; box-sizing: border-box; padding: 8px; min-height: 44px;
+      border: var(--line); border-radius: 8px; font: inherit;
+      color: var(--primary-text-color); background: var(--card-background-color, var(--primary-background-color));
+    }
+    .phase-panel select:focus-visible { outline: 2px solid var(--primary-color); }
+    .phase-panel table { width: 100%; border-collapse: collapse; margin-top: 9px; font-size: 13px; }
+    .phase-panel th, .phase-panel td { padding: 6px 3px; border-bottom: var(--line); }
+    .phase-panel th { font-weight: 500; text-align: start; color: var(--muted); }
+    .phase-panel td, .phase-panel thead th:not(:first-child) { text-align: end; white-space: nowrap; }
+    @container (max-width: 310px) {
+      .phase-panel table { font-size: 11px; }
+      .phase-panel th, .phase-panel td { padding: 5px 1px; }
+    }
     .solar_w { grid-area: 1 / 2; color: var(--solar); padding-bottom: 5px; }
     .grid_w { grid-area: 2 / 1; color: var(--grid); }
     .home_w { grid-area: 2 / 3; color: var(--home); }
@@ -327,9 +364,28 @@ const CARD_CONTENT = `
     </div>
     <div class="flow" hidden>
       ${makeReading("solar_w")}${makeReading("grid_w")}${makeReading("home_w")}${makeReading("battery_w")}
+      <div class="reading evse_w" hidden>
+        <span class="label sr-only"></span>
+        ${icon("car-electric-outline", "ring")}
+        <strong class="amount"><span class="value">—</span><span class="unit"></span></strong>
+        <span class="directions"></span>
+      </div>
       <div class="junction" aria-hidden="true">
         ${makeRoute("solar")}${makeRoute("grid")}${makeRoute("battery")}
       </div>
+    </div>
+    <div class="phase-panel" hidden>
+      <label class="sr-only" for="phase-select"></label>
+      <select id="phase-select">
+        <option value="agg"></option>
+        ${PHASES.map((phase) => `<option value="${phase}">${phase.toUpperCase()}</option>`).join("")}
+      </select>
+      <table>
+        <thead><tr><th scope="col"></th>
+          ${PHASES.map((phase) => `<th scope="col" data-phase="${phase}">${phase.toUpperCase()}</th>`).join("")}
+        </tr></thead>
+        <tbody>${Object.keys(PHASE_FIELDS).map(phaseTableRow).join("")}</tbody>
+      </table>
     </div>
     <div class="match pair" hidden>
       <div class="setting">${icon("equal")}<div>
@@ -384,6 +440,14 @@ class EnphaseLivePowerCard extends HTMLElement {
     this.button = root.querySelector("button");
     this.feedback = root.querySelector(".feedback");
     this.flow = root.querySelector(".flow");
+    this.evseReading = root.querySelector(".evse_w");
+    this.phasePanel = root.querySelector(".phase-panel");
+    this.phaseSelect = this.phasePanel.querySelector("select");
+    this.phaseView = "agg";
+    this.phaseSelect.addEventListener("change", () => {
+      this.phaseView = this.phaseSelect.value;
+      this.render();
+    });
     this.junction = root.querySelector(".junction");
     this.routes = {
       solar: root.querySelector(".route.solar"),
@@ -423,6 +487,7 @@ class EnphaseLivePowerCard extends HTMLElement {
     if (language !== this.translationLanguage || !this.kilowattFormatter) {
       this.kilowattFormatter = new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
       this.integerFormatter = new Intl.NumberFormat(language, { maximumFractionDigits: 0 });
+      this.phaseFormatter = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
       this.translationLanguage = language;
       this.commonLocalize = undefined;
       this.entityLocalize = undefined;
@@ -475,6 +540,9 @@ class EnphaseLivePowerCard extends HTMLElement {
     this.displaySource = undefined;
     this.mode.hidden = this.profile.hidden = this.powerMatchRow.hidden = true;
     this.renderPaths({});
+    this.resetPhaseView();
+    this.evseReading.hidden = true;
+    this.flow.dataset.standalone = "false";
     this.chargers.hidden = true;
     this.footer.hidden = true;
     this.readings.battery_charge_pct.querySelector("ha-icon").setAttribute("icon", "mdi:battery-outline");
@@ -547,13 +615,15 @@ class EnphaseLivePowerCard extends HTMLElement {
       .map((key) => [key, hass.states[entitiesByKey[key]]]));
     for (const key of READING_KEYS) this.readings[key].hidden = !entitiesByKey[key];
     const readings = Object.values(states);
-    const stamp = states.solar_w?.attributes[FRAME_TIMESTAMP];
+    const stamp = (entitiesByKey.solar_w ? states.solar_w : states.grid_w)?.attributes[FRAME_TIMESTAMP];
     const synchronized = source === "polling"
       ? !readings.some((reading) => ["live_status", "mqtt_sample"].includes(reading?.attributes.source) &&
           reading.attributes[FRAME_TIMESTAMP])
       : stamp && readings.every((reading) => reading?.attributes.source === source &&
           reading.attributes[FRAME_TIMESTAMP] === stamp);
+    const standalone = state.attributes.data_source === "standalone_evse";
     if (synchronized) this.displaySource = source;
+    else if (standalone) this.displaySource = undefined;
     const connecting = !this.displaySource || (on && this.displaySource !== "live_status");
     this.renderStatus(unavailable ? "unavailable" : connecting ? "connecting" : this.displaySource);
     const entities = state.attributes.context_entities ?? {};
@@ -565,7 +635,95 @@ class EnphaseLivePowerCard extends HTMLElement {
     // Profile controls update independently of the synchronized power meters.
     this.renderProfile(hass, entities, unavailable);
     this.summary.hidden = !entitiesByKey.battery_charge_pct && this.profile.hidden;
-    this.renderChargers(hass, entities);
+    this.renderStandalone(hass, state, states.grid_w, entities, standalone);
+    this.renderChargers(hass, entities, standalone);
+  }
+
+  resetPhaseView() {
+    this.phaseView = "agg";
+    this.phaseSelect.value = "agg";
+    this.phasePanel.hidden = true;
+  }
+
+  renderStandalone(hass, state, grid, entities, standalone) {
+    this.flow.dataset.standalone = String(standalone);
+    this.evseReading.hidden = !standalone;
+    if (!standalone) {
+      this.resetPhaseView();
+      return;
+    }
+    const source = state.attributes.source ?? "polling";
+    const live = state.state === "on" && source === "live_status";
+    const stamp = grid?.attributes[FRAME_TIMESTAMP];
+    const connected = hass.connection?.connected !== false;
+    // An unknown aggregate can still carry a valid, coherent v2 live frame.
+    // The backend owns frame expiry; do not combine phases with a separate sample.
+    const liveFrame = live && connected && grid && grid.state !== "unavailable" &&
+      grid.attributes.source === "live_status" && Number.isFinite(Date.parse(stamp))
+      ? grid : undefined;
+    const validGrid = connected && grid && !["unknown", "unavailable"].includes(grid.state);
+    const currentGrid = validGrid && (live
+      ? liveFrame === grid
+      : !["live_status", "mqtt_sample"].includes(grid.attributes.source)) ? grid : undefined;
+    const phases = liveFrame?.attributes.phase_measurements;
+    const available = PHASES.filter((phase) => phaseAvailable(phases, phase));
+    if (!available.length) this.resetPhaseView();
+    else {
+      this.phasePanel.hidden = false;
+      setText(this.phasePanel.querySelector("label"), this.text("phase_view"));
+      setText(this.phaseSelect.querySelector('[value="agg"]'), this.text("total"));
+      for (const phase of PHASES) {
+        this.phaseSelect.querySelector(`[value="${phase}"]`).disabled = !available.includes(phase);
+      }
+      if (!available.includes(this.phaseView)) this.phaseView = "agg";
+      this.phaseSelect.value = this.phaseView;
+      this.renderPhaseTable(phases);
+    }
+    if (!liveFrame) this.footer.hidden = true;
+    const selected = this.phaseView;
+    const chargerIds = entities.charger_power ?? [];
+    const power = chargerIds.length === 1 ? contextState(hass, chargerIds[0]) : undefined;
+    const currentPower = power && connected && (live
+      ? liveFrame && power.attributes.source === "live_status" && power.attributes.sampled_at_utc === stamp
+      : !["live_status", "mqtt_sample"].includes(power.attributes.source)) ? power : undefined;
+    const phaseReading = (field) => {
+      const value = phaseValue(phases, selected, field);
+      return value === undefined ? undefined : {
+        ...liveFrame, state: String(value), attributes: { unit_of_measurement: "W" },
+      };
+    };
+    const gridNode = this.readings.grid_w;
+    const gridValue = this.renderPower(gridNode, selected === "agg" ? currentGrid : phaseReading("grid_w"), true);
+    setText(gridNode.querySelector(".direction"), Number.isFinite(gridValue)
+      ? this.text(gridValue > 0 ? "importing" : gridValue < 0 ? "exporting" : "idle") : "—");
+    setText(this.evseReading.querySelector(".label"), this.text("charger_power"));
+    setText(this.evseReading.querySelector(".directions"), this.text("charger_power"));
+    this.renderPower(this.evseReading, selected === "agg" ? currentPower : phaseReading("charger_w"), true);
+    // A standalone meter has no attributed home/PV/battery loads.
+    this.renderPaths({});
+  }
+
+  renderPhaseTable(phases) {
+    const labels = {
+      grid_w: this.entityName("sensor", "site_grid_power"),
+      charger_w: this.text("charger_power"),
+      voltage_v: this.text("voltage"),
+      current_a: this.text("current"),
+    };
+    const visible = (phase) => this.phaseView === "agg" || phase === this.phaseView;
+    for (const phase of PHASES) {
+      this.phasePanel.querySelector(`thead [data-phase="${phase}"]`).hidden = !visible(phase);
+    }
+    for (const [field, unit] of Object.entries(PHASE_FIELDS)) {
+      const row = this.phasePanel.querySelector(`[data-field="${field}"]`);
+      setText(row.querySelector("th"), labels[field]);
+      for (const phase of PHASES) {
+        const cell = row.querySelector(`[data-phase="${phase}"]`);
+        cell.hidden = !visible(phase);
+        const value = phaseValue(phases, phase, field);
+        setText(cell, value === undefined ? "—" : `${this.phaseFormatter.format(value)} ${unit}`);
+      }
+    }
   }
 
   renderSiteReadings(hass, states, stamp) {
@@ -603,22 +761,25 @@ class EnphaseLivePowerCard extends HTMLElement {
     }
   }
 
-  renderPower(node, reading) {
+  renderPower(node, reading, wattsBelowKw = false) {
     const value = Number(reading?.state);
     const raw = reading && this.homeAssistant.formatEntityState(reading);
     const unit = reading?.attributes.unit_of_measurement;
     const kw = unit === "W" ? value / 1000 : value;
     const supported = ["W", "kW"].includes(unit) && Number.isFinite(kw);
-    // Keep small nonzero flows visible instead of rounding them to an idle 0.0 kW.
-    const showWatts = kw !== 0 && Math.abs(kw) < 0.05;
+    // Standalone phase views need whole watts below 1 kW. Preserve the
+    // gateway display threshold and its treatment of idle readings.
+    const showWatts = wattsBelowKw ? Math.abs(kw) < 1 : kw !== 0 && Math.abs(kw) < 0.05;
     const watts = Math.abs(unit === "W" ? value : kw * 1000);
     const formatted = showWatts
-      ? (watts < 1 ? `<${this.integerFormatter.format(1)}` : this.integerFormatter.format(watts))
+      ? (watts > 0 && watts < 1 ? `<${this.integerFormatter.format(1)}` : this.integerFormatter.format(watts))
       : this.kilowattFormatter.format(Math.abs(kw));
     setText(node.querySelector(".value"), supported ? formatted : raw ?? "—");
     setText(node.querySelector(".unit"), supported ? (showWatts ? " W" : " kW") : "");
     // Home Assistant may retain fractional watts in the original state label.
-    if (supported && showWatts) node.title = `${formatted} W`;
+    if (supported && showWatts && wattsBelowKw && watts >= 1) {
+      node.title = `${this.integerFormatter.format(kw < 0 ? -watts : watts)} W`;
+    } else if (supported && showWatts) node.title = `${formatted} W`;
     else if (supported && unit === "W") node.title = `${this.integerFormatter.format(value)} W`;
     else node.title = raw ?? "";
     return Number.isFinite(value) ? value : NaN;
@@ -749,7 +910,7 @@ class EnphaseLivePowerCard extends HTMLElement {
     }
   }
 
-  renderChargers(hass, entities) {
+  renderChargers(hass, entities, standalone = false) {
     // Plug and power sensors can be disabled independently. Never pair by array index.
     const devices = new Map();
     for (const [key, ids] of Object.entries({
@@ -787,7 +948,7 @@ class EnphaseLivePowerCard extends HTMLElement {
       setText(connection.querySelector(".plug"), plug ? hass.formatEntityState(plug) : "");
       const connected = plug?.state === "on";
       const meter = row.querySelector(".power");
-      meter.hidden = !power;
+      meter.hidden = !power || standalone;
       const value = this.renderPower(meter, power);
       // A newly seeded power estimate can be zero even during charging.
       connection.dataset.idle = String(connected && power?.attributes.actual_charging === false &&

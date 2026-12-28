@@ -3,9 +3,11 @@
     "live_power_card_active_count": "Activos: {active} de {total}",
     "live_power_card_battery_microinverters": "Microinversores de batería",
     "live_power_card_charge": "Carga",
+    "live_power_card_charger_power": "Potencia de carga",
     "live_power_card_charging": "Cargando",
     "live_power_card_connecting": "Conectando",
     "live_power_card_consuming": "Consumiendo",
+    "live_power_card_current": "Corriente de carga",
     "live_power_card_disabled": "Desactivado",
     "live_power_card_discharging": "Descargando",
     "live_power_card_enabled": "Activado",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "En directo",
     "live_power_card_mqtt_sample": "Lecturas MQTT",
     "live_power_card_not_charging": "Sin cargar",
+    "live_power_card_phase_view": "Vista por fases",
     "live_power_card_polling": "Consulta periódica",
     "live_power_card_producing": "Produciendo",
     "live_power_card_profile": "Perfil",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Detener",
     "live_power_card_time_left": "Quedan {duration}",
     "live_power_card_toggle_failed": "Home Assistant no pudo cambiar la sesión de potencia en directo.",
+    "live_power_card_total": "Todas las fases",
     "live_power_card_unavailable": "Potencia en directo no disponible",
-    "live_power_card_updated_at": "Actualizado a las {time}"
+    "live_power_card_updated_at": "Actualizado a las {time}",
+    "live_power_card_voltage": "Tensión"
   },
   "config": {
     "step": {

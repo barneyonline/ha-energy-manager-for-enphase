@@ -3,9 +3,11 @@
     "live_power_card_active_count": "Aktiivisia {active} / {total}",
     "live_power_card_battery_microinverters": "Akun mikroinvertterit",
     "live_power_card_charge": "Varaus",
+    "live_power_card_charger_power": "Latausteho",
     "live_power_card_charging": "Latautuu",
     "live_power_card_connecting": "Yhdistetään",
     "live_power_card_consuming": "Kulutus",
+    "live_power_card_current": "Latausvirta",
     "live_power_card_disabled": "Pois käytöstä",
     "live_power_card_discharging": "Purkautuu",
     "live_power_card_enabled": "Käytössä",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "Reaaliajassa",
     "live_power_card_mqtt_sample": "MQTT-lukemat",
     "live_power_card_not_charging": "Ei lataa",
+    "live_power_card_phase_view": "Vaihenäkymä",
     "live_power_card_polling": "Säännöllinen kysely",
     "live_power_card_producing": "Tuotanto",
     "live_power_card_profile": "Profiili",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Pysäytä",
     "live_power_card_time_left": "Jäljellä {duration}",
     "live_power_card_toggle_failed": "Home Assistant ei voinut muuttaa reaaliaikaista tehonäkymää.",
+    "live_power_card_total": "Yhteensä",
     "live_power_card_unavailable": "Reaaliaikainen tehonäkymä ei ole käytettävissä",
-    "live_power_card_updated_at": "Päivitetty klo {time}"
+    "live_power_card_updated_at": "Päivitetty klo {time}",
+    "live_power_card_voltage": "Jännite"
   },
   "config": {
     "step": {
