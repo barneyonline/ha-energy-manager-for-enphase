@@ -453,7 +453,17 @@ async def test_overnight_power_requires_confirmed_zero(
         if single
         else EnphaseInverterArraySensor(coord, "North", power=True)
     )
+    hass.states.async_set("sun.sun", "above_horizon")
     await poll()
+    diagnostic = coord.inverter_diagnostics_payloads()["last_successful_power_response"]
+    assert diagnostic["received_utc"]
+    assert diagnostic == {
+        "received_utc": diagnostic["received_utc"],
+        "sun_state": "above_horizon",
+        "requested_inverters": 2,
+        "inverters_with_power": 0,
+        "empty_intervals": True,
+    }
     assert coord.inverter_power(()) is None
     assert not sensor.available
     hass.states.async_set("sun.sun", "below_horizon")
@@ -554,6 +564,7 @@ async def test_overnight_power_requires_confirmed_zero(
     assert not sensor.available
     fetch.side_effect = None
     for invalid in (
+        {"intervals": [], "total_intervals": 1},
         {"intervals": [], "pagination": {"total": 1, "total_pages": 1}},
         {"intervals": "invalid", "data": []},
         {"intervals": [], "error": "missing"},
@@ -571,6 +582,28 @@ async def test_overnight_power_requires_confirmed_zero(
     await poll()
     assert not sensor.available
     assert coord.inverter_power(("A",)).watts == 40
+    diagnostic = coord.inverter_diagnostics_payloads()["last_successful_power_response"]
+    assert diagnostic["inverters_with_power"] == 1
+    assert diagnostic["sun_state"] == "below_horizon"
+    assert diagnostic["empty_intervals"] is False
+    # Count any valid interval once per serial without reviving older watts.
+    fetch.return_value = {
+        "intervals": [
+            {"serial_number": "A", "value": value} for value in (-1, 120, 110)
+        ],
+        "has_next": False,
+    }
+    await poll()
+    diagnostic = coord.inverter_diagnostics_payloads()["last_successful_power_response"]
+    assert diagnostic["inverters_with_power"] == 1
+    assert coord.inverter_power(("A",)) is None
+    for invalid in ({"success": False, "error": "unavailable"}, {"total_intervals": 1}):
+        fetch.return_value = {"intervals": [], **invalid}
+        await poll()
+        assert (
+            coord.inverter_diagnostics_payloads()["last_successful_power_response"]
+            == diagnostic
+        )
     fetch.return_value = {"intervals": []}
     await poll()
     sensor._handle_coordinator_update()

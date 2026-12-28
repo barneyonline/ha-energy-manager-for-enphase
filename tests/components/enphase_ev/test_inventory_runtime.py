@@ -4233,7 +4233,7 @@ def test_retired_only_selection_does_not_enable_other_device_families(
 
 @pytest.mark.asyncio
 async def test_parameter_requests_prioritize_power_pace_pages_and_stop_on_429(
-    coordinator_factory, monkeypatch
+    coordinator_factory, monkeypatch, hass
 ) -> None:
     coord = coordinator_factory()
     runtime = coord.inventory_runtime
@@ -4258,10 +4258,12 @@ async def test_parameter_requests_prioritize_power_pace_pages_and_stop_on_429(
 
     monkeypatch.setattr(inventory_runtime_mod.asyncio, "sleep", sleep)
     requests = []
+    hass.states.async_set("sun.sun", "above_horizon")
 
     async def fetch(serials, parameter, *, per_page, page):
         requests.append((parameter, page, clock[0]))
         if parameter == "temperature":
+            hass.states.async_set("sun.sun", "below_horizon")
             raise api.InvalidPayloadError("rate limited", status=429)
         return {
             "intervals": [{"serial_number": serials[page - 1], "value": 200}],
@@ -4278,6 +4280,15 @@ async def test_parameter_requests_prioritize_power_pace_pages_and_stop_on_429(
         ("temperature", 1, 1002),
     ]
     assert sleeps == [1.0, 1.0]
+    response = runtime.inverter_diagnostics_payloads()["last_successful_power_response"]
+    assert response["sun_state"] == "above_horizon"
+    response.clear()
+    assert (
+        runtime.inverter_diagnostics_payloads()["last_successful_power_response"][
+            "inverters_with_power"
+        ]
+        == 2
+    )
     assert result["INV-A"]["power"] == 200
     assert result["INV-B"]["power"] == 200
     health = coord._endpoint_family_state("inverter_parameter_telemetry")
