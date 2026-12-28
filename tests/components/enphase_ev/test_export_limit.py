@@ -244,11 +244,9 @@ async def test_api_surface_and_facade():
         "token",
         "cookie",
     )
-    client._json = AsyncMock(return_value=payload())
     client._text_response = AsyncMock(
         return_value=SimpleNamespace(status=200, text=form(), location=None)
     )
-    assert await client.async_get_export_limit_settings() == payload()
     fields = await client.async_get_export_limit_form()
     assert client._text_response.call_args.kwargs["headers"] == {
         "Accept": "text/html,application/xhtml+xml",
@@ -289,7 +287,6 @@ async def test_api_surface_and_facade():
     client._text_response.return_value.status = 302
     with pytest.raises(InvalidExportLimitForm):
         await read_form(client)
-    assert await read_settings(client) == payload()
 
 
 def _export_write_failure(error):
@@ -3130,24 +3127,20 @@ async def test_session_rejection_clears_previously_valid_export_snapshot(
     runtime.coordinator.client.async_set_export_limit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("operation", ["write", "form", "settings"])
+@pytest.mark.parametrize("operation", ["write", "form"])
 async def test_pel_http_unauthorized_is_session_expired(operation):
     from custom_components.enphase_ev.api_client.errors import ActivationSessionExpired
 
     client = EnphaseEVClient(SimpleNamespace(), "123", "token", "cookie")
     rejection = Unauthorized()
     client._text_response = AsyncMock(side_effect=rejection)
-    client._json = AsyncMock(side_effect=rejection)
     with pytest.raises(ActivationSessionExpired) as error:
         if operation == "write":
             await write_settings(client, parse_form(form(), "123"), 0, 6000)
-        elif operation == "form":
-            await read_form(client)
         else:
-            await read_settings(client)
+            await read_form(client)
     assert error.value.__cause__ is rejection
-    assert client._text_response.await_count == int(operation != "settings")
-    assert client._json.await_count == int(operation == "settings")
+    client._text_response.assert_awaited_once()
 
 
 def _confirmed_export_settings(watts):
@@ -6317,6 +6310,7 @@ async def test_retry_deadline_blocks_redirect_and_survives_reload(
     from aiohttp import web
     from aiohttp.test_utils import TestServer
     from custom_components.enphase_ev.api_client import (
+        activation_surface,
         dashboard_surface,
         export_limit_surface,
     )
@@ -6324,13 +6318,15 @@ async def test_retry_deadline_blocks_redirect_and_survives_reload(
     paths = []
 
     async def delayed_response(request):
+        if request.path == "/api/v4/oauth2_token":
+            return web.Response(text="one.two.three")
         paths.append(request.path)
         if status == 429:
             current.stop()
         data = (
             {"envoys": [{"id": 200, "serial_number": "test-envoy"}]}
             if inventory
-            else payload()
+            else activation_payload()
         )
         if login:
             return web.Response(
@@ -6349,9 +6345,16 @@ async def test_retry_deadline_blocks_redirect_and_survives_reload(
     app.router.add_route("*", "/{path:.*}", delayed_response)
     coord = runtime.coordinator
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
-        surface = dashboard_surface if inventory else export_limit_surface
-        monkeypatch.setattr(surface, "BASE_URL", str(server.make_url("/")).rstrip("/"))
-        http = EnphaseEVClient(session, "123", "token", None)
+        origin = str(server.make_url("/")).rstrip("/")
+        monkeypatch.setattr(dashboard_surface, "BASE_URL", origin)
+        monkeypatch.setattr(activation_surface, "BASE_URL", origin)
+        monkeypatch.setattr(export_limit_surface, "_ACTIVATION_API", origin)
+        http = EnphaseEVClient(
+            session, "123", "token", None, cookie_header_session=session
+        )
+        if not login:
+            http._activation_token = "manager"
+            http.async_prepare_activation_auth = AsyncMock(return_value=True)
         with patch.object(ExportLimitRuntime, "_schedule"):
             current = ExportLimitRuntime(coord)
             request.addfinalizer(current.stop)
@@ -6536,21 +6539,18 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
 
     async def reply(request):
         calls.append(request.path)
-        if request.method == "POST":
-            return web.Response(
-                status=404, headers={"Retry-After": "300"} if case == "retry" else {}
-            )
+        assert request.method == "GET"
         assert not request.cookies
         if request.path == "/api/v4/oauth2_token":
             assert (
                 request.headers["Authorization"]
                 == request.headers["enlm-token"]
-                == ("manager" if len(calls) == 2 else "renewed")
+                == ("manager" if len(calls) == 1 else "renewed")
             )
             if case == "deferred":
                 return web.Response(status=401, headers={"Retry-After": "300"})
             if case == "rejected" or (
-                case in ("refresh", "concurrent") and len(calls) == 2
+                case in ("refresh", "concurrent") and len(calls) == 1
             ):
                 if case == "concurrent":
                     client._activation_token = "renewed"
@@ -6567,6 +6567,8 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
         )
         if case == "malformed":
             return web.Response(text="invalid")
+        if case == "retry":
+            return web.Response(status=404, headers={"Retry-After": "300"})
         if case == "throttled":
             return web.Response(status=429, headers={"Retry-After": "300"})
         return web.json_response(activation_payload())
@@ -6613,11 +6615,10 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
                 force=False, propagate_transient=True
             )
         elif case == "success":
-            assert await read_settings(client) == surface.SiteLimit(
+            assert await client.async_get_export_limit_settings() == surface.SiteLimit(
                 "test-envoy", True, True, 0, 0
             )
             assert calls == [
-                "/service/site-device/api/v1/123/site-device-settings",
                 "/api/v4/oauth2_token",
                 "/api/v5/systems/123/system_config",
             ]
@@ -6634,6 +6635,68 @@ async def test_activation_config_http(monkeypatch, loopback_sockets, case):
         else:
             with pytest.raises(surface.OptionalEndpointUnavailable):
                 await read_settings(client)
+
+
+async def test_export_limit_cycle_uses_only_site_config_for_settings(
+    runtime, enphase_export_limit_retry_settings, monkeypatch, loopback_sockets
+):
+    """Preflight, immediate readback and later confirmation all use v5."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from custom_components.enphase_ev.api_client import export_limit_surface as surface
+
+    calls = []
+    exchange = "/api/v4/oauth2_token"
+    config = "/api/v5/systems/123/system_config"
+    enabled = False
+
+    async def reply(request):
+        calls.append((request.method, request.path))
+        if request.path == exchange:
+            return web.Response(text="one.two.three")
+        assert request.path == config
+        response = activation_payload()
+        if not enabled:
+            response["pel_settings_config"]["data"] = {"enable": False}
+        return web.json_response(response)
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", reply)
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+    ):
+        origin = str(server.make_url("/")).rstrip("/")
+        monkeypatch.setattr(surface, "BASE_URL", origin)
+        monkeypatch.setattr(surface, "_ACTIVATION_API", origin)
+        http = EnphaseEVClient(
+            session, "123", "saved", None, cookie_header_session=session
+        )
+        http._activation_token = "manager"
+        http.async_prepare_activation_auth = AsyncMock(return_value=True)
+        client = runtime.coordinator.client
+        client.async_get_export_limit_settings.side_effect = (
+            http.async_get_export_limit_settings
+        )
+        for target in (0, None):
+            _zero_slew_form(runtime, enabled=enabled)
+            client.devices_details.return_value["envoys"][0][
+                "serial_number"
+            ] = "test-envoy"
+            pending = await runtime.async_apply(target, confirm=True)
+            assert pending["pending"] and pending["readback_source"] == "site_config"
+            assert runtime.snapshot.enabled is enabled
+            enabled = target is not None
+            confirmed = await runtime.async_refresh(background=True)
+            assert confirmed["request_status"] == "confirmed"
+            assert confirmed["confirmed_watts"] == target
+            assert confirmed["slew_rate_verified"] is False
+            assert runtime.snapshot.enabled is enabled
+
+    assert calls == [("GET", exchange), ("GET", config)] * 6
+    assert [
+        args.args[1:] for args in client.async_set_export_limit.await_args_list
+    ] == [(0, 6980), (None, 6980)]
 
 
 @pytest.fixture
@@ -7083,7 +7146,7 @@ def test_activation_status_rejects_invalid_gateway(bucket, change):
 
 @pytest.mark.parametrize(
     "mode",
-    ["direct", "site", "throttled", "ambiguous", "conflict", "oauth", "site_config"],
+    ["site", "throttled", "ambiguous", "conflict", "oauth", "site_config"],
 )
 async def test_activation_status_http_fallback(
     runtime, monkeypatch, loopback_sockets, mode
@@ -7099,17 +7162,11 @@ async def test_activation_status_http_fallback(
     inventory = (
         "/service/system_dashboard/api_internal/dashboard/sites/123/devices_details"
     )
-    settings = "/service/site-device/api/v1/123/site-device-settings"
     exchange = "/api/v4/oauth2_token"
     config = "/api/v5/systems/123/system_config"
 
     async def reply(request):
         calls.append(request.path)
-        if request.path == settings:
-            assert request.method == "POST" and await request.json() == {}
-            if mode in ("site", "oauth", "site_config"):
-                return web.Response(status=404)
-            return web.json_response(payload())
         if request.path == inventory:
             assert request.method == "GET"
             return web.Response(status=500)
@@ -7176,9 +7233,7 @@ async def test_activation_status_http_fallback(
             assert health["request_count"] == 1
             assert health["last_failure"] == {"stage": mode, "status": 503}
             assert runtime.attributes()["read_error"] == health["last_failure"]
-            assert calls == [settings, exchange] + (
-                [config] if mode == "site_config" else []
-            )
+            assert calls == [exchange] + ([config] if mode == "site_config" else [])
             client.async_set_export_limit.assert_not_awaited()
             return
         if mode == "conflict":
@@ -7204,8 +7259,8 @@ async def test_activation_status_http_fallback(
             assert "read_error" not in attrs
             assert "test-envoy" not in str(runtime.diagnostics())
         assert calls == [
-            settings,
-            *([exchange, config] if mode == "site" else []),
+            exchange,
+            config,
             inventory,
             exchange,
             "/api/gateway/v4/systems/123/status",

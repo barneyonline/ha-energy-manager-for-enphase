@@ -185,23 +185,21 @@ The runtime persists pending intent, never form tokens, and resumes readback
 after reload. It polls at the configured fast interval for ten minutes after a
 write, then at the standard interval; an unconfirmed-request repair survives
 reload and is cleared on matching readback, disabling the feature or entry removal.
-Reads use direct settings matched to the active gateway. If the dashboard
-inventory returns HTTP 5xx without a retry deadline, Export Limit can use the Activation
-v4 status GET for its direct settings lookup. It requires a single normal gateway
-with a positive numeric ID and matching serial in the gateway list and
-provisioning record. Direct settings must match that ID and site. Activation
-v5 settings must match that serial. The final check before submission
-compares both the ID and serial with the preflight lookup, even if the
-provider changes. Denials, throttling, or ambiguous inventory do not
-trigger this fallback. When Activation starts a session for Export Limit,
-temporary network and server errors keep their retry information and
-allow the same bounded stale display as other temporary read failures.
+Polling, write preparation and confirmation all use Activation v5
+`system_config` with a separate OAuth token. The integration reads the
+export target from `pel_settings_config.data` and requires one gateway
+serial in `site_pel_settings_config` matching current dashboard inventory.
+If the dashboard inventory returns HTTP 5xx without a retry deadline, the
+Activation v4 status GET can verify identity. It requires a single normal
+gateway with a positive numeric ID and matching serial in the gateway list
+and provisioning record. Denials, throttling and ambiguous inventory do
+not trigger this fallback. The final check before submission compares both
+the ID and serial with the preflight lookup, even if the inventory provider
+changes. Temporary network and server errors during Activation authentication
+retain retry information and allow the same bounded stale display as other
+temporary read failures.
 
-On a settings
-404 without a retry deadline, the integration reads Activation v5 site
-configuration using a separate OAuth token. It requires one matching
-gateway serial across the configuration and current inventory. Only
-`pel_settings_config.data` supplies the export target. A zero slew rate
+A zero slew rate
 can support display but cannot confirm a positive pending rate. Changes
 then require an explicit positive rate or a saved default. With a saved
 default, `slew_rate` exposes the effective rate for control clients while
@@ -237,8 +235,7 @@ reading for up to ten minutes from acquisition. The sensor sets
 A separate private, entry-scoped display cache stores the verified settings,
 site, verification time and a digest of the active gateway serial. Reloading
 restores only the remaining grace period. If the inventory request fails,
-direct settings must still match the cached gateway ID and site, or site
-configuration must match the cached serial digest. A mismatch clears the
+the site configuration must match the cached serial digest. A mismatch clears the
 display. The dropdown is unavailable while stale. A retained reading cannot
 confirm a request or replace write preflight. Background reads retry after
 roughly one, two, four and then five minutes, honoring longer Retry-After
@@ -723,8 +720,8 @@ Keep new endpoint handling inside `api_client/` or narrow parser modules so
 coordinator and entity code remain normalized. Preserve compatibility exports
 from `api.py` when moving existing behavior.
 
-The shared Enlighten read budget includes the session history, Export Limit
-settings, and Grid Profile catalog POST requests, and the cross-origin Activation
+The shared Enlighten read budget includes the session history and Grid Profile
+catalog POST requests, the Export Limit form GET and the cross-origin Activation
 reference request. Optional enrichment and background Export Limit reads reserve
 core read capacity. Endpoint-family cooldowns use `cloud_retry.py` to interpret
 numeric and HTTP-date Retry-After headers.

@@ -787,8 +787,8 @@ def _should_limit_enlighten_read_request(method: object, url: object) -> bool:
     return method_text != "POST" or bool(
         re.fullmatch(
             rf"{re.escape(BASE_URL)}/service/(?:enho_historical_events_ms/"
-            r"[^/?#]+/sessions/[^/?#]+/history|site-device/api/v1/"
-            r"[^/?#]+/site-device-settings|activation_backend_ms/api/v4/systems/"
+            r"[^/?#]+/sessions/[^/?#]+/history|"
+            r"activation_backend_ms/api/v4/systems/"
             r"[^/?#]+/grid_profiles_filtered)(?:[?#].*)?",
             url_text,
         )

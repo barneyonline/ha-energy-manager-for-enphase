@@ -1936,7 +1936,7 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_activation_surface.async_get_activation_device_list(self)
 
-    async def async_get_export_limit_settings(self) -> object:
+    async def async_get_export_limit_settings(self) -> export_limit_surface.SiteLimit:
         return await export_limit_surface.read_settings(self)
 
     async def async_get_export_limit_gateway(self) -> dict[str, object]:

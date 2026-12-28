@@ -117,7 +117,7 @@ Status labels:
 | Installer application authorizations | `GET` | `/app_user_auth` | installer session | Browser capture only |
 | Installer Grid Services application authorizations | `GET` | `https://gs.enphaseenergy.com/enrollment-mgr/api/v1/app_user_auths/<site_id>` | installer access; standalone auth unverified | Not implemented; frontend source only |
 | Installer PEL summary | `GET` | `/app-api/<site_id>/get_pel_details` | authenticated Enlighten cookie; see `2.30` | Optional diagnostics sampled after the first usable Export Limit read |
-| Installer gateway settings read | `POST` | `/service/site-device/api/v1/<site_id>/site-device-settings` (JSON `{}`) | authenticated session; installer-only feature policy | Runtime (opt-in) |
+| Installer Export Limit settings | `GET` | `https://api.enphaseenergy.com/api/v5/systems/<site_id>/system_config?include=pel_settings_config,site_pel_settings_config` | Activation OAuth bearer token, see §2.30.2 | Runtime (opt-in) |
 | Installer PEL form | `GET` | `/site_pel_settings/<site_id>/edit?settings_view=true` | authenticated session; installer-only feature policy | Runtime (opt-in) |
 | Installer PEL form write | `PUT` / `POST` with `_method=put` | `/site_pel_settings/<site_id>` | authenticated session + live form authenticity token; installer-only feature policy | Runtime (opt-in); integration-session validation pending |
 | Site bootstrap payload | `GET` | `/app-api/<site_id>/data.json?app=<id>&device_status=non_retired&is_mobile=<id>` | authenticated session cookies + `e-auth-token` | Browser capture only |
@@ -5994,6 +5994,13 @@ does not establish instantaneous curtailment or the active watt target.
 
 #### 2.30.2 Gateway Settings Read
 
+The integration uses [Activation v5 site configuration](#activation-v5-site-configuration)
+for all Export Limit settings reads. It verifies the single listed serial against
+current gateway inventory before using the target. If the request fails, the
+integration follows the normal retry policy and never sends the legacy POST.
+
+##### Historical gateway settings response
+
 On 21 December 2026, the published Enlighten client still listed the path
 below as `FETCH_PEL_DETAILS`. A fresh authenticated read returned HTTP 404
 while the installer form and portal summary were accessible. The initial
@@ -6078,10 +6085,8 @@ certificate URLs may be absent and must not enter diagnostics unredacted.
 The 2026-09-28 integration-session read verified that
 `devices_details?type=envoy` returned one current `envoys[]` entry with a numeric
 `id`, `serial_number`, and normal status. Its `id` matched exactly one settings
-`device_id` among three retained gateway records. Runtime uses this independent
-current-device ID when historical records are present; it rejects missing,
-multiple, retired, or unmatched current identities rather than selecting by
-record ordering or PEL values.
+`device_id` among three retained gateway records. The previous reader used this independent
+current-device ID to distinguish historical records from the active gateway.
 A replacement-flow frontend helper reads
 `gateway_settings[0].power_export_limiting.pel_power_ctrl_set_point`; this separate
 flow does not make index zero a valid selector for PEL control.
@@ -6149,7 +6154,7 @@ target still comes from the settings read. Never infer a gateway from
 a selected grid profile, an array position among multiple devices or
 a cached reading during write verification.
 
-##### Activation fallback for HTTP 404
+##### Activation v5 site configuration
 
 The [Activation UI](https://activations-ui.enphaseenergy.com/static/js/669.061e147a.chunk.js)
 uses the production v5 configuration read. On 21 December 2026 we tested
@@ -6204,7 +6209,7 @@ unverified. After a disable request, the live v5 response contained only
 Not Configured and the installer form showed export false, reference 1,
 free limit 0 and slew 0. These inactive form defaults guard future writes.
 The v5 response supplies no rate or wattage while disabled. Nonzero targets
-have fixture coverage only for this fallback.
+have fixture coverage only for this endpoint.
 
 #### 2.30.3 PEL Settings Form
 
@@ -6355,7 +6360,7 @@ out-of-range write was attempted in the supplement.
 
 A gateway-sent banner indicates submission, not completion. Absence of that text is also insufficient to declare failure. Verify the intended fields through gateway settings (2.30.2):
 
-- Enable/target change: compare `enable`, `export_limit`, `reference_value` and `free_limit_value`.
+- For an enabled absolute target, verify `enable=true`, `export_limit=true`, `enable_dynamic_limiting=false` and the requested `limit_value_W` in `pel_settings_config.data`.
 - Disablement: verify `enable=false`.
 - Verify the reported slew rate when available. Apply the target-only exception in §2.30 for site configuration with no usable rate.
 

@@ -213,10 +213,10 @@ def test_should_limit_enlighten_read_request_handles_bad_string_casts() -> None:
     assert api._should_limit_enlighten_read_request("GET", BadUrl()) is False
 
 
-def test_export_limit_readback_post_shares_the_enlighten_read_budget() -> None:
+def test_export_limit_form_read_shares_the_enlighten_read_budget() -> None:
     origin = api.BASE_URL
     assert api._should_limit_enlighten_read_request(
-        "POST", f"{origin}/service/site-device/api/v1/123/site-device-settings"
+        "GET", f"{origin}/site_pel_settings/123/edit?settings_view=true"
     )
     assert not api._should_limit_enlighten_read_request(
         "PUT", f"{origin}/site_pel_settings/123"
@@ -1071,8 +1071,7 @@ async def test_feature_transport_recognizes_login_pages_without_retrying_early(
 
     assert retry_after_delay(error.value) == 600
     reauth.assert_not_awaited()
-    expected = "GET" if operation in {"export-form", "grid-settings"} else "PUT"
-    assert received == ["POST" if operation == "export-settings" else expected]
+    assert received == ["PUT" if operation.endswith("-write") else "GET"]
 
 
 @pytest.mark.parametrize("operation", ["catalog", "device-status", "settings"])
@@ -1177,6 +1176,7 @@ async def test_retired_export_read_cannot_start_reauthentication(
     from aiohttp.test_utils import TestServer
 
     from custom_components.enphase_ev.api_client import (
+        activation_surface,
         export_limit_surface,
         request_surface,
     )
@@ -1201,9 +1201,9 @@ async def test_retired_export_read_cannot_start_reauthentication(
     authenticate = AsyncMock(return_value=True)
     monkeypatch.setattr(request_surface, "is_forbidden_login_page", retire_then_read)
     async with TestServer(app) as server, aiohttp.ClientSession() as session:
-        monkeypatch.setattr(
-            export_limit_surface, "BASE_URL", str(server.make_url("/")).rstrip("/")
-        )
+        origin = str(server.make_url("/")).rstrip("/")
+        monkeypatch.setattr(export_limit_surface, "BASE_URL", origin)
+        monkeypatch.setattr(activation_surface, "BASE_URL", origin)
         client = api.EnphaseEVClient(
             session,
             "123",
@@ -4533,19 +4533,25 @@ async def test_export_limit_reads_preserve_retry_headers_before_body(
 
     from custom_components.enphase_ev.api_client import export_limit_surface
 
+    from .test_export_limit import activation_payload
+
     release = asyncio.Event()
 
     async def reply(request):
         if status == 200:
-            assert await request.json() == {}
-            return web.json_response({"data": []})
+            return web.json_response(activation_payload())
         response = web.StreamResponse(status=status, headers={"Retry-After": "600"})
         await response.prepare(request)
         await release.wait()
         return response
 
     app = web.Application()
-    app.router.add_post("/service/site-device/api/v1/123/site-device-settings", reply)
+
+    async def exchange(request):
+        return web.Response(text="one.two.three")
+
+    app.router.add_get("/api/v4/oauth2_token", exchange)
+    app.router.add_get("/api/v5/systems/123/system_config", reply)
     app.router.add_get("/site_pel_settings/123/edit", reply)
     async with (
         TestServer(app) as server,
@@ -4557,6 +4563,11 @@ async def test_export_limit_reads_preserve_retry_headers_before_body(
         client = api.EnphaseEVClient(
             session, "123", "saved", None, cookie_header_session=session
         )
+        monkeypatch.setattr(
+            export_limit_surface, "_ACTIVATION_API", export_limit_surface.BASE_URL
+        )
+        client._activation_token = "manager"
+        client.async_prepare_activation_auth = AsyncMock(return_value=True)
         read = (
             client.async_get_export_limit_settings
             if source == "settings"
@@ -4564,7 +4575,9 @@ async def test_export_limit_reads_preserve_retry_headers_before_body(
         )
         try:
             if status == 200:
-                assert await read() == {"data": []}
+                assert await read() == export_limit_surface.SiteLimit(
+                    "test-envoy", True, True, 0, 0
+                )
             else:
                 with pytest.raises(aiohttp.ClientResponseError) as error:
                     await asyncio.wait_for(read(), timeout=2)
