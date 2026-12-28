@@ -113,6 +113,16 @@ SYSTEM_DASHBOARD_DIAGNOSTIC_TYPES: tuple[str, ...] = (
     "modems",
     "inverters",
 )
+_INVALID_POWER_TIMESTAMP = ""
+_DATE_WITHOUT_TIME = re.compile(
+    r"\d{4}-?(?:\d{2}-?\d{2}|W\d{2}(?:-?\d)?)" r"(?:Z|[+-]\d{2}:?\d{2})?(?:\[UTC\])?"
+)
+_DEVICE_REPORT_FIELDS = (
+    "last_report",
+    "last_reported",
+    "last_reported_at",
+    "last-report",
+)
 INVERTER_PARAMETER_ALIASES: dict[str, str] = {
     "power": "power",
     "ac_power": "power",
@@ -1997,12 +2007,7 @@ class InventoryRuntime:
                 )
 
             parsed_last_report = None
-            for key in (
-                "last_report",
-                "last_reported",
-                "last_reported_at",
-                "last-report",
-            ):
+            for key in _DEVICE_REPORT_FIELDS:
                 parsed_last_report = self._parse_inverter_last_report(member.get(key))
                 if parsed_last_report is not None:
                     break
@@ -2142,12 +2147,7 @@ class InventoryRuntime:
         reporting_stamps: list[datetime] = []
         for member in safe_members:
             parsed_last = None
-            for key in (
-                "last_report",
-                "last_reported",
-                "last_reported_at",
-                "last-report",
-            ):
+            for key in _DEVICE_REPORT_FIELDS:
                 parsed_last = self._parse_inverter_last_report(member.get(key))
                 if parsed_last is not None:
                     break
@@ -2277,12 +2277,7 @@ class InventoryRuntime:
         if latest_reported is None:
             for member in safe_members:
                 member_last = None
-                for key in (
-                    "last_report",
-                    "last_reported",
-                    "last_reported_at",
-                    "last-report",
-                ):
+                for key in _DEVICE_REPORT_FIELDS:
                     member_last = self._parse_inverter_last_report(member.get(key))
                     if member_last is not None:
                         break
@@ -2402,12 +2397,7 @@ class InventoryRuntime:
                 status_key = self._normalize_inverter_status(status_text)
                 counts[status_key] = int(counts.get(status_key, 0)) + 1
                 parsed_last = None
-                for key in (
-                    "last_report",
-                    "last_reported",
-                    "last_reported_at",
-                    "last-report",
-                ):
+                for key in _DEVICE_REPORT_FIELDS:
                     parsed_last = self._parse_inverter_last_report(member.get(key))
                     if parsed_last is not None:
                         break
@@ -3293,14 +3283,24 @@ class InventoryRuntime:
             return None
         return self._inverter_inventory_received_utc
 
+    @staticmethod
+    def _valid_inverter_report(value: object, now: datetime) -> datetime | None:
+        if isinstance(value, bool):
+            return None
+        # A calendar label carries no measurement time, even at midnight.
+        if isinstance(value, str) and _DATE_WITHOUT_TIME.fullmatch(value.strip()):
+            return None
+        stamp = parse_inverter_last_report(value)
+        if stamp is None or stamp > now or stamp.timestamp() <= 0:
+            return None
+        return stamp
+
     def _record_inverter_report(
         self, serial: str, value: object, now: datetime, *, power_sample: bool = False
     ) -> None:
         """Keep the latest provider report even after the power reading expires."""
-        if isinstance(value, bool):
-            return
-        stamp = parse_inverter_last_report(value)
-        if stamp is None or stamp > now or stamp.timestamp() <= 0:
+        stamp = self._valid_inverter_report(value, now)
+        if stamp is None:
             return
         if power_sample:
             self._timestamped_power_serials.add(serial)
@@ -3597,7 +3597,11 @@ class InventoryRuntime:
 
     @classmethod
     def _inverter_parameter_rows(
-        cls, payload: dict[str, object], parameter_id: str
+        cls,
+        payload: dict[str, object],
+        parameter_id: str,
+        *,
+        received_at: datetime | None = None,
     ) -> Iterator[tuple[str, object, object | None]]:
         """Yield normalized readings in provider order, including older intervals."""
 
@@ -3612,17 +3616,28 @@ class InventoryRuntime:
             if isinstance(columns, list)
             else []
         )
+        now = received_at or dt_util.utcnow()
+        is_power = _is_power_parameter(parameter_id)
+        time_fields = (
+            ("timestamp", "date", "sampled_at", "reported_at")
+            if is_power
+            else ("timestamp", "date", "reported_at", "sampled_at")
+        )
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            sampled_at = next(
-                (
-                    row.get(key)
-                    for key in ("timestamp", "date", "reported_at", "sampled_at")
-                    if row.get(key) is not None
-                ),
-                None,
-            )
+            # A later reporting time must not renew an expired measurement.
+            # Missing times allow receipt-based expiry. Explicitly invalid
+            # times must stay invalid, even as a future sample ages in cache.
+            sampled_at: object | None = None
+            for field in time_fields:
+                value = row.get(field)
+                if value is None:
+                    continue
+                if not is_power or cls._valid_inverter_report(value, now) is not None:
+                    sampled_at = value
+                    break
+                sampled_at = _INVALID_POWER_TIMESTAMP
             serial = str(
                 row.get("serial_number")
                 or row.get("serial_num")
@@ -3815,7 +3830,7 @@ class InventoryRuntime:
             assert isinstance(raw_rows, list)
             now = dt_util.utcnow()
             for serial, value, sampled_at in self._inverter_parameter_rows(
-                payload, parameter_id
+                payload, parameter_id, received_at=now
             ):
                 if serial in requested_serials:
                     # Preserve newest-first power selection and paging. A later
@@ -4439,9 +4454,9 @@ class InventoryRuntime:
             received_at = dt_util.utcnow()
             for item in inverters_list:
                 serial = str(item.get("serial_number") or "").strip()
-                self._record_inverter_report(
-                    serial, item.get("last_report"), received_at
-                )
+                for key in _DEVICE_REPORT_FIELDS:
+                    if key in item:
+                        self._record_inverter_report(serial, item[key], received_at)
         inverters_list = await self._async_inverter_dashboard_inventory(inverters_list)
         inventory_payload = dict(inventory_payload)
         inventory_payload["inverters"] = inverters_list
