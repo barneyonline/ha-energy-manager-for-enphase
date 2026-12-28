@@ -1552,6 +1552,36 @@ change in gateway or active charger set clears the failure evidence.
 Each scheduled sample decodes one valid reading per topic while waiting for
 the remaining topics. Live Power continues decoding subsequent readings.
 
+### Standalone IQ EV Charger Live Power (proof of concept)
+
+The existing Live Power switch chooses the gateway when its serial is known.
+When the independent gateway inventory explicitly confirms that no gateway is
+present, and a fresh authoritative EVSE status response identifies exactly one
+charger, the same switch and card can instead use the EVSE controller's signed
+MQTT route. A populated general device inventory is not required: standalone
+sites can have an empty dashboard device inventory. Unknown or conflicting
+gateway inventory and cached-only charger identities do not qualify.
+The switch's `data_source` attribute distinguishes the selected hardware path
+from its existing `source` attribute (polling or live display). Multiple charger
+sites, scheduled MQTT readings without a gateway and lease renewal are outside
+this initial proof of concept.
+
+The EVSE route obtains a site-scoped authorizer, requests the existing EVSE
+stream lease and uses the common MQTT WebSocket connection, packet framing and
+keepalive. It accepts fresh, unretained messages on the exact authorized
+`v2/evse/prod/live-stream/<serial>` topic. Observed messages carry grid power
+in `meter.agg` and charger import power in `power_imp.agg`, both in watts.
+The latter updates the existing charger power sensor. Unreported channels
+remain unknown: no PV, home or battery power is synthesized. The same EVSE
+meter is not added as a second source when a gateway is present.
+
+The session is on demand and limited to the advertised lease and 15 minutes.
+EVSE readings observed about every five seconds have a 15-second display
+freshness limit. On stop, expiry or source change the display returns to
+normal polling, releases the MQTT socket, and stops the cloud lease unless a
+charging control operation still uses it. No local meter API, additional
+integration, credential storage, or new polling schedule is introduced.
+
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including
 previously disabled entries, without waiting for cloud inventory. Switching it on

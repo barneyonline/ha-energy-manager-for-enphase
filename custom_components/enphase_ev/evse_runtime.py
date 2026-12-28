@@ -2403,6 +2403,12 @@ class EvseRuntime:
             return
         if not manual and not active:
             return
+        if (
+            not manual
+            and getattr(coord.client, "charger_monitoring_active", False) is True
+        ):
+            self.clear_streaming_state()
+            return
         try:
             await coord.client.stop_live_stream()
         except Exception as err:  # noqa: BLE001

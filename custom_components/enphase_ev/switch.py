@@ -24,6 +24,7 @@ from .battery_schedule_editor import (
     DAY_ORDER,
     battery_scheduler_enabled,
 )
+from .device_info_helpers import _cloud_device_info
 from .control_updates import control_request_status
 from .const import DOMAIN
 from .ev_battery_preferences import EV_BATTERY_PREFERENCE_CONTROL
@@ -339,11 +340,13 @@ async def async_setup_entry(
         inventory_ready = bool(getattr(coord, "_devices_inventory_ready", False))
         site_entities: list[SwitchEntity] = []
         retain_site_entity_keys = _retained_site_switch_keys(coord, entry)
-        # Wait for gateway discovery so the switch has a stable device on first setup.
-        if (
-            "live_power" not in site_entity_keys
-            and _type_available(coord, "envoy")
-            and _type_device_info(coord, "envoy") is not None
+        # Wait for discovery so the switch has a stable device on first setup.
+        if "live_power" not in site_entity_keys and (
+            (
+                _type_available(coord, "envoy")
+                and _type_device_info(coord, "envoy") is not None
+            )
+            or runtime.standalone_live_serial() is not None
         ):
             site_entities.append(LivePowerSwitch(runtime))
             site_entity_keys.add("live_power")
@@ -633,13 +636,15 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
 
     @property
     def device_info(self) -> DeviceInfo | None:
+        if self._entry_runtime.standalone_live_serial() is not None:
+            return _cloud_device_info(self._coord.site_id)
         return _type_device_info(self._coord, "envoy")
 
     @property
     def available(self) -> bool:
         return (
             self._runtime.sensors_ready
-            and self._coord.inventory_view.primary_gateway_serial() is not None
+            and self._entry_runtime.live_power_serial() is not None
         )
 
     @property
@@ -685,6 +690,7 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
                 ],
             },
             "source": runtime.source,
+            "data_source": self._entry_runtime.live_power_route()[0],
             "session_ends_at": (
                 runtime.live_power_ends_at.isoformat()
                 if runtime.live_power_ends_at is not None

@@ -473,6 +473,7 @@ async def test_live_power_switch_and_optional_mqtt_source(
         else:
             assert grid_state.state == "on_grid"
             assert grid_state.attributes["source"] == "livestream_grid_relay"
+        assert initial.attributes["data_source"] == "gateway"
         readings = initial.attributes["power_entities"]
         assert set(readings) == set(LIVE_STATUS_FIELDS.values())
         context = initial.attributes["context_entities"]
@@ -3781,6 +3782,82 @@ async def test_battery_free_live_power_discovery_and_mqtt(
         assert not runtime.live_status.sensors_ready
         assert runtime.live_status.snapshot is None
         assert "battery_w" in coord.client.live_power_fields
+        assert not unexpected
+    finally:
+        await hass.config_entries.async_unload(config_entry.entry_id)
+
+
+@pytest.mark.parametrize("populated_inventory", [False, True])
+async def test_standalone_evse_live_power_entities(
+    hass, config_entry, platform_cloud, monkeypatch, populated_inventory
+):
+    responses, calls, unexpected = platform_cloud
+    responses["devices_inventory"]["result"] = [{"type": "envoy", "devices": []}]
+    if populated_inventory:
+        responses["devices_inventory"]["result"].append(
+            {"type": "iqevse", "devices": [{"serial_number": RANDOM_SERIAL}]}
+        )
+    responses["lifetime_energy"] = {}
+    responses["hems_devices"] = {}
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={
+            **config_entry.data,
+            CONF_SELECTED_TYPE_KEYS: ["iqevse"],
+            CONF_SITE_ONLY: False,
+        },
+        options={**config_entry.options, OPT_MQTT_READINGS_ENABLED: False},
+    )
+    received = asyncio.Event()
+
+    async def stream(client, serial, receive, ended, set_deadline, **kwargs):
+        assert serial == RANDOM_SERIAL
+        now = dt_util.utcnow()
+        set_deadline(asyncio.get_running_loop().time() + 900)
+        receive(LiveStatusFrame(None, None, 379.03, None, None, now))
+        kwargs["receive_charger"](LiveChargerPower(serial, 0, now))
+        received.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.runtime_data.stream_standalone_evse", stream
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    try:
+        await _finish_startup(hass, config_entry)
+        runtime = config_entry.runtime_data
+        coord = runtime.coordinator
+        assert coord.inventory_runtime.gateway_inventory_ready
+        assert coord.inventory_runtime.gateway_inventory_empty
+        assert coord.has_authoritative_evse_status()
+        if not populated_inventory:
+            assert not coord.device_inventory_ready
+            assert coord.active_evse_serials() is None
+        assert runtime.live_power_route() == ("standalone_evse", RANDOM_SERIAL)
+        registry = er.async_get(hass)
+        switch = registry.async_get_entity_id(
+            "switch", DOMAIN, f"{DOMAIN}_site_{runtime.coordinator.site_id}_live_power"
+        )
+        assert switch
+        state = hass.states.get(switch)
+        assert state.state == "off"
+        assert state.attributes["data_source"] == "standalone_evse"
+        readings = state.attributes["power_entities"]
+        assert set(readings) == {"grid_w"}
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": switch}, blocking=True
+        )
+        await asyncio.wait_for(received.wait(), 2)
+        assert hass.states.get(readings["grid_w"]).attributes["source"] == "live_status"
+        assert float(hass.states.get(readings["grid_w"]).state) == pytest.approx(379.03)
+        calls["stream_live_power"].assert_not_awaited()
+        calls["read_live_power_sample"].assert_not_awaited()
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": switch}, blocking=True
+        )
+        assert hass.states.get(switch).state == "off"
+        assert hass.states.get(switch).attributes["source"] == "polling"
+        assert runtime.live_status.snapshot is None
         assert not unexpected
     finally:
         await hass.config_entries.async_unload(config_entry.entry_id)

@@ -883,3 +883,19 @@ test("battery-free sites synchronize only the advertised channels", async () => 
   assert.equal(card.readings.battery_w.hidden, false);
   assert.equal(card.readings.home_w.hidden, false);
 });
+
+test("standalone EVSE renders live grid without a solar sensor", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const states = liveSiteWatts([0, 0, 379, 0, 0]);
+  states["switch.site"].attributes.power_entities = { grid_w: "sensor.site_grid_w" };
+  const hass = makeHass(states);
+  await render(card, hass);
+  assert.equal(card.card.dataset.source, "live_status");
+  assert.equal(card.readings.solar_w.hidden, true);
+  assert.equal(card.readings.home_w.hidden, true);
+  assert.equal(card.readings.battery_w.hidden, true);
+  assert.equal(card.readings.grid_w.hidden, false);
+  assert.equal(card.readings.grid_w.title, "379 W");
+  assert.equal(card.sampleTime.dateTime, stamp);
+});

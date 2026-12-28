@@ -640,7 +640,7 @@ async def async_setup_entry(
             )
         else:
             _async_remove_site_sensor_entity("site_consumption_power")
-        if has_grid:
+        if has_grid or runtime.standalone_live_serial() is not None:
             _add_site_entity("grid_power", EnphaseGridPowerSensor(coord))
         else:
             _async_remove_site_sensor_entity("grid_power")
@@ -1290,6 +1290,7 @@ async def async_setup_entry(
             populated_bucket_keys,
             known_channels,
             gateway_meter_shape,
+            runtime.standalone_live_serial(),
         )
 
     @callback

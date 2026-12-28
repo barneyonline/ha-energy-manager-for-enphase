@@ -103,7 +103,7 @@ class LiveStatusPowerMatch:
 class LiveStatusFrame:
     """Measurements from one complete frame, with local UTC receipt time."""
 
-    solar_w: float
+    solar_w: float | None
     home_w: float | None
     grid_w: float | None
     battery_w: float | None

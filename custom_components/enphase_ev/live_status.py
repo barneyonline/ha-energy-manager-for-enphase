@@ -97,6 +97,7 @@ class LiveStatusRuntime:
         self._session_gateway: str | None = None
         self._status = "idle"
         self._live_power_active = False
+        self._live_power_freshness_s: float | None = None
         self._live_power_ends_at: datetime | None = None
         self._notified_source = "polling"
         self._unloading_platforms = False
@@ -594,6 +595,8 @@ class LiveStatusRuntime:
             Awaitable[None],
         ],
         serial: str,
+        *,
+        freshness_s: float | None = None,
     ) -> bool:
         """Open an on-demand Live Power session for the site's existing sensors."""
         if self.live_power_active:
@@ -618,6 +621,7 @@ class LiveStatusRuntime:
             await stream(serial, receive, stream_ended, set_deadline)
 
         self._live_power_active = True
+        self._live_power_freshness_s = freshness_s
         self._expiry = loop.call_later(
             _LIVE_POWER_START_TIMEOUT_S, self._expire_display
         )
@@ -785,6 +789,7 @@ class LiveStatusRuntime:
         live_power = self.live_power_active
         source = self.source
         self._live_power_active = False
+        self._live_power_freshness_s = None
         self._live_power_ends_at = None
         for serial in tuple(self._live_chargers):
             self._expire_live_charger(serial)
@@ -806,7 +811,8 @@ class LiveStatusRuntime:
         now = loop.time()
         if self._expiry is not None:
             self._expiry.cancel()
-        self._expiry = loop.call_at(now + LIVE_STATUS_FRESHNESS_S, self._expire_display)
+        freshness = self._live_power_freshness_s or LIVE_STATUS_FRESHNESS_S
+        self._expiry = loop.call_at(now + freshness, self._expire_display)
         self._pending_frame = frame
         if self._display_update is None:
             if self._snapshot is None or now >= self._next_display_update:

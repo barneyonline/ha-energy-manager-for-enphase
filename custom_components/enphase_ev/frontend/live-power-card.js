@@ -547,7 +547,7 @@ class EnphaseLivePowerCard extends HTMLElement {
       .map((key) => [key, hass.states[entitiesByKey[key]]]));
     for (const key of READING_KEYS) this.readings[key].hidden = !entitiesByKey[key];
     const readings = Object.values(states);
-    const stamp = states.solar_w?.attributes[FRAME_TIMESTAMP];
+    const stamp = (entitiesByKey.solar_w ? states.solar_w : states.grid_w)?.attributes[FRAME_TIMESTAMP];
     const synchronized = source === "polling"
       ? !readings.some((reading) => ["live_status", "mqtt_sample"].includes(reading?.attributes.source) &&
           reading.attributes[FRAME_TIMESTAMP])

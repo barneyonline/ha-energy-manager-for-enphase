@@ -11,6 +11,10 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 
+from .api_client.standalone_evse import (
+    EVSE_LIVE_FRESHNESS_S,
+    stream_standalone_evse,
+)
 from .const import DOMAIN
 from .api_models import ALL_LIVE_FIELDS
 from .live_status import LiveStatusRuntime
@@ -90,6 +94,55 @@ class EnphaseRuntimeData:
         self.internal_data_updates.clear()
         self.reload_suppression_count = 0
 
+    def live_power_route(self) -> tuple[str | None, str | None]:
+        """Select a gateway first, or one EVSE with confirmed gateway absence."""
+        coordinator = self.coordinator
+        inventory = getattr(coordinator, "inventory_view", None)
+        if inventory is None:
+            return None, None
+        try:
+            gateway = inventory.primary_gateway_serial()
+        except Exception:  # noqa: BLE001
+            # An inventory read failure is not evidence that a gateway is absent.
+            return None, None
+        if gateway is not None:
+            return "gateway", gateway
+
+        inventory_runtime = getattr(coordinator, "inventory_runtime", None)
+        if (
+            inventory_runtime is None
+            or inventory_runtime.gateway_inventory_ready is not True
+            or inventory_runtime.gateway_inventory_empty is not True
+            or inventory_runtime.unverified_gateway_serials
+            or getattr(coordinator, "site_only", False)
+            or getattr(coordinator, "_reload_core_pending", False)
+        ):
+            return None, None
+        try:
+            if inventory.has_type("envoy"):
+                return None, None
+        except Exception:  # noqa: BLE001
+            return None, None
+
+        # Dashboard device inventory can explicitly report no gateway while
+        # containing no active members at all. The independent EVSE status
+        # response is authoritative for the charger, even in this case.
+        if not coordinator.has_authoritative_evse_status():
+            return None, None
+        serials = getattr(coordinator, "_status_charger_data_serials", None)
+        if isinstance(serials, list) and len(serials) == 1 and serials[0]:
+            return "standalone_evse", serials[0]
+        return None, None
+
+    def standalone_live_serial(self) -> str | None:
+        """Return the confirmed standalone charger, not a gateway identity."""
+        source, serial = self.live_power_route()
+        return serial if source == "standalone_evse" else None
+
+    def live_power_serial(self) -> str | None:
+        """Return the identity of the selected Live Power source."""
+        return self.live_power_route()[1]
+
     def configure_live_meters(
         self, *, battery: bool, consumption: bool, grid: bool
     ) -> None:
@@ -104,12 +157,28 @@ class EnphaseRuntimeData:
         required = frozenset(fields)
         if (client := getattr(self.coordinator, "client", None)) is not None:
             client.live_power_fields = required
-        self.live_status.configure_fields(required)
+        self.live_status.configure_fields(
+            frozenset({"grid_w"}) if self.standalone_live_serial() else required
+        )
 
     def start_live_power(self, hass: HomeAssistant) -> bool:
-        """Start the entry's stream for the selected gateway."""
+        """Start the entry's stream for the selected gateway or charger."""
         coordinator = self.coordinator
-        serial = coordinator.inventory_view.primary_gateway_serial()
+        source, serial = self.live_power_route()
+        if serial is None:
+            return False
+        if source == "standalone_evse":
+            return self.live_status.start_live_power(
+                hass,
+                partial(
+                    stream_standalone_evse,
+                    coordinator.client,
+                    receive_charger=self.live_status.receive_live_charger,
+                    control_stream_active=coordinator._streaming_active,
+                ),
+                serial,
+                freshness_s=EVSE_LIVE_FRESHNESS_S,
+            )
         stream = coordinator.client.stream_live_power
         if chargers := self.live_status.charger_serials:
             stream = partial(
@@ -118,9 +187,7 @@ class EnphaseRuntimeData:
                 meter_requests=self._live_charger_meter_requests(chargers),
                 receive_charger=self.live_status.receive_live_charger,
             )
-        return serial is not None and self.live_status.start_live_power(
-            hass, stream, serial
-        )
+        return self.live_status.start_live_power(hass, stream, serial)
 
     def _live_charger_meter_requests(self, serials: tuple[str, ...]) -> frozenset[str]:
         """Request MeterValues on the regional path used by the homeowner app."""
@@ -175,9 +242,7 @@ class EnphaseRuntimeData:
 
     def sync_live_status_gateway(self) -> None:
         """Refresh the source identity for live and scheduled readings."""
-        self.live_status.sync_gateway(
-            lambda: self.coordinator.inventory_view.primary_gateway_serial()
-        )
+        self.live_status.sync_gateway(self.live_power_serial)
 
     async def async_stop_weather(self) -> None:
         """Stop and release the optional weather child coordinator."""
