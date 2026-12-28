@@ -44,6 +44,7 @@ class _BadStr:
 
 
 def _attach_evse_runtime(coord):
+    coord._configured_slow_poll_interval = DEFAULT_SLOW_POLL_INTERVAL
     coord.evse_runtime = EvseRuntime(coord)
     coord.evse_state = coord.evse_runtime.state
     return coord

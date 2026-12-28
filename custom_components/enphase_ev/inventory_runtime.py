@@ -134,6 +134,12 @@ INVERTER_PARAMETER_ALIASES: dict[str, str] = {
     "firmware": "firmware",
     "sw_version": "firmware",
 }
+
+
+def _is_power_parameter(parameter_id: str) -> bool:
+    return INVERTER_PARAMETER_ALIASES.get(parameter_id.lower()) == "power"
+
+
 INVERTER_PARAMETER_REQUEST_TIMEOUT_S = 15.0
 INVERTER_PARAMETER_REQUEST_GAP_S = 1.0
 INVERTER_DIAGNOSTIC_INTERVAL_S = 3600.0
@@ -198,6 +204,7 @@ class InverterParameterFetchResult:
     authoritative_serials: frozenset[str]
     error: Exception | None = None
     empty_day: bool = False
+    inverters_with_power: int = 0
 
 
 class InventoryRuntime:
@@ -250,6 +257,7 @@ class InventoryRuntime:
         self._hems_devices_auth_backoff_until: float | None = None
         self._inverter_parameter_last_request_mono: float | None = None
         self._inverter_diagnostic_attempts: dict[str, float] = {}
+        self._last_power_response: Mapping[str, object] | None = None
         self.empty_power_report: EmptyPowerReport | None = None
         self._inverter_reports: dict[str, datetime] = {}
         self._timestamped_power_serials: set[str] = set()
@@ -3601,6 +3609,14 @@ class InventoryRuntime:
 
         if not isinstance(payload, dict):
             return False
+        if (
+            payload.get("error")
+            or payload.get("errors")
+            or payload.get("success", True) is not True
+            or str(payload.get("status", "success")).strip().lower()
+            not in {"success", "ok", "200"}
+        ):
+            return False
         return isinstance(payload.get("intervals"), list) or isinstance(
             payload.get("data"), list
         )
@@ -3673,22 +3689,14 @@ class InventoryRuntime:
     @staticmethod
     def _confirmed_empty_page(payload: dict[str, object]) -> bool:
         """Require an empty row list with no contradictory result metadata."""
-        if (
-            payload.get("intervals", []) != []
-            or payload.get("data", []) != []
-            or payload.get("error")
-            or payload.get("errors")
-            or payload.get("success", True) is not True
-            or str(payload.get("status", "success")).strip().lower()
-            not in {"success", "ok", "200"}
-        ):
+        if payload.get("intervals", []) != [] or payload.get("data", []) != []:
             return False
         for meta in (payload, *(payload.get(key, {}) for key in _PARAMETER_META)):
             if (
                 not isinstance(meta, dict)
                 or any(
                     str(meta.get(k, 0)) != "0"
-                    for k in (*_PARAMETER_TOTAL_ROWS, "count")
+                    for k in (*_PARAMETER_TOTAL_ROWS, "count", "total_intervals")
                 )
                 or any(
                     str(meta.get(k, 0)) not in ("0", "1")
@@ -3711,6 +3719,8 @@ class InventoryRuntime:
         """Fetch pages without discarding readings resolved before a failure."""
 
         requested_serials = set(serials)
+        is_power = _is_power_parameter(parameter_id)
+        power_serials: set[str] = set()
         readings: dict[str, tuple[object, object | None]] = {}
         deadline = time.monotonic() + INVERTER_PARAMETER_REQUEST_TIMEOUT_S
         for page in range(1, INVERTER_PARAMETER_MAX_PAGES + 1):
@@ -3753,7 +3763,6 @@ class InventoryRuntime:
             if not isinstance(raw_rows, list):
                 raw_rows = payload.get("data")
             assert isinstance(raw_rows, list)
-            is_power = INVERTER_PARAMETER_ALIASES.get(parameter_id.lower()) == "power"
             now = dt_util.utcnow()
             for serial, value, sampled_at in self._inverter_parameter_rows(
                 payload, parameter_id
@@ -3763,6 +3772,7 @@ class InventoryRuntime:
                     # interval may still contain the newest valid report time.
                     readings.setdefault(serial, (value, sampled_at))
                     if is_power and parse_inverter_watts(value) is not None:
+                        power_serials.add(serial)
                         self._record_inverter_report(
                             serial, sampled_at, now, power_sample=True
                         )
@@ -3772,12 +3782,18 @@ class InventoryRuntime:
                 or has_more_pages is False
                 or (has_more_pages is None and not raw_rows)
             ):
+                empty_day = page == 1 and not raw_rows
+                if empty_day and not self._confirmed_empty_page(payload):
+                    return InverterParameterFetchResult(
+                        readings,
+                        frozenset(),
+                        ValueError("Inconsistent empty parameter response"),
+                    )
                 return InverterParameterFetchResult(
                     readings,
                     frozenset(requested_serials),
-                    empty_day=page == 1
-                    and not raw_rows
-                    and self._confirmed_empty_page(payload),
+                    empty_day=empty_day,
+                    inverters_with_power=len(power_serials),
                 )
         return InverterParameterFetchResult(
             readings,
@@ -3912,6 +3928,7 @@ class InventoryRuntime:
                 telemetry_health.cache_stale = True
                 telemetry_health.using_cached_data = bool(cached_by_serial)
         if not serials:
+            self._last_power_response = None
             self.empty_power_report = None
             return cached_by_serial
         rate_limited = (
@@ -4027,9 +4044,9 @@ class InventoryRuntime:
             parameter_id
             for parameter_id in sorted(
                 parameter_ids,
-                key=lambda item: INVERTER_PARAMETER_ALIASES[item.lower()] != "power",
+                key=lambda item: not _is_power_parameter(item),
             )
-            if INVERTER_PARAMETER_ALIASES[parameter_id.lower()] == "power"
+            if _is_power_parameter(parameter_id)
             or now_mono
             - self._inverter_diagnostic_attempts.get(parameter_id, -math.inf)
             >= INVERTER_DIAGNOSTIC_INTERVAL_S
@@ -4044,7 +4061,8 @@ class InventoryRuntime:
                 # Treat their existing samples as retained, nonauthoritative data.
                 results.append(throttled_error)
                 continue
-            if INVERTER_PARAMETER_ALIASES[parameter_id.lower()] != "power":
+            is_power = _is_power_parameter(parameter_id)
+            if not is_power:
                 self._inverter_diagnostic_attempts[parameter_id] = time.monotonic()
             try:
                 result = await self._async_fetch_complete_inverter_parameter(
@@ -4055,6 +4073,18 @@ class InventoryRuntime:
                 )
             except Exception as err:  # noqa: BLE001 - preserve optional results
                 result = err
+            else:
+                if is_power and result.error is None:
+                    sun = coord.hass.states.get("sun.sun")
+                    self._last_power_response = MappingProxyType(
+                        {
+                            "received_utc": dt_util.utcnow().isoformat(),
+                            "sun_state": sun.state if sun else None,
+                            "empty_intervals": result.empty_day,
+                            "requested_inverters": len(serials),
+                            "inverters_with_power": result.inverters_with_power,
+                        }
+                    )
             results.append(result)
             error = result if isinstance(result, Exception) else result.error
             if (
@@ -4233,6 +4263,7 @@ class InventoryRuntime:
         coord = self.coordinator
         now = time.monotonic()
         if not self.include_inverters:
+            self._last_power_response = None
             self.empty_power_report = None
             self.inventory_state.overnight_power_candidates = frozenset()
             self._inverter_reports.clear()
@@ -4934,6 +4965,9 @@ class InventoryRuntime:
             "inventory_payload": getattr(self, "_inverters_inventory_payload", None),
             "status_payload": getattr(self, "_inverter_status_payload", None),
             "production_payload": getattr(self, "_inverter_production_payload", None),
+            "last_successful_power_response": (
+                dict(self._last_power_response) if self._last_power_response else None
+            ),
             "production_cache_key": cache_key,
             "production_cache_remaining_seconds": cache_remaining_s,
             "production_cache_age_seconds": cache_age_s,

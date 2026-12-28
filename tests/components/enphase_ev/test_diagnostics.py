@@ -719,6 +719,15 @@ class DummyCoordinator(SimpleNamespace):
                     "flags": self._evse_feature_flags_by_serial[RANDOM_SERIAL],
                 }
             ],
+            "charger_runtime_sources": [
+                {
+                    "serial": RANDOM_SERIAL,
+                    "sources": {
+                        "preference_readback_stale": True,
+                        "preference_retry_in_seconds": 60,
+                    },
+                }
+            ],
             "charger_support_sources": [
                 {
                     "serial": RANDOM_SERIAL,
@@ -974,6 +983,15 @@ async def test_config_entry_diagnostics_includes_coordinator(
         ]
         is True
     )
+    assert diag["coordinator"]["evse"]["charger_runtime_sources"] == [
+        {
+            "serial": "**REDACTED**",
+            "sources": {
+                "preference_readback_stale": True,
+                "preference_retry_in_seconds": 60,
+            },
+        }
+    ]
     assert (
         diag["coordinator"]["evse"]["charger_support_sources"][0]["serial"]
         == "**REDACTED**"

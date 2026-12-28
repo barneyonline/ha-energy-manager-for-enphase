@@ -1348,6 +1348,7 @@ class EnphaseCoordinator(
 
         self._runtime_stopped = True
         self.evse_runtime.prune_smart_charging_goals(set())
+        self.evse_runtime.cancel_settings_timers()
         self.evse_runtime.cancel_charger_read_expiry()
         if self.startup_readiness is not None:
             self.startup_readiness.stop()
@@ -1914,6 +1915,19 @@ class EnphaseCoordinator(
             self._ensure_serial_tracked(serial)
         self.always_update = self.site_only or not self.serials
 
+    @property
+    def configured_slow_poll_interval(self) -> int:
+        return self._configured_slow_poll_interval
+
+    def can_refresh_charger_settings(self, serial: str) -> bool:
+        """Check background admission again when a scheduled read starts."""
+        return bool(
+            self.runtime_active
+            and not self.cloud_retry_delay
+            and not self._auth_block_active()
+            and serial in (self.data or {})
+        )
+
     def apply_auth_storage_config(self, config: Mapping[str, Any]) -> None:
         """Apply credential-storage preferences that do not affect the session."""
 
@@ -2048,6 +2062,8 @@ class EnphaseCoordinator(
             for serial, payload in current_data.items()
             if isinstance(payload, dict)
         }
+        # Publishing any live option change restarts Home Assistant's poll timer.
+        self.evse_runtime.reschedule_settings_renewals()
         self.async_set_updated_data(published)
 
     async def async_cancel_startup_power(self) -> None:
@@ -3827,6 +3843,7 @@ class EnphaseCoordinator(
             backoff_ends = backoff_ends.isoformat()
         return {
             "available": self.scheduler_available,
+            "chargers_awaiting_preference": self.evse_runtime.chargers_awaiting_preference,
             "last_error": self.scheduler_last_error,
             "failures": getattr(self, "_scheduler_failures", None),
             "backoff_until_monotonic": getattr(self, "_scheduler_backoff_until", None),
@@ -3913,6 +3930,7 @@ class EnphaseCoordinator(
             last_set_amps = self.last_set_amps.get(serial)
             if last_set_amps is not None:
                 runtime_sources["last_set_amps"] = last_set_amps
+            runtime_sources.update(self.evse_runtime.charge_mode_diagnostics(serial))
             if runtime_sources:
                 charger_runtime_sources.append(
                     {"serial": serial, "sources": runtime_sources}
@@ -4847,7 +4865,7 @@ class EnphaseCoordinator(
             )
             outcome = "success"
             try:
-                with self.battery_runtime.core_poll():
+                with self.battery_runtime.core_poll(), self.evse_runtime.track_settings_renewals() as renewals:
                     data = await self._async_update_data_impl(context)
                 if data is context.fallback_data:
                     # A fallback has no new charger rows. Use the latest
@@ -4890,6 +4908,7 @@ class EnphaseCoordinator(
                 if not self.evse_status_available:
                     data = {sn: dict(row) for sn, row in data.items()}
                     apply_outage_summary(self, data)
+                self.evse_runtime.merge_settings_renewals(data, renewals)
                 self.evse_runtime.schedule_charger_read_expiry(data)
                 self.observe_cloud_incident(data)
                 snapshot = self._build_integration_snapshot(data)
