@@ -1960,9 +1960,9 @@ async def battery_backup_history(self: EnphaseEVClient) -> JsonDict:
 
     url = f"{BASE_URL}/app-api/{self._site}/battery_backup_history.json"
     data = await self._json("GET", url, headers=self._history_headers)
-    if isinstance(data, dict):
-        return data
-    return {}
+    if not isinstance(data, dict):
+        raise InvalidPayloadError("Backup history expected an object")
+    return data
 
 
 async def battery_status(self: EnphaseEVClient) -> JsonDict:

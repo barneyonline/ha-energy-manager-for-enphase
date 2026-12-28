@@ -69,7 +69,7 @@ async def test_catalog_manager_caches_and_uses_stale_on_error(monkeypatch) -> No
 
     first = await manager.async_get_catalog(force_refresh=True)
     assert first == payload
-    assert manager.fresh_until is not None
+    assert manager.display_deadline(330) is not None
 
     cached = await manager.async_get_catalog()
     assert cached == payload
@@ -79,7 +79,7 @@ async def test_catalog_manager_caches_and_uses_stale_on_error(monkeypatch) -> No
 
     status = manager.status_snapshot()
     assert status["using_stale"] is True
-    assert manager.fresh_until is None
+    assert manager.display_deadline(330) is None
     assert status["last_error"] == "site_id=[site] email=[redacted] ip=[redacted]"
     assert status["catalog_generated_at"] == "2026-03-01T00:00:00Z"
     assert manager.cached_catalog == payload

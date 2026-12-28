@@ -295,7 +295,9 @@ def _system_dashboard_headers(self: EnphaseEVClient) -> dict[str, str]:
     return headers
 
 
-def _select_hems_bearer(self: EnphaseEVClient, *, retry: bool = False) -> str | None:
+def _select_hems_bearer(
+    self: EnphaseEVClient, *, retry: bool = False, renewed: bool = False
+) -> str | None:
     """Preserve opaque primary credentials and check account and expiry before switching."""
     manager, access = self._bearer(), self._eauth
     now = dt_util.utcnow().timestamp()
@@ -312,7 +314,9 @@ def _select_hems_bearer(self: EnphaseEVClient, *, retry: bool = False) -> str | 
     access_ok = bool(access) and access_expiry != "expired"
     if manager:
         access_ok = (
-            access != manager and match == "match" and access_expiry == "not_expired"
+            (renewed or access != manager)
+            and match == "match"
+            and access_expiry == "not_expired"
         )
     if retry and not access_ok:
         return None
@@ -341,18 +345,35 @@ def _hems_auth_context(self: EnphaseEVClient) -> tuple[str | None, str | None]:
     return bearer, _jwt_user_id(bearer)
 
 
+def hems_needs_session_token(self: EnphaseEVClient) -> bool:
+    """A previously renewed token can expire or duplicate the manager bearer."""
+    return (
+        not self._eauth
+        or self._eauth == self._bearer()
+        or _expiry_state(self._eauth, dt_util.utcnow().timestamp()) == "expired"
+    )
+
+
 def hems_retry_headers(
-    self: EnphaseEVClient, rejected_authorization: str | None, revision: int
+    self: EnphaseEVClient,
+    rejected_authorization: str | None,
+    revision: int,
+    *,
+    renewed: bool = False,
 ) -> dict[str, str] | None:
-    """Retry only a rejected manager bearer from the same credential revision."""
+    """Recheck the selected snapshot immediately before the single replay."""
     manager = self._bearer()
     if (
         revision != self.credential_revision
-        or not manager
-        or rejected_authorization != f"Bearer {manager}"
+        or rejected_authorization == f"Bearer {self._eauth}"
+        or (
+            not renewed
+            and (not manager or rejected_authorization != f"Bearer {manager}")
+        )
     ):
         return None
-    alternate = _select_hems_bearer(self, retry=True)
+    # Session renewal may rotate the manager cookie to the new access token.
+    alternate = _select_hems_bearer(self, retry=True, renewed=renewed)
     if not alternate:
         return None
     return _build_hems_headers(self, alternate, _jwt_user_id(alternate))

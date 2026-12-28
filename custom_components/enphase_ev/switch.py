@@ -234,9 +234,9 @@ def _grid_switch_available(
 
 
 def _add_grid_switch_read_only(
-    coord: EnphaseCoordinator, attrs: dict[str, object]
+    coord: EnphaseCoordinator, control: AIGridControl, attrs: dict[str, object]
 ) -> dict[str, object]:
-    if coord.battery_ai_optimisation_blocks_writes:
+    if coord.battery_ai_grid_control_read_only(control):
         attrs["read_only"] = True
     return attrs
 
@@ -248,7 +248,7 @@ def _grid_schedule_switch_attributes(
         attrs = battery_schedule_extra_state_attributes(
             coord, schedule_enabled=coord.battery_ai_managed_grid_control_state(control)
         )
-    return _add_grid_switch_read_only(coord, attrs)
+    return _add_grid_switch_read_only(coord, control, attrs)
 
 
 def _retained_site_switch_keys(
@@ -854,22 +854,20 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
         )
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         managed = self._coord.battery_ai_managed_grid_control_state("cfg")
         if managed is not None:
             return managed
-        return bool(
-            _switch_value(
-                self._coord,
-                "charge_from_grid",
-                self._coord.battery_charge_from_grid_enabled,
-            )
+        return _switch_value(
+            self._coord,
+            "charge_from_grid",
+            self._coord.battery_charge_from_grid_enabled,
         )
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         return _add_grid_switch_read_only(
-            self._coord, battery_schedule_extra_state_attributes(self._coord)
+            self._coord, "cfg", battery_schedule_extra_state_attributes(self._coord)
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:

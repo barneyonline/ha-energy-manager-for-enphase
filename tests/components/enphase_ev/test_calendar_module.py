@@ -656,7 +656,68 @@ async def test_backup_history_no_poll_preserves_only_covered_ranges(
     now = dt_util.utcnow()
     assert entity.available
     freezer.tick(timedelta(minutes=5))
+    assert entity.available
+    freezer.tick(coord.configured_slow_poll_interval + 30)
     assert not entity.available
     assert await entity.async_get_events(None, now - timedelta(days=1), now) == []
     with pytest.raises(HomeAssistantError):
         await entity.async_get_events(None, now, dt_util.utcnow())
+
+
+@pytest.mark.parametrize("interval", [60, 299, 300, 600])
+async def test_backup_history_waits_for_regular_refresh(
+    coordinator_factory, freezer, interval
+):
+    coord = coordinator_factory()
+    coord._configured_slow_poll_interval = interval
+    coord._battery_has_encharge = True
+    calendar = BackupHistoryCalendarEntity(coord)
+    payload = {"histories": [{"start_time": "2025-10-17T14:38:30Z", "duration": 120}]}
+    fetch = coord.client.battery_backup_history = AsyncMock(return_value=payload)
+    await coord._async_refresh_battery_backup_history()
+    verified = coord.battery_backup_history_events
+    assert len(verified) == 1
+    freezer.tick(299)
+    await coord._async_refresh_battery_backup_history()
+    fetch.assert_awaited_once()
+
+    async def delayed_read():
+        freezer.tick(16)
+        assert calendar.available
+        assert coord.battery_backup_history_events == verified
+        return payload
+
+    fetch.side_effect = delayed_read
+    freezer.tick(interval)
+    await coord._async_refresh_battery_backup_history()
+    assert fetch.await_count == 2
+    freezer.tick(300 + interval + 29)
+    assert calendar.available
+    freezer.tick(1)
+    assert not calendar.available
+    assert fetch.await_count == 2
+
+
+def test_backup_history_poll_change_cannot_revive_expired_read(
+    coordinator_factory, freezer
+):
+    coord = coordinator_factory()
+    coord._configured_slow_poll_interval = 60
+    coord._battery_has_encharge = True
+    calendar = BackupHistoryCalendarEntity(coord)
+    coord.note_endpoint_family_success("battery_backup_history")
+    before = coord._build_integration_snapshot(coord.data)
+    freezer.tick(400)
+    assert not calendar.available
+    coord._configured_slow_poll_interval = 600
+    assert not calendar.available
+    coord.note_endpoint_family_success("battery_backup_history")
+    after = coord._build_integration_snapshot(coord.data)
+    assert (
+        dict(after.runtime_revisions)["freshness:battery_backup_history"]
+        > dict(before.runtime_revisions)["freshness:battery_backup_history"]
+    )
+    freezer.tick(929)
+    assert calendar.available
+    freezer.tick(1)
+    assert not calendar.available

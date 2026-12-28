@@ -2946,13 +2946,14 @@ async def test_grid_control_check_returns_empty_when_payload_not_dict() -> None:
 
 
 @pytest.mark.asyncio
-async def test_battery_backup_history_returns_empty_when_payload_not_dict() -> None:
+async def test_battery_backup_history_rejects_non_object() -> None:
     client = _make_client()
     client._json = _RequestMock(return_value=["bad"])
 
-    result = await client.battery_backup_history()
-
-    assert result == {}
+    with pytest.raises(
+        api.InvalidPayloadError, match="Backup history expected an object"
+    ):
+        await client.battery_backup_history()
 
 
 @pytest.mark.asyncio
@@ -5051,7 +5052,9 @@ async def test_set_battery_settings_payload_and_xsrf() -> None:
     client._bp_xsrf_token = "xsrf=token"  # noqa: SLF001
     client._json = _RequestMock(return_value={"message": "success"})
 
-    out = await client.set_battery_settings({"veryLowSoc": 15})
+    dispatched = MagicMock()
+    out = await client.set_battery_settings({"veryLowSoc": 15}, on_dispatch=dispatched)
+    dispatched.assert_called_once_with()
 
     assert out == {"message": "success"}
     args, kwargs = client._json.await_args

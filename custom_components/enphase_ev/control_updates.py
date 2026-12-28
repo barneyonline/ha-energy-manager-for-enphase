@@ -28,9 +28,12 @@ from .scalar_helpers import mapping_or_empty
 if TYPE_CHECKING:
     from .evse_runtime import EvseRuntime
 
-_AI_MANAGED_GRID_SWITCHES = frozenset(
-    {"charge_from_grid", "cfg_schedule", "dtg_schedule", "rbd_schedule"}
-)
+_AI_MANAGED_GRID_SWITCHES = {
+    "charge_from_grid": "cfg",
+    "cfg_schedule": "cfg_schedule",
+    "dtg_schedule": "dtg",
+    "rbd_schedule": "rbd",
+}
 CONFIRMATION_WINDOW_S = 600.0
 FAILURE_DISPLAY_S = 600.0
 _P = ParamSpec("_P")
@@ -41,6 +44,10 @@ callback = cast(Callable[[_CallbackT], _CallbackT], ha_callback)
 _active_command: ContextVar[tuple[object, object, str, str | None] | None] = ContextVar(
     "enphase_control_command", default=None
 )
+
+
+def _disabling_grid_charge(control: str, requested: Mapping[str, object]) -> bool:
+    return control == "charge_from_grid" and requested.get("enabled") is False
 
 
 @dataclass
@@ -55,6 +62,7 @@ class ControlUpdate:
     observed: dict[str, object] | None = None
     cancel_timeout: Callable[[], None] | None = None
     read_token: object = field(default_factory=object)
+    submission_done: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class ControlUpdates:
@@ -65,6 +73,7 @@ class ControlUpdates:
         self.updates: dict[tuple[str, str | None], ControlUpdate] = {}
         self.values: dict[tuple[str, str | None], dict[str, object]] = {}
         self.held_by: dict[tuple[str, str | None], ControlUpdate] = {}
+        self._grid_enable_unconfirmed = False
 
     @property
     def pending_controls(self) -> set[str]:
@@ -87,14 +96,23 @@ class ControlUpdates:
 
         return not self.pending_controls.isdisjoint(FAMILY_CONTROLS.get(family, ()))
 
-    def require_write_idle(self, group: str, serial: str | None) -> None:
+    def require_write_idle(
+        self, group: str, serial: str | None, *, disabling_grid_charge: bool = False
+    ) -> None:
         """Reject a new write while this control group has an active request."""
-        for (_, other_serial), update in self.updates.items():
+        for (control, other_serial), update in self.updates.items():
             if (
                 other_serial == serial
                 and update.group == group
                 and (update.submitting or update.status == "pending")
             ):
+                if (
+                    disabling_grid_charge
+                    and control == "charge_from_grid"
+                    and not update.submitting
+                    and update.requested.get("enabled") is True
+                ):
+                    continue
                 raise ServiceValidationError(
                     "A control change is awaiting confirmation. Refresh its status before submitting another change.",
                     translation_domain=DOMAIN,
@@ -113,7 +131,11 @@ class ControlUpdates:
     ) -> ControlUpdate:
         group_key = group or control
         if not supersede:
-            self.require_write_idle(group_key, serial)
+            self.require_write_idle(
+                group_key,
+                serial,
+                disabling_grid_charge=_disabling_grid_charge(control, requested),
+            )
         key = (control, serial)
         previous = self.held_by.get(key) or self.updates.get(key)
         for other_key, older in self.updates.items():
@@ -126,8 +148,8 @@ class ControlUpdates:
                 older.status = "cancelled"
                 self._cancel_timeout(older)
         held = self.held_by.pop(key, None)
-        if previous and previous.cancel_timeout:
-            previous.cancel_timeout()
+        if previous:
+            self._cancel_timeout(previous)
         if previous is None or (previous.status == "confirmed" and held is None):
             self.values[key] = deepcopy(confirmed)
         update = ControlUpdate(group_key, deepcopy(requested), time.monotonic())
@@ -175,6 +197,7 @@ class ControlUpdates:
                 self.publish()
             return
         update.submitting = False
+        update.submission_done.set()
         update.enphase_reported_success = acknowledged
         if failed:
             update.status = "failed"
@@ -184,6 +207,13 @@ class ControlUpdates:
             self._schedule_transition(key, update, FAILURE_DISPLAY_S, "idle")
         elif acknowledged or (update.observed is not None and self._matches(update)):
             self._confirm(key, update)
+        elif (
+            key == ("charge_from_grid", None)
+            and update.requested.get("enabled") is True
+        ):
+            # A failed replacement or a companion settings write must not
+            # resurrect the Off value from before an accepted enable.
+            self._grid_enable_unconfirmed = True
         self.publish()
 
     def _confirm(self, key: tuple[str, str | None], update: ControlUpdate) -> None:
@@ -192,6 +222,8 @@ class ControlUpdates:
             return
         update.status = "confirmed"
         self._cancel_timeout(update)
+        if key == ("charge_from_grid", None):
+            self._grid_enable_unconfirmed = False
         if key == ("system_profile", None):
             self.coordinator.evse_runtime.schedule_profile_charge_mode_refresh()
 
@@ -276,6 +308,10 @@ class ControlUpdates:
             or update is not owner
             or update.status in {"failed", "idle", "cancelled"}
         ):
+            # A fresh On reading can resolve uncertainty even after a failed
+            # stop. Another Off sample could still be the pre-enable value.
+            if key == ("charge_from_grid", None) and values.get("enabled") is True:
+                self._grid_enable_unconfirmed = False
             return False
         feedback = values if request_values is None else request_values
         if batch_read and update.status == "confirmed" and update.observed == feedback:
@@ -345,6 +381,8 @@ class ControlUpdates:
     ) -> bool | None:
         """Display the requested position until the switch's own write settles."""
         requested = self._pending_requested_value(control, "enabled", serial)
+        if control == "charge_from_grid" and self._grid_enable_unconfirmed:
+            return True if requested is True else None
         if isinstance(requested, bool):
             return requested
         # EVSE settings can confirm and publish before the coordinator replaces
@@ -402,6 +440,7 @@ class ControlUpdates:
             if device == serial and update.group == group:
                 update.status = "cancelled"
                 update.submitting = False
+                update.submission_done.set()
                 self._cancel_timeout(update)
         self.publish()
 
@@ -419,10 +458,12 @@ class ControlUpdates:
 
     def cleanup(self) -> None:
         for update in self.updates.values():
+            update.submission_done.set()
             self._cancel_timeout(update)
         self.updates.clear()
         self.values.clear()
         self.held_by.clear()
+        self._grid_enable_unconfirmed = False
 
 
 def current_control_value(
@@ -617,6 +658,10 @@ def tracked_control(
                 and "enabled" in arguments
                 and getattr(coord, "battery_ai_optimisation_blocks_writes", False)
                 is True
+                and coord is not None
+                and coord.battery_ai_grid_control_read_only(
+                    _AI_MANAGED_GRID_SWITCHES[control]
+                )
             ):
                 return await invoke()
             requested = requested_control_values(
@@ -624,6 +669,23 @@ def tracked_control(
             )
             if fixed_enabled is not None:
                 requested["enabled"] = fixed_enabled
+            if _disabling_grid_charge(control, requested):
+                previous = runtime.updates.get((control, serial))
+                if (
+                    previous
+                    and previous.submitting
+                    and previous.requested.get("enabled") is True
+                ):
+                    # Keep PUTs ordered without waiting for cloud confirmation.
+                    await previous.submission_done.wait()
+                    if (
+                        runtime.updates.get((control, serial)) is not previous
+                        or previous.status == "cancelled"
+                    ):
+                        raise ServiceValidationError(
+                            translation_domain=DOMAIN,
+                            translation_key="control_change_pending",
+                        )
             update = runtime.begin(
                 control,
                 serial,

@@ -32,6 +32,9 @@ class EVSEState:
         default_factory=dict
     )
     _charger_config_backoff_until: dict[str, float] = field(default_factory=dict)
+    _config_diagnostics: dict[str, dict[str, tuple[PayloadMap, float]]] = field(
+        default_factory=dict
+    )
     _auth_settings_cache: dict[
         str, tuple[bool | None, bool | None, bool, bool, float]
     ] = field(default_factory=dict)
@@ -57,6 +60,7 @@ class EVSEState:
             self._green_battery_pending,
             self._charger_config_cache,
             self._charger_config_backoff_until,
+            self._config_diagnostics,
             self._auth_settings_cache,
             self._rfid_readbacks,
             self._auth_read_failures,

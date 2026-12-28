@@ -1,8 +1,9 @@
 """Regression coverage for the site BatteryConfig EV preference contract."""
 
 import asyncio
+from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import ANY, AsyncMock, Mock, call
 
 from aiohttp import ClientResponseError
 import pytest
@@ -1953,3 +1954,351 @@ async def test_split_profile_uses_only_current_grid_capabilities(
     settings["data"]["profile"] = "ai_optimisation"
     assert await runtime.async_refresh_battery_settings(force=True)
     assert charge.available and charge.is_on is False
+
+
+AI_GRID_SWITCHES = [
+    ("cfg", ChargeFromGridSwitch),
+    ("dtg", DischargeToGridScheduleSwitch),
+]
+
+
+def unlocked_ai_settings(cfg=True, dtg=False):
+    settings = ai_settings_payload()
+    data = settings["data"]
+    data["hideChargeFromGrid"] = True
+    data["chargeFromGrid"] = cfg
+    data["cfgControl"].update(enabled=cfg, locked=False, scheduleSupported=False)
+    data["dtgControl"].update(
+        enabled=dtg, locked=False, scheduleSupported=False, startTime=960, endTime=1140
+    )
+    return settings
+
+
+async def prepare_ai_grid(coord, initial):
+    coord.battery_state._battery_user_is_owner = True
+    profile = deepcopy(initial)
+    profile["data"].pop("chargeFromGrid")
+    coord.client.storm_guard_profile = AsyncMock(return_value=profile)
+    coord.client.battery_settings_details = AsyncMock(return_value=deepcopy(initial))
+    coord.client.set_battery_settings_compat = AsyncMock()
+    coord.client.accept_battery_settings_disclaimer = AsyncMock()
+    runtime = coord.battery_runtime
+    assert await runtime.async_refresh_storm_guard_profile(force=True)
+    assert await runtime.async_refresh_battery_settings(force=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("family", "switch_type"), AI_GRID_SWITCHES)
+@pytest.mark.parametrize("target", [True, False])
+async def test_ai_grid_master_toggle(coordinator_factory, family, switch_type, target):
+    coord = coordinator_factory()
+    initial = unlocked_ai_settings(**{family: not target})
+    await prepare_ai_grid(coord, initial)
+    switch = switch_type(coord)
+    assert switch.available and switch.is_on is not target
+    assert "read_only" not in switch.extra_state_attributes
+    assert RestrictBatteryDischargeScheduleSwitch(coord).extra_state_attributes[
+        "read_only"
+    ]
+    assert not ChargeFromGridScheduleSwitch(coord).available
+    coord.client.storm_guard_profile.side_effect = [
+        deepcopy(initial),
+        unlocked_ai_settings(**{family: target}),
+    ]
+    coord.client.battery_settings_details.side_effect = [
+        initial,
+        unlocked_ai_settings(**{family: target}),
+    ]
+    await (switch.async_turn_on() if target else switch.async_turn_off())
+    expected = (
+        {"chargeFromGrid": target}
+        if family == "cfg"
+        else {"dtgControl": {"enabled": target}}
+    )
+    if family == "cfg" and target:
+        expected["acceptedItcDisclaimer"] = True
+        coord.client.accept_battery_settings_disclaimer.assert_awaited_once_with("itc")
+    else:
+        coord.client.accept_battery_settings_disclaimer.assert_not_awaited()
+    coord.client.set_battery_settings_compat.assert_awaited_once_with(
+        expected, schedule_type=family, partial_payload_only=True, validate_payload=ANY
+    )
+    assert switch.is_on is target
+    key = "charge_from_grid" if family == "cfg" else "dtg_schedule"
+    assert coord.control_updates.updates[key, None].status == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source", ["_battery_profile_payload", "_battery_settings_payload"]
+)
+async def test_ai_grid_permission_changes(coordinator_factory, source):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    state = coord.battery_state
+    profile = getattr(state, source)["data"]
+    discharge = DischargeToGridScheduleSwitch(coord)
+    charge = ChargeFromGridSwitch(coord)
+    for locked in (True, None):
+        profile["dtgControl"]["locked"] = locked
+        assert discharge.extra_state_attributes["read_only"]
+        assert "read_only" not in charge.extra_state_attributes
+        with pytest.raises(ServiceValidationError):
+            await discharge.async_turn_on()
+    profile["dtgControl"]["locked"] = False
+    profile["requestedConfigMqtt"] = {"pendingGateways": ["pending"]}
+    assert charge.extra_state_attributes["read_only"]
+    profile.pop("requestedConfigMqtt")
+    coord.client.battery_settings_details.return_value = ai_settings_payload()
+    with pytest.raises(ServiceValidationError):
+        await charge.async_turn_off()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_rechecks_after_disclaimer(coordinator_factory):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings(cfg=False))
+
+    def lock_control(*args):
+        coord.battery_state._battery_settings_payload["data"]["cfgControl"][
+            "locked"
+        ] = True
+
+    coord.client.accept_battery_settings_disclaimer.side_effect = lock_control
+    with pytest.raises(ServiceValidationError):
+        await ChargeFromGridSwitch(coord).async_turn_on()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_requires_confirmation(coordinator_factory, monkeypatch):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    coord.client.battery_settings_details.side_effect = [
+        unlocked_ai_settings(),
+        OSError(),
+        unlocked_ai_settings(),
+        unlocked_ai_settings(),
+        unlocked_ai_settings(),
+    ]
+    switch = DischargeToGridScheduleSwitch(coord)
+    with pytest.raises(ServiceValidationError, match="not applied"):
+        await switch.async_turn_on()
+    assert not switch.is_on
+    coord.client.set_battery_settings_compat.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["storm_guard_profile", "battery_settings_details"])
+async def test_ai_grid_requires_fresh_permissions(coordinator_factory, source):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings(cfg=False))
+    getattr(coord.client, source).side_effect = OSError()
+    with pytest.raises(ServiceValidationError):
+        await ChargeFromGridSwitch(coord).async_turn_on()
+    assert ChargeFromGridSwitch(coord).extra_state_attributes["read_only"]
+    coord.client.accept_battery_settings_disclaimer.assert_not_awaited()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_ignores_conflicting_charge_readback(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    coord.client.storm_guard_profile.side_effect = [
+        unlocked_ai_settings(),
+        unlocked_ai_settings(cfg=False),
+        unlocked_ai_settings(cfg=False),
+    ]
+    conflict = unlocked_ai_settings(cfg=False)
+    conflict["data"]["chargeFromGrid"] = True
+    coord.client.battery_settings_details.side_effect = [
+        unlocked_ai_settings(),
+        conflict,
+        unlocked_ai_settings(cfg=False),
+    ]
+    await ChargeFromGridSwitch(coord).async_turn_off()
+    assert coord.client.battery_settings_details.await_count == 4
+    assert coord.control_updates.updates["charge_from_grid", None].status == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"requestedConfig": {"profile": "self-consumption"}},
+        {"requestedConfigMqtt": {"profile": "self-consumption"}},
+        {"siteProfileStatus": "BATTERY_CHANGE_PENDING"},
+        {"isBatteryChangePending": True},
+        {"chargeFromGrid": True},
+        {
+            "cfgControl": {"show": True, "locked": False, "enabled": True},
+            "chargeFromGrid": True,
+        },
+    ],
+)
+async def test_ai_grid_blocks_queued_or_conflicting_preflight(
+    coordinator_factory, change
+):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings(cfg=False))
+    coord.client.storm_guard_profile.return_value["data"].update(change)
+    with pytest.raises(ServiceValidationError):
+        await ChargeFromGridSwitch(coord).async_turn_on()
+    coord.client.accept_battery_settings_disclaimer.assert_not_awaited()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_waits_for_gateway(coordinator_factory, monkeypatch):
+    coord = coordinator_factory()
+    initial = unlocked_ai_settings()
+    initial["data"]["requestedConfigMqtt"] = {"powerMatchControl": {}}
+    await prepare_ai_grid(coord, initial)
+    pending = unlocked_ai_settings(dtg=True)
+    pending["data"]["requestedConfigMqtt"] = {"pendingGateways": ["pending"]}
+    coord.client.battery_settings_details.side_effect = [
+        initial,
+        pending,
+        unlocked_ai_settings(dtg=True),
+    ]
+    coord.client.storm_guard_profile.side_effect = [
+        deepcopy(initial),
+        unlocked_ai_settings(dtg=True),
+    ]
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    await DischargeToGridScheduleSwitch(coord).async_turn_on()
+    assert coord.client.battery_settings_details.await_count == 4
+    assert coord.control_updates.updates["dtg_schedule", None].status == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke_role", [False, True])
+async def test_ai_grid_rechecks_on_retry(coordinator_factory, revoke_role):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+
+    def dispatch(payload, *, validate_payload, **kwargs):
+        validate_payload(payload)
+        if revoke_role:
+            coord.battery_state._battery_user_is_owner = False
+            coord.battery_state._battery_user_is_installer = None
+        else:
+            coord.battery_state._battery_profile_payload["data"]["dtgControl"][
+                "locked"
+            ] = True
+        validate_payload(payload)
+
+    coord.client.set_battery_settings_compat.side_effect = dispatch
+    with pytest.raises(ServiceValidationError):
+        await DischargeToGridScheduleSwitch(coord).async_turn_on()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_write_error(coordinator_factory):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    coord.client.set_battery_settings_compat.side_effect = ClientResponseError(
+        Mock(), (), status=400
+    )
+    with pytest.raises(ClientResponseError):
+        await ChargeFromGridSwitch(coord).async_turn_off()
+    assert ChargeFromGridSwitch(coord).is_on
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_respects_known_schedule_sync(coordinator_factory, monkeypatch):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    state = coord.battery_state
+    switch = DischargeToGridScheduleSwitch(coord)
+    state._battery_schedules_payload = {
+        "anySchedulePending": True,
+        "cfg": {},
+        "dtg": {},
+        "rbd": {},
+    }
+    assert switch.extra_state_attributes["read_only"]
+    state._battery_schedules_payload["anySchedulePending"] = False
+    assert "read_only" not in switch.extra_state_attributes
+    state._battery_dtg_schedule_status = "pending"
+    assert switch.extra_state_attributes["read_only"]
+    assert "read_only" not in ChargeFromGridSwitch(coord).extra_state_attributes
+    state._battery_dtg_schedule_status = "active"
+    monkeypatch.setattr(BatteryRuntime, "pending_deletion_families", frozenset({"dtg"}))
+    assert switch.extra_state_attributes["read_only"]
+    with pytest.raises(ServiceValidationError):
+        await switch.async_turn_on()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("family", "switch_type"), AI_GRID_SWITCHES)
+async def test_ai_grid_permission_refresh_can_lock_control(
+    coordinator_factory, family, switch_type
+):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings(cfg=False))
+    coord.battery_state._battery_user_is_owner = None
+    coord.client.battery_site_settings = AsyncMock(
+        return_value={
+            "data": {
+                "userDetails": {"isOwner": True},
+                f"{family}Control": {"show": True, "enabled": False, "locked": True},
+            }
+        }
+    )
+    switch = switch_type(coord)
+    with pytest.raises(ServiceValidationError):
+        await switch.async_turn_on()
+    assert coord.battery_write_access_confirmed
+    assert switch.extra_state_attributes["read_only"]
+    coord.client.accept_battery_settings_disclaimer.assert_not_awaited()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_rejects_failed_profile(coordinator_factory):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    coord.client.storm_guard_profile.return_value["success"] = False
+    with pytest.raises(ServiceValidationError):
+        await DischargeToGridScheduleSwitch(coord).async_turn_on()
+    coord.client.set_battery_settings_compat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_control_error_cannot_confirm(coordinator_factory, monkeypatch):
+    coord = coordinator_factory()
+    initial = unlocked_ai_settings()
+    await prepare_ai_grid(coord, initial)
+    failed = unlocked_ai_settings(dtg=True)
+    failed["data"]["dtgControl"]["error"] = "rejected"
+    coord.client.storm_guard_profile.side_effect = [
+        initial,
+        failed,
+        unlocked_ai_settings(dtg=True),
+    ]
+    coord.client.battery_settings_details.side_effect = [
+        deepcopy(initial),
+        unlocked_ai_settings(dtg=True),
+        unlocked_ai_settings(dtg=True),
+    ]
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    await DischargeToGridScheduleSwitch(coord).async_turn_on()
+    assert coord.client.storm_guard_profile.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_ai_grid_rejected_write_cannot_confirm(coordinator_factory):
+    coord = coordinator_factory()
+    await prepare_ai_grid(coord, unlocked_ai_settings())
+    coord.client.set_battery_settings_compat.return_value = {"success": False}
+    with pytest.raises(HomeAssistantError):
+        await ChargeFromGridSwitch(coord).async_turn_off()
+    assert coord.control_updates.updates["charge_from_grid", None].status == "failed"

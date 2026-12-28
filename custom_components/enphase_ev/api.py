@@ -421,6 +421,7 @@ class EnphaseEVClient(MqttStreamSurface):
         self.credential_revision = 0
         self._vpp_ignored_live_token: str | None = None
         self._vpp_credential_diagnostics: dict[str, object] | None = None
+        self.hems_session_renewal: Callable[[int], Awaitable[bool]] | None = None
         self._hems_credential_diagnostics: dict[str, object] | None = None
         self._activation_token: str | None = None
         self.activation_auth_revision = 0
@@ -2035,11 +2036,12 @@ class EnphaseEVClient(MqttStreamSurface):
         payload: dict[str, Any],
         *,
         schedule_type: str = "cfg",
+        on_dispatch: Callable[[], None] | None = None,
     ) -> JsonDict:
         "Update BatteryConfig battery detail settings using a partial payload."
 
         return await api_battery_surface.set_battery_settings(
-            self, payload, schedule_type=schedule_type
+            self, payload, schedule_type=schedule_type, on_dispatch=on_dispatch
         )
 
     async def set_battery_settings_compat(

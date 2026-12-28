@@ -7,10 +7,12 @@ import asyncio
 import time
 
 import pytest
+import aiohttp
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.enphase_ev import control_updates as updates_mod
+from custom_components.enphase_ev.api_client.errors import InvalidPayloadError
 from custom_components.enphase_ev.control_updates import (
     ControlUpdates,
     ControlUpdate,
@@ -961,6 +963,206 @@ async def test_tariff_progress_confirms_only_matching_fresh_values(coordinator_f
     )
     await coord.tariff_runtime.async_refresh(force=True)
     assert update.status == "confirmed"
+
+
+@pytest.fixture
+def grid_charge_switch(coordinator_factory):
+    from custom_components.enphase_ev.switch import ChargeFromGridSwitch
+
+    coord = coordinator_factory()
+    coord._battery_has_encharge = True
+    coord._battery_hide_charge_from_grid = False
+    coord._battery_charge_from_grid = False
+    coord.client.set_battery_settings = AsyncMock(return_value={"message": "success"})
+    coord.client.accept_battery_settings_disclaimer = AsyncMock()
+    coord.client.validate_battery_schedule = AsyncMock(return_value={"isValid": True})
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"chargeFromGrid": False}}
+    )
+    coord.kick_fast = Mock()
+    yield coord, ChargeFromGridSwitch(coord)
+    coord.control_updates.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire_first", [False, True])
+@pytest.mark.parametrize("retry", [False, True])
+async def test_grid_charge_off_replaces_unconfirmed_enable(
+    hass, grid_charge_switch, expire_first, retry
+):
+    coord, switch = grid_charge_switch
+    ledger = coord.control_updates
+    key = ("charge_from_grid", None)
+    await switch.async_turn_on()
+    assert switch.is_on is True
+    assert ledger.status() == "pending"
+    old_tokens = ledger.read_tokens()
+    with pytest.raises(ServiceValidationError, match="awaiting confirmation"):
+        await switch.async_turn_on()
+    if expire_first:
+        async_fire_time_changed(hass, datetime.now(UTC) + timedelta(seconds=601))
+        await hass.async_block_till_done()
+        assert ledger.status() == "unconfirmed"
+        assert switch.is_on is None
+        coord.client.set_battery_settings.assert_awaited_once()
+
+    if retry:
+        coord.client.set_battery_settings.side_effect = TimeoutError
+        with pytest.raises(TimeoutError):
+            await switch.async_turn_off()
+        assert switch.is_on is None
+        assert ledger.status() == "failed"
+        ledger.observe(*key, {"enabled": True}, ledger.read_tokens())
+        assert switch.is_on is True
+        coord.client.set_battery_settings.side_effect = None
+        coord.battery_state._battery_settings_last_write_mono -= 3
+    await switch.async_turn_off()
+    assert [
+        call.args[0]["chargeFromGrid"]
+        for call in coord.client.set_battery_settings.await_args_list
+    ] == ([True, False, False] if retry else [True, False])
+    assert not ledger.observe(*key, {"enabled": True}, old_tokens)
+    assert ledger.attributes()["charge_from_grid"] == {
+        "status": "confirmed",
+        "requested": {"enabled": False},
+        "confirmed": {"enabled": False},
+    }
+    assert switch.is_on is False
+
+
+@pytest.mark.asyncio
+async def test_grid_charge_off_during_enable_readback(grid_charge_switch):
+    coord, switch = grid_charge_switch
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_read():
+        started.set()
+        await release.wait()
+        return {"data": {"chargeFromGrid": True}}
+
+    coord.client.battery_settings_details.side_effect = delayed_read
+    enable = asyncio.create_task(switch.async_turn_on())
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+        coord.client.battery_settings_details.side_effect = None
+        await switch.async_turn_off()
+        coord.client.set_battery_settings.assert_awaited_with({"chargeFromGrid": False})
+    finally:
+        release.set()
+        await enable
+    assert switch.is_on is False
+    assert (
+        coord.control_updates.attributes()["charge_from_grid"]["status"] == "confirmed"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError(),
+        InvalidPayloadError("bad JSON", status=200),
+        aiohttp.ClientResponseError(None, (), status=504),
+    ],
+)
+async def test_grid_charge_lost_enable_response_allows_immediate_off(
+    grid_charge_switch,
+    error,
+):
+    coord, switch = grid_charge_switch
+
+    async def lost_response(payload, *, on_dispatch):
+        on_dispatch()
+        raise error
+
+    coord.client.set_battery_settings.side_effect = lost_response
+    with pytest.raises(type(error)):
+        await switch.async_turn_on()
+    assert switch.is_on is None
+    coord.client.set_battery_settings.side_effect = None
+    await switch.async_turn_off()
+    coord.client.set_battery_settings.assert_awaited_with({"chargeFromGrid": False})
+    assert switch.is_on is False
+
+
+@pytest.mark.asyncio
+async def test_grid_charge_enable_failure_before_dispatch(grid_charge_switch):
+    coord, switch = grid_charge_switch
+    coord.client.set_battery_settings.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        await switch.async_turn_on()
+    assert switch.is_on is False
+    assert coord.control_updates.status() == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire", [True, False])
+async def test_grid_charge_off_waits_for_submission(grid_charge_switch, retire):
+    coord, switch = grid_charge_switch
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def submit(payload, *, on_dispatch=None):
+        if payload["chargeFromGrid"]:
+            on_dispatch()
+            started.set()
+            await release.wait()
+
+    async def stop():
+        if retire:
+            with pytest.raises(ServiceValidationError):
+                await switch.async_turn_off()
+        else:
+            await switch.async_turn_off()
+
+    coord.client.set_battery_settings.side_effect = submit
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        tasks.create_task(switch.async_turn_on())
+        await started.wait()
+        disable = tasks.create_task(stop())
+        await asyncio.sleep(0)
+        assert not disable.done()
+        coord.client.set_battery_settings.assert_awaited_once()
+        if retire:
+            coord.control_updates.cleanup()
+        release.set()
+    if retire:
+        coord.client.set_battery_settings.assert_awaited_once()
+    else:
+        coord.client.set_battery_settings.assert_awaited_with({"chargeFromGrid": False})
+        assert switch.is_on is False
+
+
+@pytest.mark.asyncio
+async def test_grid_charge_runtime_rechecks_settings_before_off(grid_charge_switch):
+    coord, switch = grid_charge_switch
+    await switch.async_turn_on()
+    coord.battery_runtime.settings_read_failed = True
+    # Home Assistant skips unavailable entities. A call already routed to the
+    # coordinator still needs a fresh settings read before it can write.
+    assert not switch.available
+    await coord.async_set_charge_from_grid(False)
+    assert not coord.battery_settings_read_failed
+    coord.client.set_battery_settings.assert_awaited_with({"chargeFromGrid": False})
+
+
+@pytest.mark.asyncio
+async def test_grid_charge_off_rejects_duplicate_pending_off(
+    coordinator_factory,
+):
+    coord = coordinator_factory()
+    ledger = coord.control_updates
+    key = ("charge_from_grid", None)
+    enable = ledger.begin(*key, {"enabled": True}, {}, group="battery_settings")
+    ledger.finish(key, enable)
+    disable = ledger.begin(*key, {"enabled": False}, {}, group="battery_settings")
+    assert enable.cancel_timeout is None
+    ledger.finish(key, disable)
+    assert ledger.switch_value(*key, False) is None
+    with pytest.raises(ServiceValidationError, match="awaiting confirmation"):
+        await coord.async_set_charge_from_grid(False)
+    ledger.cleanup()
 
 
 @pytest.mark.asyncio

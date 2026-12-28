@@ -1799,6 +1799,7 @@ async def set_battery_settings(
     payload: dict[str, Any],
     *,
     schedule_type: str = "cfg",
+    on_dispatch: Callable[[], None] | None = None,
 ) -> JsonDict:
     """Update BatteryConfig battery detail settings using a partial payload."""
     url = f"{BASE_URL}/service/batteryConfig/api/v1/batterySettings/{self._site}"
@@ -1812,6 +1813,7 @@ async def set_battery_settings(
         schedule_type=schedule_type,
         endpoint_family="battery_settings",
         write_intent="battery_settings_update",
+        on_dispatch=on_dispatch,
         supports_mqtt=self._battery_config_supports_mqtt,
     )
 

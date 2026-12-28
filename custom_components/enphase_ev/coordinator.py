@@ -53,7 +53,13 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
-from .availability import expired, family_deadline, family_window, heatpump_deadline
+from .availability import (
+    expired,
+    family_deadline,
+    family_window,
+    heatpump_deadline,
+    refresh_allowance,
+)
 from .cloud_incident import CloudIncident, stale_sources, transient_failure
 from .cloud_retry import (
     ReadCooldown,
@@ -1195,6 +1201,7 @@ class EnphaseCoordinator(
             elif fast_opt is not None:
                 interval = max(interval, fast_interval)
         self._configured_slow_poll_interval = interval
+        self.backup_history_allowance = refresh_allowance(self)
         self.summary = SummaryStore(
             lambda: self.client,
             site_id_getter=lambda: self.site_id,
@@ -1328,6 +1335,9 @@ class EnphaseCoordinator(
         self._ensure_coordinator_runtime("tariff_runtime")
         self._ensure_coordinator_runtime("system_events_runtime")
         self._ensure_coordinator_runtime("vpp_runtime")
+        self.client.hems_session_renewal = (
+            self.vpp_runtime.session_renewal.async_prepare
+        )
         self.cloud_metadata_runtime = CloudMetadataRuntime(self)
         self.inventory_runtime = InventoryRuntime(self, state=self.inventory_state)
         self.discovery_snapshot = DiscoverySnapshotManager(self, self.discovery_state)
@@ -1458,9 +1468,9 @@ class EnphaseCoordinator(
         # Acquisition clocks do not normally define equality. A first success
         # or a return after the entity grace period is a semantic recovery,
         # even when the normalized family measurements have not changed.
-        family_success = cast(
+        family_deadlines = cast(
             "dict[str, datetime]",
-            self.__dict__.setdefault("_published_family_success", {}),
+            self.__dict__.setdefault("_published_family_deadlines", {}),
         )
         battery_health = self._endpoint_family_health.get("battery_status")
         for family, success in (
@@ -1497,16 +1507,17 @@ class EnphaseCoordinator(
         ):
             if not isinstance(success, datetime):
                 continue
-            previous_success = family_success.get(family)
-            window = family_window(self, family)
-            if previous_success is None or success - previous_success >= timedelta(
-                seconds=window
-            ):
+            # Compare against the previous read's deadline. A live interval
+            # change only applies to the newly verified observation.
+            previous_deadline = family_deadlines.get(family)
+            if previous_deadline is None or success >= previous_deadline:
                 key = f"freshness:{family}"
                 self._runtime_publication_revisions[key] = (
                     self._runtime_publication_revisions.get(key, 0) + 1
                 )
-            family_success[family] = success
+            family_deadlines[family] = success + timedelta(
+                seconds=family_window(self, family)
+            )
 
         # Compare the choices shown to entities. A newer observation can
         # replace contradictory scheduler choices without changing the mode.
@@ -2530,6 +2541,8 @@ class EnphaseCoordinator(
         health.last_error = None
         health.last_success_mono = now_mono
         health.last_success_utc = now_utc
+        if family == "battery_backup_history":
+            self.backup_history_allowance = refresh_allowance(self)
         health.cooldown_active = False
         if policy.support_state_on_success or previous_support_state == "suppressed":
             health.support_state = "supported"
@@ -4097,6 +4110,7 @@ class EnphaseCoordinator(
             "charger_feature_flags": charger_feature_flags,
             "charger_support_sources": charger_support_sources,
             "charger_runtime_sources": charger_runtime_sources,
+            "charger_config": self.evse_runtime.charger_config_diagnostics(),
             "charger_transition_history": charger_transition_history,
             "timeseries": self.evse_timeseries_diagnostics(),
         }
@@ -8035,6 +8049,13 @@ class EnphaseCoordinator(
     @property
     def battery_ai_grid_controls_managed(self) -> bool:
         return self.battery_runtime.ai_grid_controls_managed
+
+    def battery_ai_grid_control_read_only(self, family: AIGridControl) -> bool:
+        """Keep AI-managed controls locked unless the site grants an exception."""
+        return (
+            self.battery_ai_optimisation_blocks_writes
+            and not self.battery_runtime.ai_grid_toggle_writable(family)
+        )
 
     def battery_ai_managed_grid_control_state(
         self, family: AIGridControl

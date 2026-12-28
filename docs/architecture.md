@@ -462,6 +462,15 @@ sensor uses the saved setting or the coordinator’s start-current fallback.
 An active safe limit during charging takes precedence in those modes. The
 sensor does not measure the current drawn by the vehicle.
 
+Config-entry diagnostics include `coordinator.evse.charger_config`. Each
+charger's `settings` records the most recent read of `DefaultChargeLevel`,
+`sessionAuthentication` and `rfidSessionAuthentication` in memory. Each
+observation includes its age in seconds and whether the response returned
+the setting. An absent field differs from an explicit `null`. The integration
+keeps only recognized values for `value`, `reqValue` and `status` and redacts
+unexpected content. A requested value does not confirm an applied change.
+Downloading diagnostics makes no additional charger requests.
+
 For chargers with configuration-confirmed Default Charge Level support and an
 explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
 persistent current setting. Charging Current retains its entity ID, but mirrors
@@ -622,6 +631,14 @@ use a distinct stored access token with matching account claims and a future
 expiry. A manager bearer rejected with HTTP 401 permits one such retry unless
 Enphase supplied `Retry-After` or the credentials changed. The retry never
 uses the shared cookie jar to select a bearer or initiates a password login.
+When the access token is absent, expired or identical to the rejected token,
+the read can request a replacement through
+the same isolated session renewal used by VPP, even if VPP is disabled. Both
+share the entry lock, persisted cooldown and suspension. The retry must use a
+different token, including when the manager cookie rotates. A cookie-only login
+retains an unexpired, account-matched access token only when the cookie and
+session ID are unchanged. Otherwise the client clears the old access header
+along with the stored token.
 If the retry also fails with 401, the coordinator counts one failure.
 Enlighten event history and absent energy split responses cannot establish
 HEMS recovery. The `hems_credential_selection` diagnostic describes the last
@@ -940,6 +957,14 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   switch display never supplies readback evidence for telemetry or companion
   settings. Failed, cancelled and timed-out requests release the display
   override. Local schedule drafts, Live Power and AI-managed values bypass it.
+- Outside AI Optimisation, Charge from Grid queues Off behind an in-flight
+  On write and lets it replace an On awaiting confirmation. Other pending
+  battery settings still block writes. The dispatch callback distinguishes a
+  lost response from a preflight failure. Settings reads must recover before
+  a new write.
+  If On times out, the switch shows Unknown because the previous Off reading
+  may be stale. It also stays Unknown while a replacement Off awaits confirmation.
+  Readback confirms the setting, independently of measured battery power.
 - `control_updates.py` tracks command progress separately from entity state and
   availability. `control_values.py` defines readback contracts. Runtime command
   decorators cover entity actions and services at the same boundary; related
@@ -1139,7 +1164,7 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   checking HA's current entry registry prevents late writes after removal.
   Invalid sessions, login walls and identity rejection suspend renewal until
   explicit credential replacement. Failed renewal skips unauthenticated Grid
-  Services calls. No password login, MFA, or 401-driven renewal is introduced.
+  Services calls. Grid Services 401s never initiate renewal, password login or MFA.
   This targets the expired-credential stuck state and cannot resolve every VPP
   authorization failure. On a Grid Services HTTP 401, each read can additionally
   retry once using a distinct existing token with a future JWT expiry and an
@@ -1234,11 +1259,30 @@ Charger reads and writes reuse the accepted per-serial status deadline in
 normal operation and on cached reload. Stop and independent Summary readings
 keep their existing recovery paths. Refresh actions, local editors and
 read-only AI-managed displays retain their individual permission checks.
-Backup history is current for five minutes. After expiry or failure, queries
-ending by the last verified read can still use the saved events. Partial or malformed backup responses preserve the previous
-complete history. System history needs a complete scan to confirm an empty
-range. Firmware entities reject stale version sources. For chargers the
-version source is firmware details, while the catalogue supplies release notes. Weather,
+Backup history has two five-minute checks. Its local cache starts at request
+dispatch and the endpoint policy starts at successful receipt. Both must
+elapse before a normal refresh. Firmware
+catalogue and charger details become eligible after twelve hours and one hour
+respectively. A poll just before cache expiry can leave a full slow interval
+before the next opportunity. Backup history runs in the refresh plan. Firmware
+reads run on listener notifications, which Home Assistant can skip when a
+charger poll returns unchanged data. A skipped notification does not count as
+a firmware check. If notifications stop, the display still expires without
+triggering an extra request.
+Each display allows one slow interval plus 30 seconds for the refresh to
+finish. For backup history the allowance starts five minutes after successful
+receipt. For firmware it starts at cache expiry. Each site retains the allowance
+for that observation until the next successful read. Neither cache hits nor
+changes to polling options renew expired data.
+Request eligibility, retry delays and device measurement deadlines stay unchanged.
+An explicit failure ends the allowance immediately.
+
+After expiry or failure, backup queries ending by the last verified read can
+still use the saved events. A rejected response preserves the complete history
+and records the validation reason in the endpoint's last error without storing
+the rejected payload. System history needs a complete scan to confirm an empty
+range. For chargers the version source is firmware details, while the catalogue
+supplies release notes. Weather,
 tariff periods, event history, confirmed alarms and VPP enrollment retain
 their independent source policies.
 
