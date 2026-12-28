@@ -28,9 +28,12 @@ from .scalar_helpers import mapping_or_empty
 if TYPE_CHECKING:
     from .evse_runtime import EvseRuntime
 
-_AI_MANAGED_GRID_SWITCHES = frozenset(
-    {"charge_from_grid", "cfg_schedule", "dtg_schedule", "rbd_schedule"}
-)
+_AI_MANAGED_GRID_SWITCHES = {
+    "charge_from_grid": "cfg",
+    "cfg_schedule": "cfg_schedule",
+    "dtg_schedule": "dtg",
+    "rbd_schedule": "rbd",
+}
 CONFIRMATION_WINDOW_S = 600.0
 FAILURE_DISPLAY_S = 600.0
 _P = ParamSpec("_P")
@@ -655,6 +658,10 @@ def tracked_control(
                 and "enabled" in arguments
                 and getattr(coord, "battery_ai_optimisation_blocks_writes", False)
                 is True
+                and coord is not None
+                and coord.battery_ai_grid_control_read_only(
+                    _AI_MANAGED_GRID_SWITCHES[control]
+                )
             ):
                 return await invoke()
             requested = requested_control_values(

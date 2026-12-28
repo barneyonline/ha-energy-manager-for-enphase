@@ -4107,6 +4107,7 @@ class EnphaseCoordinator(
             "charger_feature_flags": charger_feature_flags,
             "charger_support_sources": charger_support_sources,
             "charger_runtime_sources": charger_runtime_sources,
+            "charger_config": self.evse_runtime.charger_config_diagnostics(),
             "charger_transition_history": charger_transition_history,
             "timeseries": self.evse_timeseries_diagnostics(),
         }
@@ -8045,6 +8046,13 @@ class EnphaseCoordinator(
     @property
     def battery_ai_grid_controls_managed(self) -> bool:
         return self.battery_runtime.ai_grid_controls_managed
+
+    def battery_ai_grid_control_read_only(self, family: AIGridControl) -> bool:
+        """Keep AI-managed controls locked unless the site grants an exception."""
+        return (
+            self.battery_ai_optimisation_blocks_writes
+            and not self.battery_runtime.ai_grid_toggle_writable(family)
+        )
 
     def battery_ai_managed_grid_control_state(
         self, family: AIGridControl

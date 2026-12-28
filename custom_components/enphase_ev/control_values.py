@@ -265,6 +265,14 @@ def requested_control_values(
         result["mode"] = coord._normalize_grid_mode_value(arguments["mode"])
     if control in BATTERY_PROFILE_CONTROLS:
         result["profile_ready"] = True
+    if (
+        control == "dtg_schedule"
+        and "enabled" in arguments
+        and getattr(coord, "battery_ai_optimisation_active", False) is True
+    ):
+        # AI discharge is a master toggle. The setter checks any known pending
+        # schedules, but confirmation does not require a schedule inventory.
+        return result
     if control.endswith("_schedule"):
         for key in ("start", "end"):
             if key in result:
@@ -584,7 +592,7 @@ def schedule_summary_settled(report: dict[str, Any]) -> bool:
     )
 
 
-def _schedule_ready(
+def schedule_ready(
     schedule_type: str,
     status: object,
     pending_deletions: frozenset[str],
@@ -624,7 +632,7 @@ def _schedule_feedback(
             if key in fields:
                 result[key] = fields[key]
         status = detail.get("scheduleStatus") or payload.get("scheduleStatus")
-        result["schedule_ready"] = _schedule_ready(
+        result["schedule_ready"] = schedule_ready(
             prefix, status, coord.battery_runtime.pending_deletion_families, data
         )
         return result
@@ -727,7 +735,7 @@ def _schedule_inventory_feedback(
             continue
         valid_inventory = True
         family_status = str(family.get("scheduleStatus", "")).strip().lower()
-        family_ready = _schedule_ready(
+        family_ready = schedule_ready(
             schedule_type, family_status, pending_deletions, data
         )
         if family_ready:

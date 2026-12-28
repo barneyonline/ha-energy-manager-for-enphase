@@ -462,6 +462,15 @@ sensor uses the saved setting or the coordinator’s start-current fallback.
 An active safe limit during charging takes precedence in those modes. The
 sensor does not measure the current drawn by the vehicle.
 
+Config-entry diagnostics include `coordinator.evse.charger_config`. Each
+charger's `settings` records the most recent read of `DefaultChargeLevel`,
+`sessionAuthentication` and `rfidSessionAuthentication` in memory. Each
+observation includes its age in seconds and whether the response returned
+the setting. An absent field differs from an explicit `null`. The integration
+keeps only recognized values for `value`, `reqValue` and `status` and redacts
+unexpected content. A requested value does not confirm an applied change.
+Downloading diagnostics makes no additional charger requests.
+
 For chargers with configuration-confirmed Default Charge Level support and an
 explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
 persistent current setting. Charging Current retains its entity ID, but mirrors
@@ -940,10 +949,11 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   switch display never supplies readback evidence for telemetry or companion
   settings. Failed, cancelled and timed-out requests release the display
   override. Local schedule drafts, Live Power and AI-managed values bypass it.
-- Charge from Grid serializes Off behind an in-flight On write and lets it
-  replace an On awaiting confirmation. Other pending battery settings still
-  block writes. The dispatch callback distinguishes a lost response from a
-  preflight failure. A failed settings read must recover before a new write.
+- Outside AI Optimisation, Charge from Grid queues Off behind an in-flight
+  On write and lets it replace an On awaiting confirmation. Other pending
+  battery settings still block writes. The dispatch callback distinguishes a
+  lost response from a preflight failure. Settings reads must recover before
+  a new write.
   If On times out, the switch shows Unknown because the previous Off reading
   may be stale. It also stays Unknown while a replacement Off awaits confirmation.
   Readback confirms the setting, independently of measured battery power.
