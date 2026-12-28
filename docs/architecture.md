@@ -11,8 +11,10 @@ the next poll could miss the five-minute cache deadline. The renewal window
 allows one slow interval plus 15 seconds for latency, including when
 charging stops during a fast poll. Readings younger than 15 seconds are
 reused during refresh bursts. For slow intervals of at least
-285 seconds, a targeted authentication read runs 270 seconds after acquisition.
-It shares in-flight lookups with regular polls and leaves the site update
+285 seconds, targeted authentication and Charge Mode reads run 270 seconds
+after each successful acquisition. Changing the interval recalculates their
+deadlines from the original observations, even when switching to a shorter
+interval. These reads share in-flight lookups with regular polls and leave the site update
 interval unchanged. Control checks still require a successful readback
 within five minutes. A slow or failed renewal can still cause a gap.
 
@@ -28,7 +30,7 @@ seconds) and a regular poll. Longer provider Retry-After deadlines take
 precedence. A preference failure degrades scheduler health while other
 scheduler endpoints remain independent. Diagnostics count affected chargers
 in `scheduler.chargers_awaiting_preference` and report the remaining wait in
-`evse.charger_runtime_sources[].sources.preference_retry_in_seconds`. Reload preserves the retry deadline.
+`evse.charger_runtime_sources[].sources.preference_retry_in_seconds`. Reload preserves the retry deadline and reschedules a pending retry if it would otherwise fall before the next slow poll.
 Removing the charger clears it.
 
 Charger Status and Electrical Phase allow up to 15 seconds for the next

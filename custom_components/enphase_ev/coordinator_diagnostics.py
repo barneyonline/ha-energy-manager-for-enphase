@@ -1240,7 +1240,7 @@ class CoordinatorDiagnostics:
             if metrics.get(available_key) is False
         ]
         if (
-            coord.evse_runtime.capture_charge_mode_cooldowns()
+            coord.evse_runtime.chargers_awaiting_preference
             and "scheduler" not in degraded_services
         ):
             degraded_services.append("scheduler")

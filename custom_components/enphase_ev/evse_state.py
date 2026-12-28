@@ -12,6 +12,14 @@ type PayloadRecords = list[PayloadMap]
 type PayloadMapByKey = dict[str, PayloadMap]
 
 
+@dataclass(frozen=True, slots=True)
+class RfidReadback:
+    """A settled RFID value whose companion app setting is still pending."""
+
+    enabled: bool
+    deadline: float
+
+
 @dataclass(slots=True)
 class EVSEState:
     _charge_mode_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
@@ -27,7 +35,7 @@ class EVSEState:
     _auth_settings_cache: dict[
         str, tuple[bool | None, bool | None, bool, bool, float]
     ] = field(default_factory=dict)
-    _rfid_auth_deadlines: dict[str, float] = field(default_factory=dict)
+    _rfid_readbacks: dict[str, RfidReadback] = field(default_factory=dict)
     _auth_read_failures: dict[str, AuthReadFailure] = field(default_factory=dict)
     _app_auth_pending: dict[str, tuple[bool, float]] = field(default_factory=dict)
     _last_charging: dict[str, bool] = field(default_factory=dict)
@@ -50,7 +58,7 @@ class EVSEState:
             self._charger_config_cache,
             self._charger_config_backoff_until,
             self._auth_settings_cache,
-            self._rfid_auth_deadlines,
+            self._rfid_readbacks,
             self._auth_read_failures,
             self._app_auth_pending,
             self._last_charging,
