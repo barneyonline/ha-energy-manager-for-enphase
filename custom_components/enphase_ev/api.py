@@ -2035,11 +2035,12 @@ class EnphaseEVClient(MqttStreamSurface):
         payload: dict[str, Any],
         *,
         schedule_type: str = "cfg",
+        on_dispatch: Callable[[], None] | None = None,
     ) -> JsonDict:
         "Update BatteryConfig battery detail settings using a partial payload."
 
         return await api_battery_surface.set_battery_settings(
-            self, payload, schedule_type=schedule_type
+            self, payload, schedule_type=schedule_type, on_dispatch=on_dispatch
         )
 
     async def set_battery_settings_compat(

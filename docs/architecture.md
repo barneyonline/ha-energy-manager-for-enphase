@@ -949,6 +949,14 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   switch display never supplies readback evidence for telemetry or companion
   settings. Failed, cancelled and timed-out requests release the display
   override. Local schedule drafts, Live Power and AI-managed values bypass it.
+- Outside AI Optimisation, Charge from Grid queues Off behind an in-flight
+  On write and lets it replace an On awaiting confirmation. Other pending
+  battery settings still block writes. The dispatch callback distinguishes a
+  lost response from a preflight failure. Settings reads must recover before
+  a new write.
+  If On times out, the switch shows Unknown because the previous Off reading
+  may be stale. It also stays Unknown while a replacement Off awaits confirmation.
+  Readback confirms the setting, independently of measured battery power.
 - `control_updates.py` tracks command progress separately from entity state and
   availability. `control_values.py` defines readback contracts. Runtime command
   decorators cover entity actions and services at the same boundary; related

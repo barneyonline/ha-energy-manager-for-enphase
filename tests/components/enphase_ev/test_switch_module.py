@@ -2830,7 +2830,10 @@ async def test_switch_shows_only_its_own_pending_toggle(
     assert entity.is_on is target
     assert tracker.attributes(serial)[control]["confirmed"] == actual
     callbacks[0](None)
-    assert entity.is_on is not target
+    if control == "charge_from_grid" and target:
+        assert entity.is_on is None
+    else:
+        assert entity.is_on is not target
     assert tracker.status(serial) == "unconfirmed"
     tracker.observe(*key, requested, tracker.read_tokens())
     assert update.status == "confirmed"
