@@ -79,6 +79,7 @@ from .control_values import (
     requested_control_values,
     schedule_details,
     schedule_family_enabled,
+    schedule_ready,
 )
 from .control_updates import (
     ControlUpdate,
@@ -491,6 +492,97 @@ class BatteryRuntime:
                 "rbd": self._visible_grid_toggle(state._battery_rbd_control),
             }[family]
         return cast(bool | None, getattr(self._ai_optimisation_settings, family))
+
+    def _ai_grid_reading(
+        self, payload: object, family: AIGridControl, *, settings: bool = False
+    ) -> bool | None:
+        """Accept only explicit toggle evidence from an idle AI response."""
+        data = self.battery_settings_data(payload) or {}
+        control = data.get(f"{family}Control")
+        if (
+            self._schedule_response_failed(payload)
+            or self._configured_profile_key(data.get("profile")) != "ai_optimisation"
+            or data.get("siteProfileStatus", "READY") != "READY"
+            or any(
+                data.get(key, False) is not False
+                for key in ("systemTask", "isBatteryChangePending", "drEventActive")
+            )
+            or not isinstance(control, dict)
+            or control.get("show") is not True
+            or control.get("locked") is not False
+        ):
+            return None
+        for key in ("requestedConfig", "requestedConfigMqtt"):
+            requests = data.get(key, {})
+            # Idle sites can return an empty powerMatchControl placeholder.
+            if not isinstance(requests, dict) or any(
+                value not in ({}, []) for value in requests.values()
+            ):
+                return None
+        enabled = control.get("enabled")
+        if not isinstance(enabled, bool) or (
+            family == "cfg"
+            and data.get("chargeFromGrid", None if settings else enabled) is not enabled
+        ):
+            return None
+        return enabled
+
+    def ai_grid_toggle_writable(self, family: AIGridControl) -> bool:
+        """Require independent, current permission from both AI responses."""
+        coord = self.coordinator
+        state = self.battery_state
+        if (
+            family not in ("cfg", "dtg")
+            or not self.ai_optimisation_active
+            or coord.battery_profile != "ai_optimisation"
+            or coord.battery_live_profile not in (None, "ai_optimisation")
+            or coord.battery_profile_pending
+            or state._battery_backend_profile_update_pending
+            or state._battery_profile_write_lock.locked()
+            or coord.battery_settings_read_failed
+            or coord.battery_system_task
+            or (
+                coord.battery_user_is_owner is False
+                and coord.battery_user_is_installer is False
+            )
+        ):
+            return False
+        for source, ttl in (
+            ("storm_guard", STORM_GUARD_CACHE_TTL),
+            ("battery_settings", BATTERY_SETTINGS_CACHE_TTL),
+        ):
+            last = coord.endpoint_family_last_success_mono(source)
+            if (
+                last is None
+                or self.health.endpoint_family_failed(source)
+                or time.monotonic() - last >= ttl
+            ):
+                return False
+        # Site settings can refresh account access and lock a control after
+        # the two AI reads, including while preparing a write.
+        current = (
+            state._battery_cfg_control
+            if family == "cfg"
+            else state._battery_dtg_control
+        )
+        enabled = self.ai_managed_grid_control_state(family)
+        return (
+            enabled is not None
+            and current is not None
+            and current.locked is False
+            and self._visible_grid_toggle(current) is enabled
+            and self._ai_grid_reading(state._battery_profile_payload, family) is enabled
+            and self._ai_grid_reading(
+                state._battery_settings_payload, family, settings=True
+            )
+            is enabled
+            and schedule_ready(
+                family,
+                getattr(state, self._battery_schedule_status_attr(family)),
+                self.pending_deletion_families,
+                state._battery_schedules_payload or {},
+            )
+        )
 
     def _reported_cfg_schedule(
         self, control: BatteryControlCapability | None, data: Mapping[str, object]
@@ -4667,6 +4759,26 @@ class BatteryRuntime:
         if schedule_type in {"cfg", "dtg", "rbd"}:
             self.assert_ai_managed_settings_writable()
 
+    def _raise_battery_settings_auth_error(
+        self, err: aiohttp.ClientResponseError
+    ) -> None:
+        if err.status == HTTPStatus.FORBIDDEN:
+            self._raise_validation(
+                "battery_settings_update_forbidden",
+                message=(
+                    "Battery settings update was rejected by Enphase "
+                    "(HTTP 403 Forbidden)."
+                ),
+            )
+        if err.status == HTTPStatus.UNAUTHORIZED:
+            self._raise_validation(
+                "battery_settings_update_unauthorized",
+                message=(
+                    "Battery settings update could not be authenticated. "
+                    "Reauthenticate and try again."
+                ),
+            )
+
     async def async_apply_battery_settings(
         self,
         payload: dict[str, object],
@@ -4689,22 +4801,7 @@ class BatteryRuntime:
             try:
                 await coord.client.set_battery_settings(payload)
             except aiohttp.ClientResponseError as err:
-                if err.status == HTTPStatus.FORBIDDEN:
-                    self._raise_validation(
-                        "battery_settings_update_forbidden",
-                        message=(
-                            "Battery settings update was rejected by Enphase "
-                            "(HTTP 403 Forbidden)."
-                        ),
-                    )
-                if err.status == HTTPStatus.UNAUTHORIZED:
-                    self._raise_validation(
-                        "battery_settings_update_unauthorized",
-                        message=(
-                            "Battery settings update could not be authenticated. "
-                            "Reauthenticate and try again."
-                        ),
-                    )
+                self._raise_battery_settings_auth_error(err)
                 raise
         self.invalidate_settings_control_observations()
         self.parse_battery_settings_payload(
@@ -4760,22 +4857,7 @@ class BatteryRuntime:
                         strip_devices=strip_devices,
                     )
             except aiohttp.ClientResponseError as err:
-                if err.status == HTTPStatus.FORBIDDEN:
-                    self._raise_validation(
-                        "battery_settings_update_forbidden",
-                        message=(
-                            "Battery settings update was rejected by Enphase "
-                            "(HTTP 403 Forbidden)."
-                        ),
-                    )
-                if err.status == HTTPStatus.UNAUTHORIZED:
-                    self._raise_validation(
-                        "battery_settings_update_unauthorized",
-                        message=(
-                            "Battery settings update could not be authenticated. "
-                            "Reauthenticate and try again."
-                        ),
-                    )
+                self._raise_battery_settings_auth_error(err)
                 raise
         self.invalidate_settings_control_observations()
         self.parse_battery_settings_payload(
@@ -7771,6 +7853,88 @@ class BatteryRuntime:
         coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
         await coord.async_request_refresh()
 
+    async def _async_refresh_ai_grid_toggle(
+        self, family: AIGridControl, *, target: bool | None = None
+    ) -> bool:
+        """Only poll Profile for confirmation once Settings reports the target."""
+        if not await self.async_refresh_battery_settings(force=True):
+            return False
+        if (
+            target is not None
+            and self._ai_grid_reading(
+                self.battery_state._battery_settings_payload, family, settings=True
+            )
+            is not target
+        ):
+            return False
+        return await self.async_refresh_storm_guard_profile(
+            force=True
+        ) and self.ai_grid_toggle_writable(family)
+
+    async def _async_set_ai_grid_toggle(
+        self, family: AIGridControl, enabled: bool
+    ) -> None:
+        """Change only the AI master toggle, never a schedule or profile."""
+        coord = self.coordinator
+        state = self.battery_state
+        refreshed = await self._async_refresh_ai_grid_toggle(family)
+
+        def validate_write(_payload: Mapping[str, object]) -> None:
+            if (
+                not refreshed
+                or not coord.runtime_active
+                or not coord.battery_write_access_confirmed
+                or not self.ai_grid_toggle_writable(family)
+            ):
+                self._raise_validation(
+                    "battery_settings_updates_unavailable",
+                    message="Battery settings updates are unavailable.",
+                )
+
+        if refreshed:
+            await self.async_assert_battery_settings_write_allowed()
+        async with state._battery_settings_write_lock:
+            validate_write({})
+            payload: dict[str, object]
+            if family == "cfg":
+                payload = {"chargeFromGrid": enabled}
+                if enabled:
+                    await self._async_accept_charge_from_grid_disclaimer()
+                    validate_write(payload)
+                    payload["acceptedItcDisclaimer"] = True
+            else:
+                payload = {"dtgControl": {"enabled": enabled}}
+            state._battery_settings_last_write_mono = time.monotonic()
+            try:
+                response = await coord.client.set_battery_settings_compat(
+                    payload,
+                    schedule_type=family,
+                    partial_payload_only=True,
+                    validate_payload=validate_write,
+                )
+            except aiohttp.ClientResponseError as err:
+                self._raise_battery_settings_auth_error(err)
+                raise
+            self._require_schedule_write_success(response)
+            self.invalidate_settings_control_observations()
+            state._battery_settings_cache_until = None
+            state._storm_guard_cache_until = None
+            coord.kick_fast(FAST_TOGGLE_POLL_HOLD_S)
+            for attempt in range(4):
+                if (
+                    await self._async_refresh_ai_grid_toggle(family, target=enabled)
+                    and self.ai_managed_grid_control_state(family) is enabled
+                ):
+                    self.clear_battery_settings_write_pending()
+                    return
+                if attempt < 3:
+                    await asyncio.sleep(0.75)
+        self._raise_validation(
+            "schedule_toggle_not_applied",
+            placeholders=self._schedule_label_placeholders(family),
+            message=f"{self._battery_schedule_label(family)} toggle was not applied by Enphase.",
+        )
+
     @tracked_control(
         "charge_from_grid", arguments=("enabled",), group="battery_settings"
     )
@@ -7780,6 +7944,9 @@ class BatteryRuntime:
             "Charge from grid setting is unavailable.",
             unavailable_key="charge_from_grid_unavailable",
         )
+        if self.ai_grid_toggle_writable("cfg"):
+            await self._async_set_ai_grid_toggle("cfg", enabled)
+            return
         if (
             self.ai_optimisation_blocks_writes
             or not coord.charge_from_grid_control_available
@@ -8821,6 +8988,9 @@ class BatteryRuntime:
 
     @tracked_control("dtg_schedule", arguments=("enabled",), group="battery_settings")
     async def async_set_discharge_to_grid_schedule_enabled(self, enabled: bool) -> None:
+        if self.ai_grid_toggle_writable("dtg"):
+            await self._async_set_ai_grid_toggle("dtg", enabled)
+            return
         await self._async_set_schedule_family_enabled("dtg", enabled)
 
     @tracked_control(
