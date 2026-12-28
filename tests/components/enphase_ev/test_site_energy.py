@@ -4030,7 +4030,7 @@ async def test_site_energy_sensor_attributes(hass, coordinator_factory):
     sensor.hass = hass
     sensor.entity_id = "sensor.enphase_sensor"
     await sensor.async_added_to_hass()
-    assert sensor.available is True
+    assert not sensor.available  # Historical baseline survives expiry.
     assert sensor.native_value == pytest.approx(1.23)
     attrs = sensor.extra_state_attributes
     assert attrs["last_reset_at"] == "2024-01-03T00:00:00+00:00"
@@ -6186,7 +6186,7 @@ async def test_site_energy_sensor_restoration(monkeypatch, hass, coordinator_fac
     sensor.async_get_last_state = AsyncMock(return_value=LastState())
     await sensor.async_added_to_hass()
     assert sensor.native_value == pytest.approx(2.5)
-    assert sensor.available is True
+    assert not sensor.available  # Legacy restore has no verification time.
     assert sensor.extra_state_attributes["last_reset_at"].startswith("2024-02-01")
 
     # flow data as dict should be returned verbatim
@@ -6238,7 +6238,7 @@ async def test_site_energy_sensor_restoration(monkeypatch, hass, coordinator_fac
     sensor3.async_get_last_extra_data = AsyncMock(return_value=None)
     await sensor3.async_added_to_hass()
     sensor3._restored_value = 1.5
-    assert sensor3.available is True
+    assert not sensor3.available
 
     class BadFlow(SiteEnergyFlow):
         def __getattribute__(self, name):
@@ -6251,6 +6251,7 @@ async def test_site_energy_sensor_restoration(monkeypatch, hass, coordinator_fac
     }
     assert sensor3._flow_data() == {
         "value_kwh": None,
+        "lifetime_sample_accepted": True,
         "bucket_count": 0,
         "fields_used": [],
         "start_date": None,
@@ -6323,6 +6324,7 @@ async def test_grid_export_sensor_preserves_statistics_across_composition_migrat
         interval_minutes=60,
         legacy_offset_kwh=16.255,
     )
+    sensor._process_energy_report()
 
     assert sensor.native_value == pytest.approx(10.1)
     restore_data = sensor.extra_restore_state_data
@@ -6341,6 +6343,7 @@ async def test_grid_export_sensor_preserves_statistics_across_composition_migrat
         interval_minutes=60,
         legacy_offset_kwh=0.7,
     )
+    sensor._process_energy_report()
 
     assert sensor.native_value == pytest.approx(1.0)
     restore_data = sensor.extra_restore_state_data
@@ -6381,8 +6384,13 @@ async def test_site_energy_restored_baseline_allows_resets(
     sensor.async_get_last_extra_data = AsyncMock(return_value=None)
     await sensor.async_added_to_hass()
     coord.energy.site_energy = {
-        "grid_export": {"value_kwh": current, "last_reset_at": reset_at}
+        "grid_export": {
+            "last_report_date": energy_mod.dt_util.utcnow(),
+            "value_kwh": current,
+            "last_reset_at": reset_at,
+        }
     }
+    sensor._process_energy_report()
     assert sensor.native_value == expected
     assert sensor.extra_restore_state_data.native_value == expected
     assert sensor.extra_state_attributes["last_reset_at"] == (reset_at or "old-reset")
@@ -6478,10 +6486,19 @@ async def test_grid_export_offline_reset_uses_raw_composition_baseline(
     )
     await sensor.async_added_to_hass()
     coord.energy.site_energy = {
-        "grid_export": {"value_kwh": raw_value, "start_date": start_date}
+        "grid_export": {
+            "last_report_date": energy_mod.dt_util.utcnow(),
+            "value_kwh": raw_value,
+            "start_date": start_date,
+        }
     }
+    sensor._process_energy_report()
     if attributes_first:
-        assert sensor.extra_state_attributes == {}
+        assert sensor.extra_state_attributes == {
+            "sampled_at_utc": coord.energy.site_energy["grid_export"][
+                "last_report_date"
+            ].isoformat()
+        }
     assert sensor.native_value == expected
     assert sensor.native_value == expected
     assert (
@@ -6489,8 +6506,10 @@ async def test_grid_export_offline_reset_uses_raw_composition_baseline(
         == expected_offset
     )
     coord.energy.site_energy["grid_export"]["value_kwh"] = next_raw
+    sensor._process_energy_report()
     assert sensor.native_value == pytest.approx(expected + 0.01)
     coord.energy.site_energy = {}
+    sensor._process_energy_report()
     assert sensor.native_value == pytest.approx(expected + 0.01)
 
 
@@ -6512,7 +6531,13 @@ async def test_site_energy_nonfinite_restore_is_ignored(
     await sensor.async_added_to_hass()
     assert sensor.native_value is None
     assert sensor.available is False
-    coord.energy.site_energy = {"grid_export": {"value_kwh": 100.0}}
+    coord.energy.site_energy = {
+        "grid_export": {
+            "last_report_date": energy_mod.dt_util.utcnow(),
+            "value_kwh": 100.0,
+        }
+    }
+    sensor._process_energy_report()
     assert sensor.native_value == 100.0
 
 
@@ -6544,6 +6569,7 @@ async def test_grid_export_invalid_flow_preserves_offset_across_restart(
     coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(
         {"solar_grid": [invalid], "start_date": "2026-10-02"}
     )
+    sensor._process_energy_report()
     if attributes_first:
         assert sensor.extra_state_attributes == {}
     assert sensor.native_value == 100.0
@@ -6570,16 +6596,26 @@ async def test_grid_export_invalid_flow_preserves_offset_across_restart(
     await restarted.async_added_to_hass()
     restarted_coord.energy.site_energy, _ = (
         restarted_coord.energy._aggregate_site_energy(
-            {"solar_grid": [60_000], "start_date": "2026-10-02"}
+            {
+                "last_report_date": energy_mod.dt_util.utcnow().timestamp(),
+                "solar_grid": [60_000],
+                "start_date": "2026-10-02",
+            }
         )
     )
+    restarted._process_energy_report()
     assert restarted.native_value == 60.0
     assert restarted.extra_restore_state_data.as_dict()["composition_offset_kwh"] == 0.0
     restarted_coord.energy.site_energy, _ = (
         restarted_coord.energy._aggregate_site_energy(
-            {"solar_grid": [60_010], "start_date": "2026-10-02"}
+            {
+                "last_report_date": energy_mod.dt_util.utcnow().timestamp(),
+                "solar_grid": [60_010],
+                "start_date": "2026-10-02",
+            }
         )
     )
+    restarted._process_energy_report()
     assert restarted.native_value == 60.01
 
 
@@ -6602,11 +6638,19 @@ async def test_site_energy_nonfinite_sample_preserves_valid_baseline(
     coord.energy.site_energy, _ = coord.energy._aggregate_site_energy(
         {"solar_grid": [invalid]}
     )
+    sensor._process_energy_report()
     assert sensor.native_value == 100.0
     assert sensor.extra_restore_state_data.native_value == 100.0
     coord.energy.site_energy = {}
+    sensor._process_energy_report()
     assert sensor.native_value == 100.0
-    coord.energy.site_energy = {"grid_export": {"value_kwh": 100.01}}
+    coord.energy.site_energy = {
+        "grid_export": {
+            "last_report_date": energy_mod.dt_util.utcnow(),
+            "value_kwh": 100.01,
+        }
+    }
+    sensor._process_energy_report()
     assert sensor.native_value == 100.01
 
 
@@ -6697,6 +6741,7 @@ async def test_grid_export_sensor_clears_offset_after_offline_lifetime_reset(
     restore_data = sensor.extra_restore_state_data
     assert restore_data is not None
     assert restore_data.as_dict() == {
+        "last_verified_utc": "2026-08-03T00:00:00+00:00",
         "native_value": 1.0,
         "native_unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
         "composition_offset_kwh": 0.0,
@@ -6738,6 +6783,7 @@ async def test_new_grid_export_sensor_uses_full_composite_total(
     restore_data = sensor.extra_restore_state_data
     assert restore_data is not None
     assert restore_data.as_dict() == {
+        "last_verified_utc": "2026-08-02T00:00:00+00:00",
         "native_value": 26.11,
         "native_unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
         "composition_offset_kwh": 0.0,
@@ -6757,7 +6803,11 @@ async def test_grid_export_zero_channels_finalize_migration_before_first_export(
 ) -> None:
     coord = coordinator_factory()
     zero_flows, _meta = coord.energy._aggregate_site_energy(  # noqa: SLF001
-        {"solar_grid": [0, 0], "battery_grid": [0, 0]}
+        {
+            "last_report_date": energy_mod.dt_util.utcnow().timestamp(),
+            "solar_grid": [0, 0],
+            "battery_grid": [0, 0],
+        }
     )
     coord.energy.site_energy = zero_flows
     sensor = EnphaseSiteEnergySensor(
@@ -6782,11 +6832,17 @@ async def test_grid_export_zero_channels_finalize_migration_before_first_export(
     assert restore_data.as_dict()["composition_migration_checked"] is True
 
     export_flows, _meta = coord.energy._aggregate_site_energy(  # noqa: SLF001
-        {"solar_grid": [0, 0], "battery_grid": [8000, 8180]}
+        {
+            "last_report_date": energy_mod.dt_util.utcnow().timestamp(),
+            "solar_grid": [0, 0],
+            "battery_grid": [8000, 8180],
+        }
     )
     coord.energy.site_energy = export_flows
+    sensor._process_energy_report()
 
     assert sensor.native_value == pytest.approx(16.18)
+    await sensor.async_will_remove_from_hass()
 
 
 @pytest.mark.asyncio
@@ -6806,6 +6862,7 @@ async def test_site_energy_sensor_restore_data_round_trip(
     stored = source.extra_restore_state_data
     assert stored is not None
     assert stored.as_dict() == {
+        "last_verified_utc": None,
         "native_value": 10.1,
         "native_unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
         "composition_offset_kwh": 16.18,
@@ -6833,10 +6890,12 @@ async def test_site_energy_sensor_restore_data_round_trip(
     non_export._restored_value = 2.5  # noqa: SLF001
     non_export_stored = non_export.extra_restore_state_data
     assert non_export_stored is not None
-    assert non_export_stored.as_dict() == {
-        "native_value": 2.5,
-        "native_unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
-    }
+    assert non_export_stored.as_dict()["native_value"] == 2.5
+    assert (
+        non_export_stored.as_dict()["native_unit_of_measurement"]
+        == UnitOfEnergy.KILO_WATT_HOUR
+    )
+    assert non_export_stored.as_dict()["last_verified_utc"] is None
 
 
 def test_site_energy_restore_data_handles_invalid_payloads() -> None:
@@ -6847,6 +6906,7 @@ def test_site_energy_restore_data_handles_invalid_payloads() -> None:
         "composition_offset_reset_at": None,
         "composition_source_start_date": None,
         "composition_migration_checked": False,
+        "last_verified_utc": None,
     }
     assert _SiteEnergyRestoreData.from_dict(
         {
@@ -6862,6 +6922,7 @@ def test_site_energy_restore_data_handles_invalid_payloads() -> None:
         "composition_offset_reset_at": None,
         "composition_source_start_date": None,
         "composition_migration_checked": False,
+        "last_verified_utc": None,
     }
     assert (
         _SiteEnergyRestoreData.from_dict(
@@ -6939,10 +7000,16 @@ def test_site_energy_sensor_available_not_gated_by_envoy(coordinator_factory) ->
     coord.inventory_view.has_type_for_entities = lambda _type_key: False
     coord.last_update_success = True
     coord.last_success_utc = None
-    coord.energy.site_energy = {"grid_import": {"value_kwh": 1.0}}
+    coord.energy.site_energy = {
+        "grid_import": {
+            "value_kwh": 1.0,
+            "last_report_date": energy_mod.dt_util.utcnow(),
+        }
+    }
     sensor = EnphaseSiteEnergySensor(
         coord, "grid_import", "site_grid_import", "Grid Import"
     )
+    sensor._process_energy_report()
     assert sensor.available is True
 
 
@@ -8547,12 +8614,46 @@ def _site_daily_report(coord, sensor, minute, day, **extra):
 
 
 def _process_daily_value(sensor):
-    sensor._process_daily_report()
+    sensor._process_energy_report()
     return sensor.native_value
 
 
 def _consumption_report(coord, sensor, minute, values, day=11, **extra):
     return _site_daily_report(coord, sensor, minute, day, consumption=values, **extra)
+
+
+@pytest.mark.parametrize("rejected", [[0, 0], [89000, 10000]])
+def test_guarded_consumption_does_not_renew_total(
+    coordinator_factory, monkeypatch, rejected
+):
+    now = datetime(2026, 12, 11, 9, tzinfo=timezone.utc)
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    sensor = EnphaseSiteEnergySensor(coord, "consumption", "consumption", "Consumption")
+    assert _consumption_report(coord, sensor, 0, [90000, 10000]) == 100
+    assert sensor.available
+
+    accepted = now.isoformat()
+    now += timedelta(minutes=5)
+    assert _consumption_report(coord, sensor, 5, rejected, interval_minutes=5) == 100
+    assert sensor.available
+    attrs = sensor.extra_state_attributes
+    assert attrs["using_stale"]
+    assert attrs["sampled_at_utc"] == attrs["last_verified_utc"] == accepted
+    now += timedelta(minutes=25)
+    flow = coord.energy.site_energy["consumption"]
+    assert not flow.lifetime_sample_accepted
+    assert flow.power_sample_error == (
+        "zero_lifetime_dropout" if not any(rejected) else None
+    )
+    assert not sensor.available
+
+    # A comparable daily report can independently verify the retained total.
+    now += timedelta(minutes=5)
+    assert _consumption_report(coord, sensor, 35, [89000, 10000]) == 100
+    assert not coord.energy.site_energy["consumption"].lifetime_sample_accepted
+    assert sensor.available
 
 
 @pytest.fixture
@@ -9060,10 +9161,11 @@ async def test_enphase_daily_reset_keeps_processing_pending_reports(
         coord.energy.site_energy = {
             "consumption": {
                 "value_kwh": value / 1000,
+                "last_report_date": datetime(2026, 12, 11, 9, 5, tzinfo=timezone.utc),
                 "last_reset_at": "2026-12-11T09:05:00Z",
             }
         }
-        sensor._process_daily_report()
+        sensor._process_energy_report()
         assert sensor.native_value == value / 1000
 
 
@@ -9185,9 +9287,14 @@ async def test_directional_gap_holds_verified_group_across_restart(
             for key in DIRECTIONAL_BATTERY_ENERGY_FIELDS
         ]
 
+    async def refresh(manager, group):
+        await manager._async_refresh_site_energy(force=True)
+        for sensor in group:
+            sensor._process_energy_report()
+
     manager, group = sensors()
-    assert all(s.available and s.native_value is None for s in group)
-    await manager._async_refresh_site_energy(force=True)
+    assert all(not s.available and s.native_value is None for s in group)
+    await refresh(manager, group)
     values = [s.native_value for s in group]
     assert values == [2.952, 1.07, 2.2, 0.0]
     verified = now.isoformat()
@@ -9198,13 +9305,13 @@ async def test_directional_gap_holds_verified_group_across_restart(
     cooling_manager.restore_site_energy_cooldown(
         energy_mod.ReadCooldown(time.monotonic() + 60, 1)
     )
-    await cooling_manager._async_refresh_site_energy(force=True)
+    await refresh(cooling_manager, cooling_group)
     assert [s.native_value for s in cooling_group] == values
     assert cooling_group[0].extra_state_attributes["directional_battery_issue"] == {
         "reason": "service_backoff"
     }
     client.lifetime_energy.return_value = {"consumption": [123]}
-    await restored_manager._async_refresh_site_energy(force=True)
+    await refresh(restored_manager, restored_group)
     assert "consumption" in restored_manager.site_energy
     assert restored_manager.directional_battery_energy_issue == {
         "reason": "invalid_report_date"
@@ -9213,17 +9320,18 @@ async def test_directional_gap_holds_verified_group_across_restart(
         directional_battery_payload,
         last_report_date=(now - timedelta(hours=1)).timestamp(),
     )
-    await restored_manager._async_refresh_site_energy(force=True)
+    await refresh(restored_manager, restored_group)
     assert restored_manager.directional_battery_energy_issue == {
         "reason": "stale_report"
     }
     client.lifetime_energy.return_value = {"last_report_date": "invalid"}
-    await restored_manager._async_refresh_site_energy(force=True)
+    await refresh(restored_manager, restored_group)
     assert restored_manager.directional_battery_energy_issue == {
         "reason": "invalid_report_date"
     }
     restored_group[0]._restored_value = values[0]
     restored_group[0]._verified_at = (now - timedelta(minutes=5)).isoformat()
+    restored_group[0]._process_energy_report()
     assert [s.native_value for s in restored_group] == values
     for sensor in restored_group:
         assert sensor.extra_state_attributes["using_stale"]
@@ -9237,10 +9345,12 @@ async def test_directional_gap_holds_verified_group_across_restart(
     )
     newer = (now + timedelta(minutes=1)).isoformat()
     restored_group[0]._verified_at = newer
+    restored_group[0]._process_energy_report()
     assert restored_group[0].extra_state_attributes["last_verified_utc"] == newer
     restored_group[1]._restored_value = 10
+    restored_group[1]._process_energy_report()
     assert restored_group[1].native_value == 10
-    await restored_manager._async_refresh_site_energy(force=True)
+    await refresh(restored_manager, restored_group)
     assert restored_group[1].native_value == 10
     held = restored_group[1].extra_state_attributes
     assert held["using_stale"]
@@ -9248,7 +9358,7 @@ async def test_directional_gap_holds_verified_group_across_restart(
     for restart in (False, True):
         if restart:
             manager, group = sensors(power=True)
-        await manager._async_refresh_site_energy(force=True)
+        await refresh(manager, group)
         if restart:
             assert (
                 manager.site_energy_meta["directional_battery_issue"]["reason"]
@@ -9268,7 +9378,7 @@ async def test_directional_gap_holds_verified_group_across_restart(
         }
         if not restart:
             client.lifetime_energy.side_effect = TimeoutError()
-            await manager._async_refresh_site_energy(force=True)
+            await refresh(manager, group)
             client.lifetime_energy.side_effect = None
             assert group[0].extra_state_attributes["directional_battery_issue"] == {
                 "reason": "request_error"
@@ -9280,7 +9390,7 @@ async def test_directional_gap_holds_verified_group_across_restart(
         grid_battery=[None, 2750, 302],
         charge=[None, 3510, 622],
     )
-    await manager._async_refresh_site_energy(force=True)
+    await refresh(manager, group)
     assert [s.native_value for s in group] == [3.052, *values[1:]]
     for sensor in group:
         attrs = sensor.extra_state_attributes
@@ -9389,3 +9499,261 @@ def test_daily_tracking_keeps_pair_budget_after_rollover(coordinator_factory):
     tomorrow["grid_battery"][-1] = 2.7
     tomorrow["solar_battery"][-1] = 0.2
     assert battery.totals(tomorrow, start, source + timedelta(minutes=5)) == published
+
+
+@pytest.mark.parametrize(
+    "source",
+    [None, "bad", datetime(2026, 1, 1), datetime.max.replace(tzinfo=timezone.utc)],
+)
+def test_site_total_needs_valid_report(coordinator_factory, source, monkeypatch):
+    now = energy_mod.dt_util.utcnow()
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    flow = {"value_kwh": 12.5, "last_report_date": source}
+    coord.energy.site_energy = {"grid_import": flow}
+    sensor = EnphaseSiteEnergySensor(
+        coord, "grid_import", "site_grid_import", "Grid Import"
+    )
+    sensor._process_energy_report()
+    assert not sensor.available
+    flow["last_report_date"] = energy_mod.dt_util.utcnow()
+    sensor._process_energy_report()
+    assert sensor.available and sensor.native_value == 12.5
+    now += timedelta(minutes=5)
+    flow.update(value_kwh=999, last_report_date=source)
+    sensor._process_energy_report()
+    assert sensor.available and sensor.native_value == 12.5
+    now += timedelta(minutes=25)
+    assert not sensor.available and sensor.native_value == 12.5
+
+
+async def test_site_total_retains_verified_clock_across_restarts(
+    hass, coordinator_factory, monkeypatch
+):
+    now = energy_mod.dt_util.utcnow()
+    monkeypatch.setattr(energy_mod.dt_util, "utcnow", lambda: now)
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    flow = {"value_kwh": 100.0, "last_report_date": now}
+    coord.energy.site_energy = {"grid_import": flow}
+
+    def create():
+        return EnphaseSiteEnergySensor(
+            coord, "grid_import", "site_grid_import", "Grid Import"
+        )
+
+    sensor = create()
+    sensor._process_energy_report()
+    assert sensor.available
+    verified = now.isoformat()
+    now += timedelta(minutes=29)
+    flow.update(value_kwh=99.9, last_report_date=now)
+    sensor._process_energy_report()
+    assert sensor.available and sensor.native_value == 100.0
+    for replay in (None, 10.0, 110.0):
+        saved = sensor.extra_restore_state_data
+        assert saved.as_dict()["last_verified_utc"] == verified
+        coord.energy.site_energy.clear()
+        if replay is not None:
+            coord.energy.site_energy["grid_import"] = {
+                "last_report_date": now - timedelta(hours=1),
+                "value_kwh": replay,
+            }
+        sensor = create()
+        sensor.hass = hass
+        sensor.entity_id = "sensor.grid_import"
+        sensor.async_get_last_state = AsyncMock(return_value=None)
+        sensor.async_get_last_extra_data = AsyncMock(return_value=saved)
+        await sensor.async_added_to_hass()
+        assert sensor.available and sensor.native_value == 100.0
+        await sensor.async_will_remove_from_hass()
+
+    now += timedelta(minutes=1)
+    assert not sensor.available
+    coord.energy.site_energy["grid_import"] = flow
+    flow.update(value_kwh=100.0, last_report_date=now)
+    sensor._process_energy_report()
+    assert sensor.available and sensor.native_value == 100.0
+
+
+async def test_undated_report_cannot_raise_verified_lifetime_guard(coordinator_factory):
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    now = energy_mod.dt_util.utcnow().replace(microsecond=0)
+    client = SimpleNamespace(lifetime_energy=AsyncMock())
+    coord.energy._client_provider = lambda: client
+    sensor = EnphaseSiteEnergySensor(
+        coord, "solar_production", "site_solar_production", "Production"
+    )
+    for value, stamp in [(100, now - timedelta(minutes=10)), (110, None), (100, now)]:
+        client.lifetime_energy.return_value = {
+            "production": [value * 1000],
+            "last_report_date": stamp.timestamp() if stamp else None,
+        }
+        await coord.energy._async_refresh_site_energy(force=True)
+        sensor._process_energy_report()
+        assert sensor.available and sensor.native_value == 100
+    assert (
+        sensor.extra_restore_state_data.as_dict()["last_verified_utc"]
+        == now.isoformat()
+    )
+
+
+async def test_undated_discovery_cannot_set_first_dated_floor(coordinator_factory):
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    client = SimpleNamespace(lifetime_energy=AsyncMock())
+    coord.energy._client_provider = lambda: client
+    sensor = EnphaseSiteEnergySensor(
+        coord, "solar_production", "site_solar_production", "Production"
+    )
+    client.lifetime_energy.return_value = {"production": [110000]}
+    await coord.energy._async_refresh_site_energy(force=True)
+    sensor._process_energy_report()
+    assert not sensor.available and sensor.native_value is None
+    client.lifetime_energy.return_value = {
+        "production": [100000],
+        "last_report_date": energy_mod.dt_util.utcnow().timestamp(),
+    }
+    await coord.energy._async_refresh_site_energy(force=True)
+    sensor._process_energy_report()
+    assert sensor.available and sensor.native_value == 100
+
+
+@pytest.mark.parametrize("startup_zero", [False, True])
+async def test_restored_consumption_rejects_zero_after_replay(
+    coordinator_factory, startup_zero
+):
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    manager = coord.energy
+    now = energy_mod.dt_util.utcnow().replace(microsecond=0)
+    client = SimpleNamespace(lifetime_energy=AsyncMock())
+    manager._client_provider = lambda: client
+    client.lifetime_energy.return_value = {
+        "consumption": [0, 0] if startup_zero else [99900, 100],
+        "last_report_date": (
+            now - timedelta(minutes=1 if startup_zero else 60)
+        ).timestamp(),
+    }
+    await manager._async_refresh_site_energy(force=True)
+    manager.restore_guard_report("consumption", now - timedelta(minutes=5), 100)
+    if startup_zero:
+        assert (
+            manager.site_energy["consumption"].power_sample_error
+            == "zero_lifetime_dropout"
+        )
+    client.lifetime_energy.return_value = {
+        "consumption": [0, 0],
+        "last_report_date": now.timestamp(),
+    }
+    await manager._async_refresh_site_energy(force=True)
+    flow = manager.site_energy["consumption"]
+    assert flow.power_sample_error == "zero_lifetime_dropout"
+    assert flow.value_kwh == 100
+
+
+def test_startup_zero_cannot_reset_restored_consumption(coordinator_factory):
+    coord = coordinator_factory()
+    sensor = EnphaseSiteEnergySensor(
+        coord, "consumption", "site_consumption", "Consumption"
+    )
+    sensor._restored_value = 100
+    coord.energy.site_energy = {
+        "consumption": {"value_kwh": 0, "last_report_date": energy_mod.dt_util.utcnow()}
+    }
+    sensor._process_energy_report()
+    assert sensor.native_value == 100 and not sensor.available
+
+
+@pytest.mark.parametrize("startup_minutes", [5, 10])
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_consumption_power_seed_before_lifetime_restore(
+    hass, coordinator_factory, startup_minutes, legacy
+):
+    coord = coordinator_factory()
+    manager = coord.energy
+    now = energy_mod.dt_util.utcnow().replace(microsecond=0)
+    client = SimpleNamespace(lifetime_energy=AsyncMock())
+    manager._client_provider = lambda: client
+
+    async def report(minutes, buckets):
+        client.lifetime_energy.return_value = {
+            "consumption": buckets,
+            "last_report_date": (now - timedelta(minutes=minutes)).timestamp(),
+            "interval_minutes": 5,
+        }
+        await manager._async_refresh_site_energy(force=True)
+
+    await report(startup_minutes, [0, 0])
+    power = EnphaseSiteConsumptionPowerSensor(coord)
+    power._process_consumption_sample()
+    assert power._last_bucket_wh is None
+    total = EnphaseSiteEnergySensor(
+        coord, "consumption", "site_consumption", "Consumption"
+    )
+    total.hass = hass
+    total.entity_id = "sensor.consumption"
+    total.async_get_last_sensor_data = AsyncMock(
+        return_value=SimpleNamespace(native_value=100)
+    )
+    total.async_get_last_extra_data = AsyncMock(return_value=None)
+    total.async_get_last_state = AsyncMock(
+        return_value=(
+            None
+            if legacy
+            else SimpleNamespace(
+                attributes={
+                    "last_verified_utc": (now - timedelta(minutes=15)).isoformat()
+                }
+            )
+        )
+    )
+    await total.async_added_to_hass()
+    await report(5, [99900, 150])
+    power._process_consumption_sample()
+    assert power._last_power_w is None
+    await report(0, [99900, 160])
+    power._process_consumption_sample()
+    assert power._last_power_w == 120
+    await total.async_will_remove_from_hass()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_site_total_recovers_from_unverified_restore(
+    hass, coordinator_factory, legacy
+):
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    now = energy_mod.dt_util.utcnow()
+    sensor = EnphaseSiteEnergySensor(
+        coord, "grid_import", "site_grid_import", "Grid Import"
+    )
+    sensor.hass = hass
+    sensor.entity_id = "sensor.grid_import"
+    sensor.async_get_last_sensor_data = AsyncMock(
+        return_value=SimpleNamespace(native_value=100)
+    )
+    sensor.async_get_last_extra_data = AsyncMock(return_value=None)
+    sensor.async_get_last_state = AsyncMock(
+        return_value=SimpleNamespace(
+            attributes=(
+                {"sampled_at_utc": now.isoformat()}
+                if legacy
+                else {"last_verified_utc": (now + timedelta(days=5)).isoformat()}
+            )
+        )
+    )
+    await sensor.async_added_to_hass()
+    assert not sensor.available
+    coord.energy.site_energy = {
+        "grid_import": {"value_kwh": 100, "last_report_date": now}
+    }
+    sensor._process_energy_report()
+    assert sensor.available and sensor.native_value == 100
+    assert (
+        sensor.extra_restore_state_data.as_dict()["last_verified_utc"]
+        == now.isoformat()
+    )
+    await sensor.async_will_remove_from_hass()

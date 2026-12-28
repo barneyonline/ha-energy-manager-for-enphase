@@ -359,28 +359,35 @@ async def test_directional_total_hold(coordinator_factory, monkeypatch):
         lambda _: True,
     )
     sensor = EnphaseDirectionalBatteryEnergySensor(coord, "battery_grid")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "custom_components.enphase_ev.sensor_site_energy.site_battery_device_available",
+            lambda _: False,
+        )
+        assert not sensor.available
     old = dt_util.utcnow() - timedelta(hours=1)
     coord.energy._record_site_energy_source(old, "initial")
-    assert sensor.available and sensor.native_value is None
+    assert not sensor.available and sensor.native_value is None
     assert "using_stale" not in sensor.extra_state_attributes
     assert "last_verified_utc" not in sensor.extra_state_attributes
     coord.energy.site_energy["battery_grid"] = {
         "last_report_date": old,
         "value_kwh": 1.25,
     }
-    assert sensor.available and sensor.native_value == 1.25
+    sensor._process_energy_report()
+    assert not sensor.available and sensor.native_value == 1.25
     coord.energy.site_energy["battery_grid"][
         "last_report_date"
     ] = dt_util.utcnow() + timedelta(hours=1)
     assert not sensor.available
     coord.energy.site_energy.clear()
-    assert sensor.available and sensor.native_value == 1.25
+    assert not sensor.available and sensor.native_value == 1.25
     assert sensor.extra_state_attributes["using_stale"]
     coord.energy._record_site_energy_source(dt_util.utcnow(), "advanced")
-    assert sensor.available and sensor.native_value == 1.25
+    assert not sensor.available and sensor.native_value == 1.25
     assert sensor.extra_state_attributes["using_stale"]
     coord.energy._note_service_unavailable(TimeoutError())
-    assert sensor.available and sensor.native_value == 1.25
+    assert not sensor.available and sensor.native_value == 1.25
     assert sensor.extra_state_attributes["using_stale"]
 
 

@@ -11,7 +11,6 @@ from unittest.mock import ANY, AsyncMock
 
 from aiohttp import ClientResponseError, RequestInfo
 import pytest
-from freezegun import freeze_time
 from homeassistant.config_entries import ConfigEntryState, RELOAD_AFTER_UPDATE_DELAY
 from homeassistant.components.energy import data as ha_energy
 from homeassistant.const import (
@@ -73,15 +72,6 @@ from custom_components.enphase_ev.directional_battery_power import (
 from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
 from custom_components.enphase_ev.serial_entity_metadata import site_sensor_unique_id
 from .random_ids import RANDOM_SERIAL
-
-
-@pytest.fixture
-def freezer():
-    # aiohttp needs a real localtime result with a timezone offset for access logs.
-    with freeze_time(
-        "2026-09-05 01:00:00", real_asyncio=True, ignore=["aiohttp.web_log"]
-    ) as clock:
-        yield clock
 
 
 @pytest.fixture
@@ -1635,10 +1625,10 @@ async def test_pending_directional_energy_survives_reload_and_recovers(
         for key in DIRECTIONAL_BATTERY_ENERGY_FIELDS
     ]
     assert all(ids)
-    assert {hass.states.get(key).state for key in ids} == {STATE_UNKNOWN}
+    assert {hass.states.get(key).state for key in ids} == {STATE_UNAVAILABLE}
     assert await hass.config_entries.async_reload(config_entry.entry_id)
     await _finish_startup(hass, config_entry)
-    assert {hass.states.get(key).state for key in ids} == {STATE_UNKNOWN}
+    assert {hass.states.get(key).state for key in ids} == {STATE_UNAVAILABLE}
     _stage_directional_grid_report(freezer, lifetime, 12050)
     await _publish_directional_report(hass, config_entry)
     assert [float(hass.states.get(key).state) for key in ids] == [12.05, 0.3, 0.5, 0.0]
@@ -2839,6 +2829,8 @@ async def test_real_platform_setup_reload_and_unload(
         e for e in entries if e.unique_id.endswith("_current_production_power")
     )
     assert hass.states.get(power.entity_id).state == "unknown"
+    if not site_only:
+        assert hass.states.get("binary_sensor.garage_ev_charging").state == "off"
     # A production average needs two energy observations. Exercise the actual
     # acquisition and platforms while get_latest_power remains at 1250 W.
     freezer.tick(timedelta(minutes=15))
@@ -2864,7 +2856,10 @@ async def test_real_platform_setup_reload_and_unload(
 
     assert bool([e for e in entries if RANDOM_SERIAL in e.unique_id]) is not site_only
     if not site_only:
-        assert hass.states.get("binary_sensor.garage_ev_charging").state == "off"
+        # Only the energy source refreshed during this 15-minute interval.
+        assert (
+            hass.states.get("binary_sensor.garage_ev_charging").state == "unavailable"
+        )
         calls["get_schedules"].assert_awaited()
     else:
         calls["status"].assert_not_awaited()

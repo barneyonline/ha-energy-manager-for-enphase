@@ -297,6 +297,28 @@ async def test_system_event_history_calendar_get_events_and_naive_range(
     )
 
 
+async def test_system_history_empty_requires_covered_range(coordinator_factory):
+    from homeassistant.exceptions import HomeAssistantError
+
+    coord = coordinator_factory()
+    calendar = SystemEventHistoryCalendarEntity(coord)
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    fetch = coord.client.homeowner_events_page = AsyncMock(
+        side_effect=[{"events": []}, TimeoutError()]
+    )
+    assert await calendar.async_get_events(None, start, end) == []
+    for _ in range(2):
+        with pytest.raises(HomeAssistantError) as error:
+            await calendar.async_get_events(None, end, end + timedelta(days=1))
+        assert error.value.translation_key == "report_failed"
+        diagnostics = coord.system_events_runtime.history_diagnostics()
+        assert not diagnostics["using_cached_data"]
+        assert not diagnostics["truncated"]
+    assert fetch.await_count == 2
+    assert await calendar.async_get_events(None, start, end) == []
+
+
 def test_system_event_history_calendar_summary_fallbacks(
     coordinator_factory, monkeypatch
 ) -> None:
@@ -356,10 +378,12 @@ def test_backup_history_calendar_available_gating(coordinator_factory) -> None:
     coord._battery_has_encharge = True  # noqa: SLF001
     entity = BackupHistoryCalendarEntity(coord)
 
-    assert entity.available is True
+    assert not entity.available
+    coord.note_endpoint_family_success("battery_backup_history")
+    assert entity.available
 
     coord.last_update_success = False
-    assert entity.available is False
+    assert entity.available
 
     coord.last_update_success = True
     coord.inventory_view.has_type_for_entities = lambda _type_key: False
@@ -541,6 +565,7 @@ async def test_backup_history_calendar_get_events_range_filter(
     ]
     entity = BackupHistoryCalendarEntity(coord)
 
+    coord.note_endpoint_family_success("battery_backup_history")
     events = await entity.async_get_events(
         None, start, datetime(2026, 2, 3, 0, 0, tzinfo=timezone.utc)
     )
@@ -566,9 +591,72 @@ async def test_backup_history_calendar_get_events_accepts_naive_range(
     ]
     entity = BackupHistoryCalendarEntity(coord)
 
+    coord.note_endpoint_family_success("battery_backup_history")
     events = await entity.async_get_events(
         None,
         datetime(2026, 2, 1, 0, 0),
         datetime(2026, 2, 2, 0, 0),
     )
     assert len(events) == 1
+
+
+async def test_history_failed_refresh_preserves_covered_dates(coordinator_factory):
+    from homeassistant.exceptions import HomeAssistantError
+
+    coord = coordinator_factory()
+    coord._battery_has_encharge = True
+    calendar = BackupHistoryCalendarEntity(coord)
+    coord.note_endpoint_family_success("battery_backup_history")
+    verified = coord.endpoint_family_last_success_utc("battery_backup_history")
+    start = verified - timedelta(days=1)
+    coord.note_endpoint_family_failure("battery_backup_history", TimeoutError())
+    assert not calendar.available
+    assert await calendar.async_get_events(None, start, verified) == []
+    with pytest.raises(HomeAssistantError):
+        await calendar.async_get_events(None, start, verified + timedelta(days=1))
+    coord.note_endpoint_family_success("battery_backup_history")
+    assert calendar.available
+
+
+@pytest.mark.parametrize("covered", [True, False])
+async def test_stale_empty_history_covers_only_scanned_time(
+    coordinator_factory, freezer, covered
+):
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.util import dt as dt_util
+
+    coord = coordinator_factory()
+    calendar = SystemEventHistoryCalendarEntity(coord)
+    now = dt_util.utcnow()
+    start = now - timedelta(days=1)
+    end = now + timedelta(minutes=-10 if covered else 10)
+    coord.client.homeowner_events_page = AsyncMock(
+        side_effect=[{"events": []}, TimeoutError()]
+    )
+    assert await calendar.async_get_events(None, start, end) == []
+    freezer.tick(timedelta(minutes=20))
+    if covered:
+        assert await calendar.async_get_events(None, start, end) == []
+    else:
+        with pytest.raises(HomeAssistantError):
+            await calendar.async_get_events(None, start, end)
+    assert coord.system_events_runtime.history_diagnostics()["using_cached_data"]
+
+
+async def test_backup_history_no_poll_preserves_only_covered_ranges(
+    coordinator_factory, freezer
+):
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.util import dt as dt_util
+
+    coord = coordinator_factory()
+    coord._battery_has_encharge = True
+    entity = BackupHistoryCalendarEntity(coord)
+    coord.note_endpoint_family_success("battery_backup_history")
+    now = dt_util.utcnow()
+    assert entity.available
+    freezer.tick(timedelta(minutes=5))
+    assert not entity.available
+    assert await entity.async_get_events(None, now - timedelta(days=1), now) == []
+    with pytest.raises(HomeAssistantError):
+        await entity.async_get_events(None, now, dt_util.utcnow())

@@ -708,8 +708,9 @@ async def test_identity_only_poll_withdraws_cached_charger_write_authority(
     assert not coord.evse_control_status_available_for(serial)
 
 
-async def test_cached_control_status_expires_at_the_accepted_status_deadline(
-    coordinator_factory, monkeypatch
+@pytest.mark.parametrize("cached_reload", [False, True])
+async def test_control_status_expires_at_the_accepted_status_deadline(
+    coordinator_factory, monkeypatch, cached_reload
 ):
     from homeassistant.exceptions import ServiceValidationError
 
@@ -727,7 +728,8 @@ async def test_cached_control_status_expires_at_the_accepted_status_deadline(
     monkeypatch.setattr(
         "custom_components.enphase_ev.evse_runtime.async_call_later", schedule
     )
-    coord.begin_cached_reload(None)
+    if cached_reload:
+        coord.begin_cached_reload(None)
     monkeypatch.setattr(
         coord,
         "_async_read_core_status",
@@ -768,6 +770,35 @@ async def test_cached_control_status_expires_at_the_accepted_status_deadline(
         assert observed == [False, True]
     finally:
         unsubscribe()
+
+
+async def test_normal_dispatch_requires_own_status_after_refresh(
+    coordinator_factory, monkeypatch
+):
+    from homeassistant.exceptions import ServiceValidationError
+    from custom_components.enphase_ev.control_updates import require_evse_control_status
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    monkeypatch.setattr(
+        coord,
+        "_async_read_core_status",
+        AsyncMock(return_value={"evChargerData": [{"sn": serial, "charging": False}]}),
+    )
+    coord.async_set_updated_data(await coord._async_update_data())
+    assert coord.evse_control_status_available_for(serial)
+    start = AsyncMock()
+    monkeypatch.setattr(coord.client, "start_charging", start)
+    for replacement in ({}, {serial: {"sn": serial, "name": "Summary"}}):
+        coord.async_set_updated_data(replacement)
+        assert coord.evse_status_available
+        assert not coord.evse_core_read_status_available_for(serial)
+        assert not coord.evse_power_read_status_available(serial)
+        with pytest.raises(ServiceValidationError) as error:
+            await coord.async_start_charging(serial, allow_unplugged=True)
+        assert error.value.translation_key == "charger_status_unavailable"
+        start.assert_not_awaited()
+        require_evse_control_status(coord, serial, stopping=True)
 
 
 @pytest.mark.parametrize("control", ["app_auth", "default_level", "green_battery"])

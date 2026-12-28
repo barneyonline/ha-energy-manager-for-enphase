@@ -36,6 +36,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import DistanceConverter
 
+from .availability import battery_deadline, deadline
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
     battery_schedule_inventory,
@@ -91,11 +92,12 @@ from .sensor_cloud_metadata import (
     EnphaseAccountAccessSensor,
     EnphaseSiteInformationSensor,
 )
-from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
+from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_base import EnphaseLiveStatusSensor
 from .live_status import PollingComparison
 from .sensor_inverter_array import setup_array_sensors
 from .sensor_battery import (
+    battery_fault_deadline,
     BATTERY_LED_STATUS_STATE_MAP as BATTERY_LED_STATUS_STATE_MAP,
     EnphaseBatteryStorageChargeSensor,
     EnphaseBatteryStorageCycleCountSensor,
@@ -3798,6 +3800,7 @@ class EnphaseStormAlertSensor(_SiteBaseEntity):
 
 
 class EnphaseBatteryOverallChargeSensor(EnphaseLiveStatusSensor):
+    _uses_battery_reports = True
     _attr_translation_key = "battery_overall_charge"
     _attr_device_class = SensorDeviceClass.BATTERY
     _attr_native_unit_of_measurement = "%"
@@ -3851,8 +3854,15 @@ class EnphaseBatteryOverallChargeSensor(EnphaseLiveStatusSensor):
 
 
 class EnphaseBatteryOverallStatusSensor(_SiteBaseEntity):
+    _uses_battery_reports = True
     _attr_translation_key = "battery_overall_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def _freshness_deadline(self) -> datetime | None:
+        # The runtime normalizes "not reporting" to warning and faults to error.
+        if self._coord.battery_aggregate_status in {"error", "warning"}:
+            return battery_fault_deadline(self._coord)
+        return super()._freshness_deadline()
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
         super().__init__(
@@ -3965,6 +3975,7 @@ class EnphaseBatteryScheduleModeSensor(_BaseBatteryScheduleInventorySensor):
 
 
 class EnphaseBatteryAvailableEnergySensor(_SiteBaseEntity):
+    _uses_battery_reports = True
     _attr_translation_key = "battery_available_energy"
     _attr_device_class = SensorDeviceClass.ENERGY_STORAGE
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -4006,6 +4017,7 @@ class EnphaseBatteryAvailableEnergySensor(_SiteBaseEntity):
 
 
 class EnphaseBatteryAvailablePowerSensor(_SiteBaseEntity):
+    _uses_battery_reports = True
     _attr_translation_key = "battery_available_power"
     _attr_device_class = SensorDeviceClass.POWER
     _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
@@ -4047,7 +4059,10 @@ class EnphaseBatteryAvailablePowerSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseBatteryLastReportedSensor(_SiteBaseEntity):
+class EnphaseBatteryLastReportedSensor(ReportDiagnostic):
+    def _report_deadline(self) -> datetime | None:
+        return battery_deadline(self._coord)
+
     _attr_translation_key = "battery_last_reported"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -4079,6 +4094,7 @@ class EnphaseBatteryLastReportedSensor(_SiteBaseEntity):
     def extra_state_attributes(self) -> Any:
         snapshot = _battery_last_reported_snapshot(self._coord)
         return {
+            **self.report_attributes(),
             "latest_reported_device": snapshot.get("latest_reported_device"),
             "without_last_report_count": snapshot.get("without_last_report_count"),
             "total_batteries": snapshot.get("total_batteries"),
@@ -4117,6 +4133,7 @@ class _LiveModeSensor(_SiteBaseEntity):
 
 
 class EnphaseBatteryModeSensor(_LiveModeSensor):
+    _uses_battery_reports = True
     _attr_translation_key = "battery_mode"
     _attr_icon = "mdi:battery"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -4148,12 +4165,13 @@ class EnphaseBatteryModeSensor(_LiveModeSensor):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return self.native_value is not None or (
-            self._live_status is not None
-            and (frame := self._live_status.mode_snapshot) is not None
-            and frame.gateway_battery_mode is not None
+        return bool(super().available and self.native_value is not None)
+
+    def _freshness_deadline(self) -> datetime | None:
+        # Gateway operating mode is a separate attribute, never grid permissions.
+        return (
+            deadline(getattr(self._coord, "battery_grid_mode_verified_at", None))
+            or super()._freshness_deadline()
         )
 
     @property

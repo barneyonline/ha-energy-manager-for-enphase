@@ -17,6 +17,7 @@ def _mk_coord_with(sn: str, payload: dict):
     from custom_components.enphase_ev.evse_runtime import EvseRuntime
 
     coord = EnphaseCoordinator.__new__(EnphaseCoordinator)
+    coord._has_successful_refresh = False
     coord.data = {sn: payload}
     coord.serials = {sn}
     coord.last_set_amps = {}
@@ -540,6 +541,49 @@ def test_battery_overall_charge_sensor_states(charge_pct, expected):
     assert sensor.available is False
 
 
+@pytest.mark.parametrize("status", ["fault", "not reporting"])
+def test_battery_fault_uses_verified_status_clock(coordinator_factory, freezer, status):
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.enphase_ev.sensor import (
+        EnphaseBatteryOverallStatusSensor,
+        EnphaseBatteryStorageChargeSensor,
+        EnphaseBatteryStorageStatusSensor,
+    )
+
+    coord = coordinator_factory()
+    coord.last_update_success = True
+    old = (dt_util.utcnow() - timedelta(hours=2)).isoformat()
+    payload = {
+        "storages": [
+            {
+                "serial_number": "A",
+                "last_report": old,
+                "led_status": 7,
+                "current_charge": 20,
+                "status": "normal",
+            },
+            {"serial_number": "B", "status": status},
+        ]
+    }
+    coord._battery_status_payload = payload
+    coord.battery_runtime.parse_battery_status_payload(payload)
+    overall = EnphaseBatteryOverallStatusSensor(coord)
+    individual = EnphaseBatteryStorageStatusSensor(coord, "A")
+    assert not overall.available and not individual.available
+    coord.note_endpoint_family_success("battery_status")
+    assert overall.available and overall.native_value in {"error", "warning"}
+    assert individual.available and individual.native_value == "error"
+    charge = EnphaseBatteryStorageChargeSensor(coord, "A")
+    assert charge.native_value == 20 and not charge.available
+    freezer.tick(timedelta(minutes=30))
+    assert not overall.available and not individual.available
+    coord.note_endpoint_family_success("battery_status")
+    assert overall.available and individual.available
+    coord._battery_aggregate_status = "normal"
+    assert not overall.available
+
+
 def test_battery_overall_status_sensor_states():
     from types import SimpleNamespace
 
@@ -555,6 +599,7 @@ def test_battery_overall_status_sensor_states():
         ),
         site_id="site",
         battery_aggregate_status="warning",
+        endpoint_family_last_success_utc=lambda _: datetime.now(timezone.utc),
         battery_status_summary={
             "aggregate_charge_pct": 30.0,
             "aggregate_charge_source": "computed",
@@ -758,7 +803,10 @@ def test_battery_storage_detail_sensors_state_and_attributes():
     cycle = EnphaseBatteryStorageCycleCountSensor(coord, "BAT-1")
     last_reported = EnphaseBatteryStorageLastReportedSensor(coord, "BAT-1")
 
-    assert status.available is True
+    assert not status.available  # The reported operating state expired.
+    assert (
+        health.extra_state_attributes["sampled_at_utc"] == "2026-02-15T05:31:33+00:00"
+    )
     assert status.entity_category is None
     assert status.native_value == "charging"
     status_attrs = status.extra_state_attributes
@@ -1448,7 +1496,7 @@ def test_grid_mode_sensor_unavailable_when_site_not_battery_capable():
     assert EnphaseGridModeSensor(coord).available is False
 
 
-def test_microinverter_inventory_zero_total_paths():
+def test_microinverter_inventory_zero_total_paths(hass):
     from types import SimpleNamespace
 
     from custom_components.enphase_ev.sensor import (
@@ -1473,6 +1521,8 @@ def test_microinverter_inventory_zero_total_paths():
         ),
         site_id="site",
         include_inverters=True,
+        hass=hass,
+        endpoint_family_last_success_utc=lambda _: None,
         last_success_utc=datetime(2026, 2, 15, 5, 31, 33, tzinfo=timezone.utc),
         last_update_success=False,
         _devices_inventory_ready=False,
@@ -1481,7 +1531,7 @@ def test_microinverter_inventory_zero_total_paths():
     connectivity = EnphaseMicroinverterConnectivityStatusSensor(coord)
     reporting = EnphaseMicroinverterReportingCountSensor(coord)
     assert connectivity.available is True
-    assert reporting.available is True
+    assert reporting.available is False
 
 
 def test_system_profile_status_sensor_states():

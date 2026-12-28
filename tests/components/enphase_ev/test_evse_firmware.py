@@ -65,6 +65,7 @@ async def test_manager_caches_payload() -> None:
         }
     }
     assert manager.cached_details == details
+    assert manager.fresh_until is not None
     assert client.calls == 1
 
     cached = await manager.async_get_details()
@@ -93,6 +94,7 @@ async def test_manager_uses_stale_cache_on_error() -> None:
         "site_id=[site] serial=EVSE...0001 email=[redacted] ip=[redacted]"
     )
     assert status["using_stale"] is True
+    assert manager.fresh_until is None
 
 
 @pytest.mark.asyncio

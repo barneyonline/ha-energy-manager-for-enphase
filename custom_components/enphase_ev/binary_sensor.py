@@ -14,6 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .availability import expired, heatpump_deadline
 from .const import DOMAIN
 from .binary_sensor_gateway import GatewayConnectedBinarySensor
 from .coordinator import EnphaseCoordinator
@@ -391,6 +392,8 @@ class HeatPumpSgReadyActiveBinarySensor(
     def available(self) -> bool:
         if not _type_available(self._coord, "heatpump"):
             return False
+        if expired(heatpump_deadline(self._coord)):
+            return False
         runtime_uid_getter = getattr(self._coord, "_heatpump_runtime_device_uid", None)
         if callable(runtime_uid_getter):
             try:
@@ -405,8 +408,9 @@ class HeatPumpSgReadyActiveBinarySensor(
         )
 
     @property
-    def is_on(self) -> bool:
-        return bool(self._snapshot().get("sg_ready_active"))
+    def is_on(self) -> bool | None:
+        state = self._snapshot().get("sg_ready_active")
+        return state if isinstance(state, bool) else None
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:

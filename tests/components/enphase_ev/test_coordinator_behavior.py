@@ -17,6 +17,7 @@ from pytest_homeassistant.common import MockConfigEntry
 from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev.const import (
+    EVSE_STATUS_VALID_UNTIL,
     BATTERY_BACKUP_HISTORY_FAILURE_CACHE_TTL,
     CONF_COOKIE,
     CONF_EAUTH,
@@ -4324,7 +4325,10 @@ async def test_transient_empty_evchargerdata_preserves_last_good_status(
         "evChargerData": [{"sn": "ACTIVE", "connectors": [{}]}],
         "ts": 1,
     }
-    coord.data = {"ACTIVE": {"sn": "ACTIVE", "charging": False}}
+    until = dt_util.utcnow() + timedelta(minutes=5)
+    coord.data = {
+        "ACTIVE": {"sn": "ACTIVE", "charging": False, EVSE_STATUS_VALID_UNTIL: until}
+    }
     coord._has_successful_refresh = True  # noqa: SLF001
     coord._status_payload_cache = dict(good_status)  # noqa: SLF001
     coord.client.status = AsyncMock(
@@ -4341,6 +4345,7 @@ async def test_transient_empty_evchargerdata_preserves_last_good_status(
 
     assert set(preserved) == {"ACTIVE"}
     assert "ACTIVE" in coord.iter_serials()
+    assert preserved["ACTIVE"][EVSE_STATUS_VALID_UNTIL] == until
     assert ChargingSwitch(coord, "ACTIVE").available is True
     assert coord.payload_using_stale is True
     assert coord._status_charger_data_authoritative is False  # noqa: SLF001
@@ -7300,13 +7305,10 @@ async def test_refresh_battery_backup_history_parses_and_caches(
 ) -> None:
     coord = coordinator_factory()
     payload = {
-        "total_records": 4,
-        "total_backup": 307,
+        "total_records": 1,
+        "total_backup": 121,
         "histories": [
             {"start_time": "2025-10-17T14:38:30+11:00", "duration": 121},
-            {"start_time": "bad", "duration": 60},
-            {"start_time": "2025-10-16T18:30:09+11:00", "duration": 0},
-            {"start_time": None, "duration": 74},
         ],
     }
     monkeypatch.setattr(coord, "_redact_battery_payload", lambda value: "raw")
@@ -7345,6 +7347,56 @@ async def test_refresh_battery_backup_history_stores_redacted_dict_payload(
     await coord._async_refresh_battery_backup_history(force=True)  # noqa: SLF001
 
     assert coord._battery_backup_history_payload == {"safe": True}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {
+            "histories": [
+                {"start_time": "2025-10-17T14:38:30+11:00", "duration": 121},
+                {"start_time": "bad", "duration": 60},
+                {"start_time": "2025-10-16T18:30:09+11:00", "duration": 0},
+                {"start_time": None, "duration": 74},
+            ],
+            "total_records": 4,
+        },
+        {
+            "histories": [{"start_time": "2025-10-17T03:38:30Z", "duration": 60}],
+            "total_records": 0,
+        },
+        {
+            "histories": [{"start_time": "2025-10-17T03:38:30Z", "duration": 60}],
+            "total_backup": 0,
+        },
+        {"histories": [{}]},
+        {"histories": [{}], "total_records": 1},
+        {"histories": [], "total_records": 1},
+        {"histories": [], "total_backup": 60},
+    ],
+)
+async def test_backup_history_requires_verified_empty_list(
+    coordinator_factory, invalid
+) -> None:
+    coord = coordinator_factory()
+    coord.client.battery_backup_history = AsyncMock(
+        side_effect=[
+            {"histories": [{"start_time": "2025-10-17T03:38:30Z", "duration": 60}]},
+            invalid,
+            {"histories": [], "total_records": 0, "total_backup": 0},
+        ]
+    )
+    refresh = coord.battery_runtime.async_refresh_battery_backup_history
+    await refresh(force=True)
+    previous = coord.battery_backup_history_events
+    assert len(previous) == 1
+    await refresh(force=True)
+    assert coord.endpoint_family_has_failures("battery_backup_history")
+    assert coord.battery_backup_history_events == previous
+    await refresh(force=True)
+    assert not coord.endpoint_family_has_failures("battery_backup_history")
+    assert coord.battery_backup_history_events == []
 
 
 @pytest.mark.asyncio
@@ -7448,7 +7500,7 @@ def test_parse_battery_backup_history_payload_rejects_non_dict(
     assert coord._parse_battery_backup_history_payload(["bad"]) is None  # noqa: SLF001
 
 
-def test_parse_battery_backup_history_payload_skips_invalid_rows(
+def test_parse_battery_backup_history_payload_rejects_partial_history(
     coordinator_factory,
 ) -> None:
     coord = coordinator_factory()
@@ -7471,9 +7523,7 @@ def test_parse_battery_backup_history_payload_skips_invalid_rows(
         }
     )
 
-    assert parsed is not None
-    assert len(parsed) == 1
-    assert parsed[0]["duration_seconds"] == 120
+    assert parsed is None
 
 
 @pytest.mark.asyncio

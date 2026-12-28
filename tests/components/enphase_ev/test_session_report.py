@@ -323,6 +323,11 @@ async def test_share_and_unload(
     coord.client.session_history.side_effect = wait
     tasks = [asyncio.create_task(query()) for _ in range(2)]
     await asyncio.wait_for(entered.wait(), 3)
+    # Each service call awaits time zone resolution independently. The first
+    # request reaching the API does not mean the second has joined it yet.
+    async with asyncio.timeout(3):
+        while coord.session_history._report.callers != 2:
+            await asyncio.sleep(0)
     with pytest.raises(HomeAssistantError):
         await query("2024-04-01")
     assert len(coord.session_history._enrichment_tasks) == 1

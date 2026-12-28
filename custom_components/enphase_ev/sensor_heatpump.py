@@ -7,7 +7,7 @@ coordinates discovery and entity registration.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time as dt_time
+from datetime import datetime
 import time
 import math
 from typing import Any, TypedDict, cast
@@ -20,12 +20,21 @@ from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
 
+from .availability import (
+    deadline,
+    heatpump_deadline,
+    heatpump_daily_window,
+    heatpump_attribute_schedule,
+    filter_heatpump_attributes,
+    DailyWindow,
+    heatpump_runtime_last_reported as _heatpump_runtime_last_reported,
+)
 from .parsing_helpers import heatpump_worst_status_text
 from .coordinator import EnphaseCoordinator
 from .labels import friendly_status_text, status_label
 from .parsing_helpers import heatpump_status_text
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
-from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
+from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_snapshot_helpers import (
     parse_gateway_timestamp as _gateway_parse_timestamp,
 )
@@ -335,14 +344,6 @@ def _heatpump_runtime_device_uid(coord: EnphaseCoordinator) -> str | None:
     return None
 
 
-def _heatpump_runtime_last_reported(snapshot: dict[str, object]) -> datetime | None:
-    return _gateway_parse_timestamp(
-        snapshot.get("last_report_at")
-        if snapshot.get("last_report_at") is not None
-        else snapshot.get("last_reported_at")
-    )
-
-
 def _heatpump_runtime_common_attrs(
     coord: EnphaseCoordinator, snapshot: dict[str, object]
 ) -> dict[str, object]:
@@ -461,7 +462,12 @@ class HeatPumpSensorModel:
         )
 
 
-class EnphaseHeatPumpStatusSensor(_SiteBaseEntity):
+class _HeatPumpRuntimeSensor(_SiteBaseEntity):
+    def _freshness_deadline(self) -> datetime | None:
+        return heatpump_deadline(self._coord)
+
+
+class EnphaseHeatPumpStatusSensor(_HeatPumpRuntimeSensor):
     _attr_translation_key = "heat_pump_status"
     _attr_entity_registry_enabled_default = True
 
@@ -520,7 +526,31 @@ class EnphaseHeatPumpStatusSensor(_SiteBaseEntity):
         return attrs
 
 
-class EnphaseHeatPumpConnectivityStatusSensor(_SiteBaseEntity):
+class _HeatPumpConnectivitySensor(_SiteBaseEntity):
+    def _online_deadline(self, status: object, report: object) -> datetime | None:
+        if str(status).lower() in {"online", "normal", "connected"}:
+            return deadline(
+                report,
+                self._coord.endpoint_family_last_success_utc("hems_inventory"),
+                seconds=self._coord.hems_inventory_expiry_seconds,
+            ) or deadline(
+                self._source_first_observed,
+                seconds=self._coord.hems_inventory_expiry_seconds,
+            )
+        return None
+
+
+class EnphaseHeatPumpConnectivityStatusSensor(_HeatPumpConnectivitySensor):
+    def _freshness_deadline(self) -> datetime | None:
+        snapshot = self._model.inventory_snapshot()
+        pump = self._model.type_snapshot("HEAT_PUMP")
+        report = (
+            pump.get("oldest_reported") or pump.get("latest_reported")
+            if pump
+            else snapshot.get("latest_reported")
+        )
+        return self._online_deadline(snapshot.get("overall_status_text"), report)
+
     _attr_translation_key = "heat_pump_connectivity_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
@@ -578,7 +608,14 @@ class EnphaseHeatPumpConnectivityStatusSensor(_SiteBaseEntity):
         }
 
 
-class _EnphaseHeatPumpDeviceTypeSensor(_SiteBaseEntity):
+class _EnphaseHeatPumpDeviceTypeSensor(_HeatPumpConnectivitySensor):
+    def _freshness_deadline(self) -> datetime | None:
+        snapshot = self._snapshot()
+        return self._online_deadline(
+            snapshot.get("native_status"),
+            snapshot.get("oldest_reported") or snapshot.get("latest_reported"),
+        )
+
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes.union(
@@ -633,7 +670,7 @@ class _EnphaseHeatPumpDeviceTypeSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseHeatPumpSgReadyModeSensor(_SiteBaseEntity):
+class EnphaseHeatPumpSgReadyModeSensor(_HeatPumpRuntimeSensor):
     _attr_translation_key = "heat_pump_sg_ready_mode"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
@@ -718,7 +755,10 @@ class EnphaseHeatPumpSgReadyGatewaySensor(_EnphaseHeatPumpDeviceTypeSensor):
         )
 
 
-class EnphaseHeatPumpLastReportedSensor(_SiteBaseEntity):
+class EnphaseHeatPumpLastReportedSensor(ReportDiagnostic):
+    def _report_deadline(self) -> datetime | None:
+        return heatpump_deadline(self._coord, self.native_value)
+
     _attr_translation_key = "heat_pump_last_reported"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -741,18 +781,17 @@ class EnphaseHeatPumpLastReportedSensor(_SiteBaseEntity):
             return False
         if _heatpump_runtime_device_uid(self._coord) is None:
             return False
-        return (
-            _heatpump_runtime_last_reported(_heatpump_runtime_snapshot(self._coord))
-            is not None
-        )
+        return self.native_value is not None
 
     @property
     def native_value(self) -> Any:
-        return _heatpump_runtime_last_reported(_heatpump_runtime_snapshot(self._coord))
+        return _heatpump_runtime_last_reported(
+            _heatpump_runtime_snapshot(self._coord)
+        ) or getattr(self._coord, "heatpump_retained_report", None)
 
     @property
     def extra_state_attributes(self) -> Any:
-        return {}
+        return self.report_attributes()
 
 
 class _EnphaseHeatPumpDailyEnergySensor(_SiteBaseEntity):
@@ -781,30 +820,28 @@ class _EnphaseHeatPumpDailyEnergySensor(_SiteBaseEntity):
     def _snapshot(self) -> dict[str, object]:
         return _heatpump_daily_snapshot(self._coord)
 
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        return heatpump_attribute_schedule(self._coord, self._freshness_deadline())
+
+    def _daily_window(self) -> DailyWindow:
+        return heatpump_daily_window(self._coord, self._snapshot(), self._daily_key)
+
     @property
     def last_reset(self) -> datetime | None:
-        """Use the source day, including when yesterday's reading is retained."""
+        return self._daily_window().reset
 
-        snapshot = self._snapshot()
-        day = snapshot.get("day_key")
-        timezone_name = snapshot.get("timezone")
-        if not isinstance(day, str) or not isinstance(timezone_name, str):
-            return None
-        try:
-            source_day = dt_util.parse_date(day)
-            source_timezone = dt_util.get_time_zone(timezone_name)
-        except (TypeError, ValueError):
-            return None
-        if source_day is None or source_timezone is None:
-            return None
-        return datetime.combine(source_day, dt_time.min, tzinfo=source_timezone)
+    def _freshness_deadline(self) -> datetime | None:
+        return self._daily_window().until
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        # A resetting counter without a source day would corrupt recorder sums.
-        return self.native_value is not None and self.last_reset is not None
+        reset = self.last_reset
+        return bool(
+            reset is not None
+            and reset <= dt_util.utcnow()
+            and super().available
+            and self.native_value is not None
+        )
 
     @property
     def native_value(self) -> Any:
@@ -852,6 +889,7 @@ class _EnphaseHeatPumpDailyEnergySensor(_SiteBaseEntity):
         attrs["daily_grid_wh"] = snapshot.get("daily_grid_wh")
         attrs["daily_solar_wh"] = snapshot.get("daily_solar_wh")
         attrs["daily_battery_wh"] = snapshot.get("daily_battery_wh")
+        filter_heatpump_attributes(self._coord, attrs)
         return attrs
 
 

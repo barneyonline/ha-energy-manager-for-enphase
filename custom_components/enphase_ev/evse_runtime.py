@@ -486,11 +486,27 @@ class EvseRuntime:
             return source_available
         return self.evse_core_read_status_available_for(serial)
 
+    def _status_current(self, serial: str) -> bool:
+        data = self.coordinator.data
+        row = data.get(serial) if isinstance(data, dict) else None
+        if isinstance(row, dict) and EVSE_STATUS_VALID_UNTIL in row:
+            return read_deadline_active(row[EVSE_STATUS_VALID_UNTIL])
+        # Once the first refresh has completed, a missing or Summary-only
+        # charger has no status evidence of its own.
+        return not self.coordinator.has_successful_refresh
+
     def evse_core_read_status_available_for(self, serial: str) -> bool:
         """Keep restored core readings through an inconclusive reload poll."""
         if self._reload_needs_fresh_status:
             return self.evse_read_attribute_available(serial)
-        return self.coordinator.last_update_success and self.evse_read_status_available
+        return self._normal_status_available(serial)
+
+    def _normal_status_available(self, serial: str) -> bool:
+        return (
+            self.coordinator.last_update_success
+            and self.evse_read_status_available
+            and self._status_current(serial)
+        )
 
     def status_stale_window_s(self) -> float:
         return float(max(1, 2 * self.slow_interval_floor()))
@@ -550,7 +566,7 @@ class EvseRuntime:
             return self.coordinator.runtime_active and read_deadline_active(
                 channel.get(EVSE_POWER_VALID_UNTIL)
             )
-        return self.coordinator.last_update_success and self.evse_read_status_available
+        return self._normal_status_available(serial)
 
     @property
     def evse_control_status_available(self) -> bool:
@@ -562,7 +578,7 @@ class EvseRuntime:
 
     def evse_control_status_available_for(self, serial: str) -> bool:
         if not self.coordinator.cached_reload:
-            return self.evse_control_status_available
+            return self.evse_control_status_available and self._status_current(serial)
         row = (self.coordinator.data or {}).get(serial, {})
         return self.coordinator.last_update_success and self._cached_evse_status_ready(
             serial, row
@@ -591,15 +607,24 @@ class EvseRuntime:
             if self.automatic_phase_switching(serial, row=row) is not None
         )
         if not self.coordinator.cached_reload:
-            return phase_ready | frozenset(
-                (serial, name)
-                for serial in data
-                for name, is_ready in (
-                    ("charge_mode", self.charge_mode_control_ready),
-                    ("app_authentication", self.app_auth_control_ready),
-                    ("rfid_authentication", self.rfid_auth_control_ready),
+            status_ready = frozenset(
+                (serial, "status")
+                for serial, row in data.items()
+                if read_deadline_active(row.get(EVSE_STATUS_VALID_UNTIL))
+            )
+            return (
+                phase_ready
+                | status_ready
+                | frozenset(
+                    (serial, name)
+                    for serial in data
+                    for name, is_ready in (
+                        ("charge_mode", self.charge_mode_control_ready),
+                        ("app_authentication", self.app_auth_control_ready),
+                        ("rfid_authentication", self.rfid_auth_control_ready),
+                    )
+                    if is_ready(serial)
                 )
-                if is_ready(serial)
             )
         settings = (
             ("app_authentication", self.app_auth_control_ready),
@@ -637,11 +662,6 @@ class EvseRuntime:
         self, chargers: dict[str, dict[str, object]]
     ) -> None:
         self.cancel_charger_read_expiry()
-        if (
-            not self.coordinator.cached_reload
-            and self.coordinator.evse_status_available
-        ):
-            return
         now = dt_util.utcnow()
         deadline_fields = [
             SUMMARY_UNTIL,

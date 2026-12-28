@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from homeassistant.util import dt as dt_util
 
+from .availability import heatpump_runtime_last_reported
 from .const import (
     DEFAULT_FAST_POLL_INTERVAL,
     HEMS_SUPPORT_PREFLIGHT_CACHE_TTL,
@@ -153,6 +154,7 @@ class HeatpumpRuntime:
         self.auth = RuntimeAuthServices(coordinator)
         self.inventory_state = coordinator.inventory_state
         self.heatpump_state = state if state is not None else coordinator.heatpump_state
+        self._last_runtime_report: tuple[str, datetime] | None = None
         self._runtime_refresh_lock = asyncio.Lock()
         self._daily_refresh_lock = asyncio.Lock()
         self._power_refresh_lock = asyncio.Lock()
@@ -744,6 +746,7 @@ class HeatpumpRuntime:
             self._heatpump_runtime_state_last_error = None
             self._heatpump_runtime_state_last_success_mono = None
             self._heatpump_runtime_state_last_success_utc = None
+            self._last_runtime_report = None
             self._heatpump_runtime_state_using_stale = False
             return
         if (
@@ -842,6 +845,8 @@ class HeatpumpRuntime:
             snapshot.setdefault("pairing_status", heatpump_pairing_status(member))
             snapshot.setdefault("device_state", heatpump_device_state(member))
         snapshot["source"] = f"hems_heatpump_state:{device_uid}"
+        if report := heatpump_runtime_last_reported(snapshot):
+            self._last_runtime_report = (device_uid, report)
         self._heatpump_runtime_state = snapshot
         self._heatpump_mark_known_present()
         self._heatpump_runtime_state_last_error = None
@@ -849,6 +854,14 @@ class HeatpumpRuntime:
         self._heatpump_runtime_state_last_success_mono = now
         self._heatpump_runtime_state_last_success_utc = dt_util.utcnow()
         self.auth.note_hems_auth_success(endpoint="hems_heatpump_state")
+
+    @property
+    def retained_runtime_report(self) -> datetime | None:
+        """A failed read can discard live fields while preserving the report time."""
+        retained = self._last_runtime_report
+        if retained and retained[0] == self._heatpump_runtime_device_uid():
+            return retained[1]
+        return None
 
     async def async_refresh_heatpump_runtime_state(
         self, *, force: bool = False

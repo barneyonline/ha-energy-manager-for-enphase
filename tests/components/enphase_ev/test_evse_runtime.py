@@ -2245,6 +2245,7 @@ async def test_pending_charge_mode_refresh_reads_scheduler_despite_embedded_mode
 ):
     coord = coordinator_factory(serials=["EV1"])
     coord._has_successful_refresh = True
+    coord.data["EV1"][EVSE_STATUS_VALID_UNTIL] = dt_util.utcnow() + timedelta(minutes=1)
     coord.client.status = AsyncMock(
         return_value={
             "evChargerData": [
@@ -5251,6 +5252,7 @@ def settings_clock(monkeypatch):
                 callback(dt_util.utcnow())
 
     clock.timer = Mock(side_effect=schedule)
+    clock.pending_delays = lambda: sorted(due - clock.now for due in pending.values())
     clock.advance = advance
     clock.monotonic = lambda: clock.now
     monkeypatch.setattr(evse_runtime, "time", clock)
@@ -5557,12 +5559,18 @@ async def test_delayed_renewal_preserves_independent_rfid(
     assert not runtime.app_auth_control_ready(sn)
     switch = RfidAuthenticationSwitch(coord, sn)
     assert switch.available and switch.is_on
-    assert settings_clock.timer.call_args.args[1] == 239
+    # The 31-second request leaves 269 seconds of validity. Renewal runs
+    # 30 seconds earlier, independent of the order callbacks were registered.
+    assert settings_clock.pending_delays() == [239, 269]
     runtime.reschedule_settings_renewals()
-    assert settings_clock.timer.call_args.args[1] == 239
+    assert settings_clock.pending_delays() == [239, 269]
     data = {sn: {"rfid_auth_enabled": False}}
     runtime.merge_settings_renewals(data, [("auth", sn)])
     assert data[sn]["rfid_auth_enabled"] is True
     runtime.cancel_settings_timers()
-    settings_clock.advance(269)
+    assert settings_clock.pending_delays() == [269]
+    settings_clock.advance(268)
+    assert switch.available and switch.is_on
+    settings_clock.advance(1)
+    assert not switch.available
     assert not runtime.resolve_cached_auth_settings([sn])

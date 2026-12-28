@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import TypeVar, cast
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import HomeAssistant, callback as ha_callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo
@@ -12,6 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .availability import expired, family_deadline
 from .const import (
     DEFAULT_VPP_EVENTS_ENABLED,
     DOMAIN,
@@ -267,10 +269,14 @@ class SystemEventHistoryCalendarEntity(
             end_date = end_date.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
         if end_date <= start_date:
             return []
-        events = await self._coord.system_events_runtime.async_history_events(
-            start_date,
-            end_date,
-        )
+        runtime = self._coord.system_events_runtime
+        events = await runtime.async_history_events(start_date, end_date)
+        if not events and not runtime.history_range_verified_empty(
+            start_date, end_date
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="report_failed"
+            )
         return [self._to_calendar_event(item) for item in events]
 
 
@@ -286,9 +292,17 @@ class BackupHistoryCalendarEntity(
         self._coord = coord
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_backup_history"
 
+    def _history_current(self) -> bool:
+        until = family_deadline(self._coord, "battery_backup_history")
+        return (
+            until is not None
+            and not expired(until)
+            and not self._coord.endpoint_family_has_failures("battery_backup_history")
+        )
+
     @property
     def available(self) -> bool:
-        if not super().available:
+        if not self._history_current():
             return False
         if not _type_available(self._coord, "encharge"):
             return False
@@ -363,6 +377,13 @@ class BackupHistoryCalendarEntity(
             start_date = start_date.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
         if end_date.tzinfo is None:
             end_date = end_date.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+        verified = self._coord.endpoint_family_last_success_utc(
+            "battery_backup_history"
+        )
+        if verified is None or (not self._history_current() and end_date > verified):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="report_failed"
+            )
         out: list[CalendarEvent] = []
         for event_start, event_end in self._iter_history_events():
             if event_end <= start_date or event_start >= end_date:

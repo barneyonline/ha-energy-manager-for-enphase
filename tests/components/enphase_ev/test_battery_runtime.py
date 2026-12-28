@@ -1279,6 +1279,10 @@ def test_battery_runtime_backup_history_parser_handles_invalid_entries() -> None
         }
     )
 
+    assert events is None
+    events = runtime.parse_battery_backup_history_payload(
+        {"histories": [{"duration": 30, "start_time": "2025-01-01T00:00:00"}]}
+    )
     assert events is not None
     assert len(events) == 1
     assert events[0]["start"].tzinfo == UTC

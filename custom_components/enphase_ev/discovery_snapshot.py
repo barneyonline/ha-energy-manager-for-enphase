@@ -3,13 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .energy import HEMS_SITE_FLOWS
@@ -29,7 +31,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DISCOVERY_SNAPSHOT_STORE_VERSION = 1
 DISCOVERY_SNAPSHOT_SAVE_DELAY_S = 1.0
-_UNKNOWN_PERSISTED_RETRY = object()
+_UNKNOWN_PERSISTED_VALUE = object()
 
 
 def _compact_type_buckets(value: object) -> dict[str, object]:
@@ -57,6 +59,29 @@ def _compact_type_buckets(value: object) -> dict[str, object]:
             bucket["devices"] = []
         compact[str(raw_key)] = bucket
     return compact
+
+
+def _valid_counter(wh: object, stamp: object) -> bool:
+    """Retain a counter only with the time its exact Wh value was verified."""
+    return (
+        isinstance(stamp, datetime)
+        and stamp.tzinfo is not None
+        and isinstance(wh, (int, float))
+        and not isinstance(wh, bool)
+        and 0 <= wh < math.inf
+    )
+
+
+def _production_pairs(data: object) -> dict[str, object]:
+    pairs: dict[str, object] = {}
+    if isinstance(data, dict):
+        for serial, row in data.items():
+            if isinstance(row, dict):
+                wh = row.get("lifetime_production_wh")
+                stamp = row.get("production_verified_at")
+                if _valid_counter(wh, stamp):
+                    pairs[str(serial)] = [wh, cast(datetime, stamp).isoformat()]
+    return pairs
 
 
 def _compact_keyed_records(value: object) -> dict[str, object]:
@@ -89,6 +114,7 @@ class DiscoverySnapshotManager:
         )
         self._last_persisted_signature: str | None = None
         self._persisted_endpoint_retry: object = None
+        self._persisted_production: object = None
         self._revision = 0
         self._persisted_revision = -1
         self._last_observed_key: object | None = None
@@ -116,6 +142,7 @@ class DiscoverySnapshotManager:
         self, snapshot: dict[str, object], signature: str | None = None
     ) -> None:
         self._persisted_endpoint_retry = snapshot.get("endpoint_retry")
+        self._persisted_production = snapshot.get("inverter_production")
         self._last_persisted_signature = signature or self._snapshot_signature(snapshot)
 
     @staticmethod
@@ -192,7 +219,7 @@ class DiscoverySnapshotManager:
             tuple(getattr(self.coordinator, "_inverter_order", []) or []),
             self._inventory_key(
                 "_inverter_data",
-                self._keyed_records_key,
+                lambda data: (self._keyed_records_key(data), _production_pairs(data)),
                 reuse_inventory=reuse_inventory,
             ),
             getattr(self.coordinator, "_battery_has_encharge", None),
@@ -362,6 +389,10 @@ class DiscoverySnapshotManager:
         preferences = preferences_for(self.coordinator)
         if preferences is not None and preferences.seen:
             snapshot["ev_battery_preferences_seen"] = True
+        if pairs := _production_pairs(
+            getattr(self.coordinator, "_inverter_data", None)
+        ):
+            snapshot["inverter_production"] = pairs
         if retry := self.coordinator.endpoint_retry_snapshot():
             snapshot["endpoint_retry"] = retry
         return snapshot
@@ -453,11 +484,31 @@ class DiscoverySnapshotManager:
             restored_inverter_order = [
                 str(item).strip() for item in inverter_order if str(item).strip()
             ]
+            serials = set(restored_inverter_order)
             restored_inverter_data = {
                 str(key).strip(): dict(value)
                 for key, value in inverter_data.items()
-                if str(key).strip() and isinstance(value, dict)
+                if str(key).strip() in serials and isinstance(value, dict)
             }
+            pairs = snapshot.get("inverter_production")
+            now = dt_util.utcnow()
+            for serial, row in restored_inverter_data.items():
+                row.pop("production_verified_at", None)
+                row.pop("lifetime_production_wh", None)
+                pair = pairs.get(serial) if isinstance(pairs, dict) else None
+                if (
+                    isinstance(pair, list)
+                    and len(pair) == 2
+                    and isinstance(pair[1], str)
+                ):
+                    stamp = dt_util.parse_datetime(pair[1])
+                    if (
+                        stamp is not None
+                        and _valid_counter(pair[0], stamp)
+                        and stamp <= now
+                    ):
+                        row["lifetime_production_wh"] = pair[0]
+                        row["production_verified_at"] = stamp
             self.coordinator.inventory_runtime._update_shared_state(
                 _inverter_order=restored_inverter_order,
                 _inverter_data=restored_inverter_data,
@@ -532,9 +583,11 @@ class DiscoverySnapshotManager:
             # A cancelled executor write may still reach disk. Do not skip
             # the final save if a newer snapshot returned to the old state.
             self._last_persisted_signature = None
+            if snapshot.get("inverter_production") != self._persisted_production:
+                self._persisted_production = _UNKNOWN_PERSISTED_VALUE
             if snapshot.get("endpoint_retry") != self._persisted_endpoint_retry:
                 # Even a return to the previous deadline now needs a final write.
-                self._persisted_endpoint_retry = _UNKNOWN_PERSISTED_RETRY
+                self._persisted_endpoint_retry = _UNKNOWN_PERSISTED_VALUE
             if self._pending_snapshot is None:
                 self._pending_snapshot = snapshot
                 self._pending_signature = signature
@@ -595,10 +648,19 @@ class DiscoverySnapshotManager:
             != self._persisted_endpoint_retry
         )
 
+    @property
+    def critical_save_pending(self) -> bool:
+        """Flush verified counters and retry deadlines before shutdown."""
+        return self.endpoint_retry_save_pending or (
+            self._pending_snapshot is not None
+            and self._pending_snapshot.get("inverter_production")
+            != self._persisted_production
+        )
+
     def _schedule_pending_save(self) -> None:
         if self._save_in_progress:
             return
-        immediate = self.endpoint_retry_save_pending
+        immediate = self.critical_save_pending
         cancel = self.coordinator._discovery_snapshot_save_cancel
         if cancel is not None:
             if not immediate:

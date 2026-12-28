@@ -7,7 +7,7 @@ import re
 import time
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -43,6 +43,17 @@ class CatalogSelection:
     locale_used: str
     country_used: str | None
     source_scope: str | None
+
+
+def firmware_deadline(
+    success: datetime | None, expires_mono: float, stale: bool, error: str | None
+) -> datetime | None:
+    """Expose a successful cache deadline, excluding retry backoff."""
+    remaining = expires_mono - time.monotonic()
+    if success is None or stale or error is not None or remaining <= 0:
+        return None
+    until: datetime = dt_util.utcnow() + timedelta(seconds=remaining)
+    return until
 
 
 class FirmwareCatalogManager:
@@ -136,6 +147,15 @@ class FirmwareCatalogManager:
             self._expires_mono = time.monotonic() + self._ttl_seconds
             self._fetch_revision += 1
             return self.cached_catalog
+
+    @property
+    def fresh_until(self) -> datetime | None:
+        return firmware_deadline(
+            self._last_success_utc,
+            self._expires_mono,
+            self._using_stale,
+            self._last_error,
+        )
 
     def status_snapshot(self) -> dict[str, Any]:
         generated_at = _catalog_generated_at(self._catalog)
