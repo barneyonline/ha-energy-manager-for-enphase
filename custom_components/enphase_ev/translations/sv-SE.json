@@ -3,9 +3,11 @@
     "live_power_card_active_count": "{active} av {total} aktiva",
     "live_power_card_battery_microinverters": "Batteriets mikroväxelriktare",
     "live_power_card_charge": "Laddningsnivå",
+    "live_power_card_charger_power": "Laddningseffekt",
     "live_power_card_charging": "Laddar",
     "live_power_card_connecting": "Ansluter",
     "live_power_card_consuming": "Förbrukar",
+    "live_power_card_current": "Laddström",
     "live_power_card_disabled": "Inaktiverat",
     "live_power_card_discharging": "Laddar ur",
     "live_power_card_enabled": "Aktiverat",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "I realtid",
     "live_power_card_mqtt_sample": "MQTT-mätvärden",
     "live_power_card_not_charging": "Laddar inte",
+    "live_power_card_phase_view": "Fasvy",
     "live_power_card_polling": "Regelbunden avläsning",
     "live_power_card_producing": "Producerar",
     "live_power_card_profile": "Profil",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Stoppa",
     "live_power_card_time_left": "{duration} kvar",
     "live_power_card_toggle_failed": "Home Assistant kunde inte ändra sessionen för realtidseffekt.",
+    "live_power_card_total": "Totalt",
     "live_power_card_unavailable": "Realtidseffekt är inte tillgänglig",
-    "live_power_card_updated_at": "Uppdaterad kl. {time}"
+    "live_power_card_updated_at": "Uppdaterad kl. {time}",
+    "live_power_card_voltage": "Spänning"
   },
   "config": {
     "step": {

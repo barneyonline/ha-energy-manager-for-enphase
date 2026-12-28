@@ -3,9 +3,11 @@
     "live_power_card_active_count": "{active} af {total} aktive",
     "live_power_card_battery_microinverters": "Batteriets mikroinvertere",
     "live_power_card_charge": "Ladeniveau",
+    "live_power_card_charger_power": "Ladeeffekt",
     "live_power_card_charging": "Oplader",
     "live_power_card_connecting": "Opretter forbindelse",
     "live_power_card_consuming": "Forbruger",
+    "live_power_card_current": "Ladestrøm",
     "live_power_card_disabled": "Deaktiveret",
     "live_power_card_discharging": "Aflader",
     "live_power_card_enabled": "Aktiveret",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "Direkte",
     "live_power_card_mqtt_sample": "MQTT-målinger",
     "live_power_card_not_charging": "Oplader ikke",
+    "live_power_card_phase_view": "Fasevisning",
     "live_power_card_polling": "Regelmæssig opdatering",
     "live_power_card_producing": "Producerer",
     "live_power_card_profile": "Profil",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Stop måling",
     "live_power_card_time_left": "{duration} tilbage",
     "live_power_card_toggle_failed": "Home Assistant kunne ikke ændre liveeffektsessionen.",
+    "live_power_card_total": "I alt",
     "live_power_card_unavailable": "Liveeffekt er ikke tilgængelig",
-    "live_power_card_updated_at": "Opdateret kl. {time}"
+    "live_power_card_updated_at": "Opdateret kl. {time}",
+    "live_power_card_voltage": "Spænding"
   },
   "config": {
     "step": {

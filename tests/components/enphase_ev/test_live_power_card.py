@@ -22,3 +22,11 @@ def test_live_power_card_distinguishes_directions_and_actions() -> None:
                 for state in states
             }
             assert len(labels) == len(states), f"{path.name}: {states}"
+
+
+def test_live_power_card_phase_labels() -> None:
+    """Phase controls and measurement labels must be translated."""
+    for path in [ROOT / "strings.json", *(ROOT / "translations").glob("*.json")]:
+        messages = json.loads(path.read_text(encoding="utf-8"))["common"]
+        for key in ("total", "phase_view", "charger_power", "voltage", "current"):
+            assert messages[f"live_power_card_{key}"].strip(), (path.name, key)

@@ -1571,8 +1571,18 @@ stream lease and uses the common MQTT WebSocket connection, packet framing and
 keepalive. It accepts fresh, unretained messages on the exact authorized
 `v2/evse/prod/live-stream/<serial>` topic. Observed messages carry grid power
 in `meter.agg` and charger import power in `power_imp.agg`, both in watts.
-The latter updates the existing charger power sensor. Unreported channels
-remain unknown: no PV, home or battery power is synthesized. The same EVSE
+The latter updates the existing charger power sensor. Optional per-phase
+measurements from the same message are published under `phase_measurements`
+on the existing grid and charger power sensors. The grid sensor carries the
+coherent site/charger phase snapshot; the charger sensor carries its own
+measurements only. Each reported phase can contain signed `grid_w`,
+nonnegative `charger_w`, `voltage_v` and `current_a`. Missing or invalid
+fields are omitted, not converted to zero. The card switches between the
+aggregate and individual phases locally; the aggregate comes from the
+reported `agg` rather than a sum of available phases. Phase attributes expire
+with the underlying live frames and are excluded from recorder attributes.
+No new cloud requests or required entities are introduced.
+Unreported channels remain unknown: no PV, home or battery power is synthesized. The same EVSE
 meter is not added as a second source when a gateway is present.
 
 The session is on demand and limited to the advertised lease and 15 minutes.

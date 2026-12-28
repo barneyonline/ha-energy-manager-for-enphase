@@ -15,7 +15,12 @@ import uuid
 
 import aiohttp
 
-from ..api_models import LiveChargerPower, LiveStatusFrame, LiveStatusObservation
+from ..api_models import (
+    LiveChargerPower,
+    LiveStatusFrame,
+    LiveStatusObservation,
+    PhaseMeasurements,
+)
 from ..const import BASE_URL
 from ..power_validation import EXTREME_SITE_POWER_W
 from .errors import Unauthorized
@@ -32,13 +37,43 @@ _SERIAL = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _LOGGER = logging.getLogger(__name__)
 
 
-def _aggregate(data: dict[str, object], key: str, limit: float) -> float | None:
+_PHASES = ("l1", "l2", "l3")
+_CHARGER_PHASE_FIELDS = (
+    ("power_imp", "charger_w", 25_000.0, False),
+    ("ac_rms_v_imp", "voltage_v", 1_000.0, False),
+    ("ac_rms_i_imp", "current_a", 1_000.0, False),
+)
+_SITE_PHASE_FIELDS = (
+    ("meter", "grid_w", EXTREME_SITE_POWER_W, True),
+    *_CHARGER_PHASE_FIELDS,
+)
+
+
+def _measurement(
+    data: dict[str, object], key: str, channel: str, limit: float
+) -> float | None:
     group = data.get(key)
-    value = group.get("agg") if isinstance(group, dict) else None
+    value = group.get(channel) if isinstance(group, dict) else None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if -limit < value < limit:
             return float(value)
     return None
+
+
+def _phase_measurements(
+    data: dict[str, object], fields: tuple[tuple[str, str, float, bool], ...]
+) -> PhaseMeasurements | None:
+    """Return only explicitly reported, plausible phase fields."""
+    phases: PhaseMeasurements = {}
+    for phase in _PHASES:
+        values: dict[str, float] = {}
+        for group, name, limit, signed in fields:
+            value = _measurement(data, group, phase, limit)
+            if value is not None and (signed or value >= 0):
+                values[name] = value
+        if values:
+            phases[phase] = values
+    return phases or None
 
 
 def decode_evse_frame(
@@ -59,16 +94,27 @@ def decode_evse_frame(
     age = (now - timestamp).total_seconds()
     if not -5 <= age <= EVSE_LIVE_FRESHNESS_S:
         return None
-    grid = _aggregate(data, "meter", EXTREME_SITE_POWER_W)
-    power = _aggregate(data, "power_imp", 25_000)
+    grid = _measurement(data, "meter", "agg", EXTREME_SITE_POWER_W)
+    power = _measurement(data, "power_imp", "agg", 25_000)
     charger = (
-        LiveChargerPower(serial, power, now)
+        LiveChargerPower(
+            serial, power, now, _phase_measurements(data, _CHARGER_PHASE_FIELDS)
+        )
         if power is not None and power >= 0
         else None
     )
     if grid is None and charger is None:
         return None
-    return timestamp, LiveStatusFrame(None, None, grid, None, None, now), charger
+    frame = LiveStatusFrame(
+        None,
+        None,
+        grid,
+        None,
+        None,
+        now,
+        phase_measurements=_phase_measurements(data, _SITE_PHASE_FIELDS),
+    )
+    return timestamp, frame, charger
 
 
 async def _disconnect_mqtt(ws: aiohttp.ClientWebSocketResponse) -> None:

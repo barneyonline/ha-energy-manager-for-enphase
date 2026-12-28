@@ -3,9 +3,11 @@
     "live_power_card_active_count": "Aktiivsed: {active} / {total}",
     "live_power_card_battery_microinverters": "Aku mikroinverterid",
     "live_power_card_charge": "Laetuse tase",
+    "live_power_card_charger_power": "Laadimisvõimsus",
     "live_power_card_charging": "Laadimine",
     "live_power_card_connecting": "Ühendamine",
     "live_power_card_consuming": "Tarbimine",
+    "live_power_card_current": "Laadimisvool",
     "live_power_card_disabled": "Keelatud",
     "live_power_card_discharging": "Tühjenemine",
     "live_power_card_enabled": "Lubatud",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "Reaalajas",
     "live_power_card_mqtt_sample": "MQTT-näidud",
     "live_power_card_not_charging": "Ei lae",
+    "live_power_card_phase_view": "Faasivaade",
     "live_power_card_polling": "Korrapärane päring",
     "live_power_card_producing": "Tootmine",
     "live_power_card_profile": "Profiil",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Peata",
     "live_power_card_time_left": "Jäänud {duration}",
     "live_power_card_toggle_failed": "Home Assistant ei saanud võimsuse reaalajavaadet muuta.",
+    "live_power_card_total": "Kokku",
     "live_power_card_unavailable": "Võimsuse reaalajavaade pole saadaval",
-    "live_power_card_updated_at": "Uuendatud kell {time}"
+    "live_power_card_updated_at": "Uuendatud kell {time}",
+    "live_power_card_voltage": "Pinge"
   },
   "config": {
     "step": {

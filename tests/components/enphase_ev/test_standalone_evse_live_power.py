@@ -13,6 +13,8 @@ import pytest
 
 from custom_components.enphase_ev.api_client import standalone_evse
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+from custom_components.enphase_ev.sensor import EnphasePowerSensor
+from custom_components.enphase_ev.sensor_site_energy import EnphaseGridPowerSensor
 from custom_components.enphase_ev.switch import LivePowerSwitch
 
 from .api_test_helpers import make_client
@@ -52,6 +54,64 @@ def test_decode_evse_frame(wrapped, grid):
     assert frame.received_at == now
     assert charger.serial == RANDOM_SERIAL
     assert charger.watts == 1200
+
+
+def test_decode_standalone_phase_measurements():
+    now = datetime.now(timezone.utc)
+    _, frame, charger = standalone_evse.decode_evse_frame(
+        RANDOM_SERIAL,
+        _payload(
+            now,
+            meter={"agg": 11, "l1": -100, "l2": 0, "l3": 120},
+            power_imp={"agg": 500, "l1": 0, "l2": 400, "l3": 200},
+            ac_rms_v_imp={"l1": 230.5, "l2": 231, "l3": 232},
+            ac_rms_i_imp={"l1": 0, "l2": 1.8, "l3": 0.9},
+        ),
+        now,
+    )
+    assert frame.grid_w == 11
+    assert charger.watts == 500
+    assert frame.phase_measurements == {
+        "l1": {"grid_w": -100, "charger_w": 0, "voltage_v": 230.5, "current_a": 0},
+        "l2": {"grid_w": 0, "charger_w": 400, "voltage_v": 231, "current_a": 1.8},
+        "l3": {"grid_w": 120, "charger_w": 200, "voltage_v": 232, "current_a": 0.9},
+    }
+    assert charger.phase_measurements == {
+        "l1": {"charger_w": 0, "voltage_v": 230.5, "current_a": 0},
+        "l2": {"charger_w": 400, "voltage_v": 231, "current_a": 1.8},
+        "l3": {"charger_w": 200, "voltage_v": 232, "current_a": 0.9},
+    }
+
+
+def test_invalid_or_missing_phase_measurements_are_not_invented():
+    now = datetime.now(timezone.utc)
+    _, frame, charger = standalone_evse.decode_evse_frame(
+        RANDOM_SERIAL,
+        _payload(
+            now,
+            meter={"agg": 0, "l1": True, "l2": -3, "l3": float("inf")},
+            power_imp={"agg": 0, "l1": -1, "l2": 25_000, "l3": 0},
+            ac_rms_v_imp={"l1": "230", "l2": -1, "l3": float("nan")},
+            ac_rms_i_imp=["invalid"],
+        ),
+        now,
+    )
+    assert frame.phase_measurements == {
+        "l2": {"grid_w": -3},
+        "l3": {"charger_w": 0},
+    }
+    assert charger.phase_measurements == {"l3": {"charger_w": 0}}
+    _, frame, charger = standalone_evse.decode_evse_frame(
+        RANDOM_SERIAL, _payload(now, meter={"agg": 0}, power_imp={"agg": 0}), now
+    )
+    assert frame.phase_measurements is None
+    assert charger.phase_measurements is None
+    assert (
+        standalone_evse.decode_evse_frame(
+            RANDOM_SERIAL, _payload(now, meter={"l1": 10}), now
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -363,16 +423,28 @@ async def test_standalone_runtime_uses_grid_listener_and_stops_on_gateway_discov
     assert switch.available
     assert switch.device_info is not None
     assert switch.device_info.name == "Enphase Cloud"
+    grid_sensor = EnphaseGridPowerSensor(coord)
+    grid_sensor._live_status = runtime.live_status
+    charger_sensor = EnphasePowerSensor(coord, RANDOM_SERIAL)
+    charger_sensor._charger_live_status = runtime.live_status
+    remove_charger = runtime.live_status.subscribe_charger(RANDOM_SERIAL, Mock())
     ready = asyncio.Event()
 
     async def stream(client, serial, receive, ended, set_deadline, **kwargs):
         assert client is coord.client
         assert serial == RANDOM_SERIAL
         now = datetime.now(timezone.utc)
-        _, frame, _ = standalone_evse.decode_evse_frame(
-            serial, _payload(now, meter={"agg": 123}), now
+        _, frame, charger = standalone_evse.decode_evse_frame(
+            serial,
+            _payload(
+                now,
+                meter={"agg": 123, "l1": 123, "l2": 0},
+                power_imp={"agg": 700, "l1": 700},
+            ),
+            now,
         )
         receive(frame)
+        kwargs["receive_charger"](charger)
         ready.set()
         await asyncio.Future()
 
@@ -383,6 +455,16 @@ async def test_standalone_runtime_uses_grid_listener_and_stops_on_gateway_discov
         assert runtime.start_live_power(hass)
         await asyncio.wait_for(ready.wait(), 1)
         assert runtime.live_status.snapshot.grid_w == 123
+        grid_attrs = grid_sensor.extra_state_attributes
+        charger_attrs = charger_sensor.extra_state_attributes
+        assert grid_attrs["phase_measurements"] == {
+            "l1": {"grid_w": 123, "charger_w": 700},
+            "l2": {"grid_w": 0},
+        }
+        assert charger_attrs["phase_measurements"] == {"l1": {"charger_w": 700}}
+        assert (
+            grid_attrs["live_status_received_at_utc"] == charger_attrs["sampled_at_utc"]
+        )
         assert (
             runtime.live_status._expiry.when() - asyncio.get_running_loop().time()
         ) == pytest.approx(standalone_evse.EVSE_LIVE_FRESHNESS_S, abs=1)
@@ -393,8 +475,11 @@ async def test_standalone_runtime_uses_grid_listener_and_stops_on_gateway_discov
         assert not runtime.live_status.live_power_active
         assert runtime.live_status.snapshot is None
         assert runtime.live_power_serial() == "gateway"
+        assert "phase_measurements" not in grid_sensor.extra_state_attributes
+        assert "phase_measurements" not in charger_sensor.extra_state_attributes
     finally:
         await runtime.live_status.async_stop()
+        remove_charger()
         remove()
 
 

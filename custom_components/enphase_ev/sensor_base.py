@@ -276,7 +276,8 @@ class EnphaseLiveStatusSensor(EnphaseSiteSensorEntity):
     """Overlay a trial frame on an existing site sensor's polled reading."""
 
     _unrecorded_attributes = EnphaseSiteSensorEntity._unrecorded_attributes | {
-        "live_status_received_at_utc"
+        "live_status_received_at_utc",
+        "phase_measurements",
     }
     _live_status: LiveStatusRuntime | None = None
     _trial_polled_state: State | None = None
@@ -360,10 +361,13 @@ class EnphaseLiveStatusSensor(EnphaseSiteSensorEntity):
     def extra_state_attributes(self) -> dict[str, object]:
         if (frame := self._live_frame) is not None:
             assert self._live_status is not None
-            return {
+            attributes: dict[str, object] = {
                 "source": self._live_status.source,
                 "live_status_received_at_utc": frame.received_at.isoformat(),
             }
+            if self._key == "grid_power" and frame.phase_measurements is not None:
+                attributes["phase_measurements"] = frame.phase_measurements
+            return attributes
         return self._polled_attributes()
 
     def _polled_available(self) -> bool:

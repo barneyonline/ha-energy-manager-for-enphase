@@ -3,9 +3,11 @@
     "live_power_card_active_count": "Активни: {active} от {total}",
     "live_power_card_battery_microinverters": "Микроинвертори на батерията",
     "live_power_card_charge": "Заряд",
+    "live_power_card_charger_power": "Мощност на зареждане",
     "live_power_card_charging": "Зареждане",
     "live_power_card_connecting": "Свързване",
     "live_power_card_consuming": "Потребление",
+    "live_power_card_current": "Ток на зареждане",
     "live_power_card_disabled": "Деактивирано",
     "live_power_card_discharging": "Разреждане",
     "live_power_card_enabled": "Активирано",
@@ -15,6 +17,7 @@
     "live_power_card_live_status": "На живо",
     "live_power_card_mqtt_sample": "Показания от MQTT",
     "live_power_card_not_charging": "Не се зарежда",
+    "live_power_card_phase_view": "Изглед по фази",
     "live_power_card_polling": "Периодично обновяване",
     "live_power_card_producing": "Производство",
     "live_power_card_profile": "Профил",
@@ -25,8 +28,10 @@
     "live_power_card_stop_short": "Стоп",
     "live_power_card_time_left": "Остават {duration}",
     "live_power_card_toggle_failed": "Home Assistant не успя да промени сесията за мощност на живо.",
+    "live_power_card_total": "Общо",
     "live_power_card_unavailable": "Мощността на живо е недостъпна",
-    "live_power_card_updated_at": "Обновено в {time}"
+    "live_power_card_updated_at": "Обновено в {time}",
+    "live_power_card_voltage": "Напрежение"
   },
   "config": {
     "step": {

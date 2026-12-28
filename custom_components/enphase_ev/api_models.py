@@ -6,6 +6,7 @@ from enum import Enum, auto
 
 type CookieJar = dict[str, str]
 type HeaderMap = dict[str, str]
+type PhaseMeasurements = dict[str, dict[str, float]]
 
 # Metadata, gateway status and device-list reads share one transport delay.
 ACTIVATION_SHARED_READ_RETRY_KEY = "legacy"
@@ -113,6 +114,7 @@ class LiveStatusFrame:
     power_match: LiveStatusPowerMatch | None = None
     gateway_battery_mode: str | None = None
     generator_relay_status: str | None = None
+    phase_measurements: PhaseMeasurements | None = None
 
     def as_dict(self) -> dict[str, object]:
         """Return measurements without authorizer or gateway identifiers."""
@@ -155,6 +157,7 @@ class LiveChargerPower:
     serial: str
     watts: float
     received_at: datetime
+    phase_measurements: PhaseMeasurements | None = None
 
 
 type LivePowerReading = LiveStatusFrame | LiveChargerPower
