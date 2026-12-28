@@ -15,7 +15,8 @@ from .device_types import is_dry_contact_type_key, member_is_retired
 from .labels import friendly_status_text, status_label
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
 from .scalar_helpers import coerce_optional_bool as _gateway_optional_bool
-from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
+from .availability import deadline
+from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_common import _title_case_status
 from .sensor_snapshot_helpers import parse_gateway_timestamp as _gateway_parse_timestamp
 
@@ -1629,6 +1630,20 @@ class EnphaseGatewayIQEnergyRouterSensor(_SiteBaseEntity):
 
 
 class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
+    def _freshness_deadline(self) -> datetime | None:
+        snapshot = _gateway_inventory_snapshot(self._coord)
+        if _gateway_connectivity_state(snapshot) != "online":
+            return None
+        # A dashboard report cannot renew a connection flag from inventory.
+        receipt = snapshot.get(
+            "connectivity_received_at",
+            self._coord.endpoint_family_last_success_utc("inventory_topology"),
+        )
+        return deadline(
+            snapshot.get("oldest_connected") or snapshot.get("latest_reported"),
+            receipt or self._source_first_observed,
+        )
+
     _attr_translation_key = "gateway_connectivity_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
@@ -1707,7 +1722,15 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
         return attributes
 
 
-class EnphaseGatewayLastReportedSensor(_SiteBaseEntity):
+class EnphaseGatewayLastReportedSensor(ReportDiagnostic):
+    def _report_deadline(self) -> datetime | None:
+        snapshot = _gateway_inventory_snapshot(self._coord)
+        return deadline(
+            snapshot.get("oldest_connected"),
+            snapshot.get("latest_reported"),
+            snapshot.get("connectivity_received_at"),
+        )
+
     _attr_translation_key = "gateway_last_reported"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -1740,6 +1763,7 @@ class EnphaseGatewayLastReportedSensor(_SiteBaseEntity):
     def extra_state_attributes(self) -> Any:
         snapshot = _gateway_inventory_snapshot(self._coord)
         return {
+            **self.report_attributes(),
             "latest_reported_device": snapshot.get("latest_reported_device"),
             "without_last_report_count": snapshot.get("without_last_report_count"),
             "total_devices": snapshot.get("total_devices"),

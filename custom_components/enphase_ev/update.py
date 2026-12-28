@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from abc import abstractmethod
 import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -329,7 +331,51 @@ async def async_setup_entry(
         entry.async_on_unload(unsubscribe)
 
 
-class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):  # type: ignore[misc]
+class _FirmwareEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):  # type: ignore[misc]
+    """Expire the source that supplies the update comparison."""
+
+    _manager: FirmwareCatalogManager | EvseFirmwareDetailsManager
+    _cancel_expiry: Callable[[], None] | None = None
+    _watch_source = False
+
+    @abstractmethod
+    def _apply_cached_source(self) -> None:
+        """Match the comparison to the shared cache before adopting its expiry."""
+
+    @property
+    def available(self) -> bool:
+        return self._manager.fresh_until is not None
+
+    def _schedule_expiry(self) -> None:
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        if self._watch_source and (until := self._manager.fresh_until) is not None:
+            self._cancel_expiry = async_track_point_in_utc_time(
+                self.hass, self._expire_source, until
+            )
+
+    @callback
+    def _expire_source(self, _now: datetime) -> None:
+        self._cancel_expiry = None
+        self._apply_cached_source()
+        self._schedule_expiry()
+        self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._watch_source = True
+        self._schedule_expiry()
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._watch_source = False
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        await super().async_will_remove_from_hass()
+
+
+class FirmwareUpdateEntity(_FirmwareEntity):
     _attr_has_entity_name = True
 
     def __init__(
@@ -347,7 +393,7 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
         super().__init__(coordinator)
         self.entity_description = description
         self._coord = coordinator
-        self._manager = manager
+        self._manager: FirmwareCatalogManager = manager
         self._device_type = device_type
         self._installed_version_getter = installed_version_getter
         self._version_history = version_history
@@ -370,13 +416,23 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
         self._installed_version_history: list[dict[str, str | None]] = []
         self._gateway_update_status: dict[str, Any] | None = None
 
+        self._apply_cached_source()
+
+    def _apply_cached_source(self) -> None:
         self._refresh_from_catalog(self._manager.cached_catalog)
 
     @property
     def available(self) -> bool:
-        return cast(
-            bool,
-            super().available and _type_available(self._coord, self._device_type),
+        return bool(
+            _type_available(self._coord, self._device_type)
+            and (
+                super().available
+                or (
+                    self._source_scope is None
+                    and self._attr_latest_version is not None
+                    and self._gateway_confirmed()
+                )
+            )
         )
 
     @property
@@ -514,7 +570,7 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._refresh_from_catalog(self._manager.cached_catalog)
+        self._apply_cached_source()
         if self._progress_manager is not None:
             self._apply_progress(self._progress_manager.cached_status)
         self._schedule_catalog_refresh()
@@ -566,13 +622,17 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
 
     def _apply_gateway_fallback(self) -> None:
         """Use only an explicit, successful gateway confirmation without a release."""
-        confirmed = (
+        self._attr_latest_version = (
+            self._attr_installed_version if self._gateway_confirmed() else None
+        )
+
+    def _gateway_confirmed(self) -> bool:
+        return (
             self._device_type == "envoy"
             and self._progress_manager is not None
             and self._gateway_update_status is not None
             and self._progress_manager.confirms_current_release
         )
-        self._attr_latest_version = self._attr_installed_version if confirmed else None
 
     def _schedule_catalog_refresh(self) -> None:
         if self.hass is None:
@@ -596,6 +656,7 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
             return
 
         self._refresh_from_catalog(catalog)
+        self._schedule_expiry()
         self.async_write_ha_state()
 
     def _refresh_from_catalog(self, catalog: dict[str, Any] | None) -> None:
@@ -679,7 +740,7 @@ class FirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):
         )
 
 
-class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):  # type: ignore[misc]
+class ChargerFirmwareUpdateEntity(_FirmwareEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "charger_firmware"
 
@@ -696,7 +757,7 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
         super().__init__(coordinator)
         self.entity_description = description
         self._coord = coordinator
-        self._manager = manager
+        self._manager: EvseFirmwareDetailsManager = manager
         self._catalog_manager = catalog_manager
         self._serial = str(serial)
         self._version_history = version_history
@@ -720,8 +781,11 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
         self._catalog_latest_version: str | None = None
         self._installed_version_history: list[dict[str, str | None]] = []
 
-        self._refresh_from_details(self._manager.cached_details)
+        self._apply_cached_source()
         self._refresh_from_catalog(self._catalog_manager.cached_catalog)
+
+    def _apply_cached_source(self) -> None:
+        self._refresh_from_details(self._manager.cached_details)
 
     @property
     def available(self) -> bool:
@@ -788,7 +852,7 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._refresh_from_details(self._manager.cached_details)
+        self._apply_cached_source()
         self._refresh_from_catalog(self._catalog_manager.cached_catalog)
         self._schedule_details_refresh()
         super()._handle_coordinator_update()
@@ -805,7 +869,7 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
 
     async def _async_refresh_details(self) -> None:
         if _cached_reload_cloud_delay(self._coord) > 0:
-            self._refresh_from_details(self._manager.cached_details)
+            self._apply_cached_source()
             return
         try:
             details = await self._manager.async_get_details()
@@ -825,6 +889,7 @@ class ChargerFirmwareUpdateEntity(CoordinatorEntity[EnphaseCoordinator], UpdateE
 
     async def _async_refresh_state(self) -> None:
         await self._async_refresh_details()
+        self._schedule_expiry()
         await self._async_refresh_catalog()
         if self.hass is not None and self.entity_id is not None:
             self.async_write_ha_state()

@@ -1870,6 +1870,7 @@ async def test_site_poll_recovers_after_brief_disconnect(
     assert coord.energy.service_available
     assert [sensor.native_value for sensor in sensors] == [1800, 5400, 1800, 1800]
     assert all(sensor.available for sensor in sensors)
+    charging._process_energy_report()
     assert charging.available and charging.native_value == 2
 
 

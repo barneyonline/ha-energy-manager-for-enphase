@@ -1,5 +1,6 @@
 """Array aggregation, independent discovery, completeness and freshness."""
 
+from datetime import timedelta
 import math
 import time
 from types import SimpleNamespace
@@ -47,6 +48,8 @@ def array_coord(coordinator_factory):
             "telemetry": {"power": 300},
         },
     }
+    for row in coord._inverter_data.values():
+        row["production_verified_at"] = dt_util.utcnow()
     coord._inverter_parameter_success_mono = {
         serial: {"power": time.monotonic()} for serial in coord._inverter_order
     }
@@ -57,11 +60,19 @@ def test_complete_array_totals_and_stable_identity(array_coord):
     energy = EnphaseInverterArraySensor(array_coord, "North")
     power = EnphaseInverterArraySensor(array_coord, "North", power=True)
     assert energy.available and power.available
+    assert energy._power_reading() is None
     assert energy.native_value == 3.003
     assert power.native_value == 250
     assert energy.state_class == SensorStateClass.TOTAL
     assert power.state_class == SensorStateClass.MEASUREMENT
-    assert energy.extra_state_attributes == {"array_name": "North", "inverter_count": 2}
+    assert energy.extra_state_attributes == {
+        "array_name": "North",
+        "inverter_count": 2,
+        "last_verified_utc": array_coord._inverter_data["A"][
+            "production_verified_at"
+        ].isoformat(),
+    }
+    assert "last_verified_utc" not in power.extra_state_attributes
     assert energy.device_info == power.device_info
     assert (
         energy.unique_id == EnphaseInverterArraySensor(array_coord, "North").unique_id
@@ -72,7 +83,9 @@ def test_complete_array_totals_and_stable_identity(array_coord):
     array_coord._inverter_order.reverse()
     assert energy.native_value == 3.003
     assert EnphaseInverterArraySensor(array_coord, "West").native_value == 4
-    assert energy._freshness_deadline() is None
+    assert energy._freshness_deadline() == min(
+        array_coord._inverter_data[sn]["production_verified_at"] for sn in ("A", "B")
+    ) + timedelta(minutes=30)
 
 
 @pytest.mark.parametrize("power", [False, True])
@@ -180,7 +193,6 @@ async def test_power_opt_out_preserves_registered_array_power(
 async def test_power_expires_without_coordinator_updates(
     hass, array_coord, monkeypatch, provider_timestamp, single
 ):
-    from datetime import timedelta
     from pytest_homeassistant.common import async_fire_time_changed
 
     from custom_components.enphase_ev import inverter_power as array_module
@@ -231,7 +243,6 @@ async def test_power_expires_without_coordinator_updates(
 
 @pytest.mark.parametrize("sample", ["old", "invalid", "future"])
 def test_power_rejects_stale_or_invalid_provider_timestamp(array_coord, sample):
-    from datetime import timedelta
 
     timestamps = {
         "old": (dt_util.utcnow() - timedelta(hours=4)).isoformat(),
@@ -247,7 +258,6 @@ def test_power_rejects_stale_or_invalid_provider_timestamp(array_coord, sample):
 
 
 def test_power_deadline_uses_oldest_provider_measurement(array_coord):
-    from datetime import timedelta
 
     sampled = dt_util.utcnow() - timedelta(minutes=20)
     array_coord._inverter_data["B"]["telemetry"]["sampled_at"] = {
@@ -259,7 +269,6 @@ def test_power_deadline_uses_oldest_provider_measurement(array_coord):
 
 
 def test_expired_array_does_not_mask_invalid_member_or_absent_inventory(array_coord):
-    from datetime import timedelta
 
     array_coord._inverter_data["A"]["telemetry"]["sampled_at"] = {
         "power": (dt_util.utcnow() - timedelta(hours=1)).isoformat()
@@ -346,7 +355,7 @@ def test_array_membership_cache_follows_authoritative_inventory(array_coord):
 async def test_receipt_only_power_timer_reuses_unchanged_acquisition(
     hass, array_coord, monkeypatch, single
 ):
-    from datetime import UTC, datetime, timedelta
+    from datetime import UTC, datetime
 
     from custom_components.enphase_ev import inverter_power, sensor_base
 
@@ -405,7 +414,6 @@ async def test_receipt_only_power_timer_reuses_unchanged_acquisition(
 async def test_overnight_power_requires_confirmed_zero(
     hass, array_coord, monkeypatch, single
 ):
-    from datetime import timedelta
     from unittest.mock import AsyncMock
     from dataclasses import replace
     from custom_components.enphase_ev.energy import SiteEnergyFlow
@@ -571,3 +579,147 @@ async def test_overnight_power_requires_confirmed_zero(
     runtime.empty_power_report = replace(report, received=report.received - 1801)
     assert sensor.native_value is None
     await sensor.async_will_remove_from_hass()
+
+
+def test_array_and_member_expire_together(array_coord, monkeypatch):
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseInverterLifetimeEnergySensor,
+    )
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    array_coord._inverter_data["A"]["production_verified_at"] = None
+    assert not EnphaseInverterArraySensor(array_coord, "North").available
+    array_coord._inverter_data["A"]["production_verified_at"] = now - timedelta(
+        minutes=29
+    )
+    array_coord._inverter_data["B"]["production_verified_at"] = now
+    array = EnphaseInverterArraySensor(array_coord, "North")
+    member = EnphaseInverterLifetimeEnergySensor(array_coord, "A")
+    assert member.available and array.available
+    now += timedelta(minutes=1)
+    assert not member.available and not array.available
+    assert array.native_value == 3.003
+    array_coord._inverter_data = {
+        **array_coord._inverter_data,
+        "A": {**array_coord._inverter_data["A"], "production_verified_at": now},
+    }
+    assert member.available and array.available
+
+
+async def test_lifetime_publication_expires_and_recovers(
+    hass, array_coord, config_entry, monkeypatch
+):
+    import logging
+    from homeassistant.helpers.entity_component import EntityComponent
+    from pytest_homeassistant.common import async_fire_time_changed
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseInverterLifetimeEnergySensor,
+    )
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    array_coord.update_interval = None
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    member = EnphaseInverterLifetimeEnergySensor(array_coord, "A")
+    array = EnphaseInverterArraySensor(array_coord, "North")
+    member.entity_id = "sensor.member_energy"
+    array.entity_id = "sensor.array_energy"
+    await component.async_add_entities([member, array])
+    await hass.async_block_till_done()
+    for entity, expected in [(member, 1), (array, 3.003)]:
+        assert float(hass.states.get(entity.entity_id).state) == expected
+    now += timedelta(minutes=30)
+    async_fire_time_changed(hass, now)
+    await hass.async_block_till_done()
+    for entity in (member, array):
+        assert hass.states.get(entity.entity_id).state == "unavailable"
+    array_coord._inverter_data = {
+        sn: {**row, "production_verified_at": now}
+        for sn, row in array_coord._inverter_data.items()
+    }
+    array_coord.async_update_listeners()
+    await hass.async_block_till_done()
+    for entity, expected in [(member, 1), (array, 3.003)]:
+        state = hass.states.get(entity.entity_id)
+        assert float(state.state) == expected
+        assert state.attributes["last_verified_utc"] == now.isoformat()
+        await component.async_remove_entity(entity.entity_id)
+
+
+async def test_sunset_does_not_revive_stale_reporting(hass, array_coord, monkeypatch):
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseMicroinverterReportingCountSensor,
+    )
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    summary = {
+        "total_inverters": 1,
+        "reporting_inverters": 1,
+        "connectivity_state": "online",
+        "latest_reported": now - timedelta(hours=3),
+    }
+    array_coord.microinverter_inventory_summary = lambda: summary
+    entity = EnphaseMicroinverterReportingCountSensor(array_coord)
+    assert not entity.available
+    hass.states.async_set("sun.sun", "below_horizon")
+    assert not entity.available
+    hass.states.async_set("sun.sun", "above_horizon")
+    assert not entity.available
+    hass.states.async_set("sun.sun", "unknown")
+    assert not entity.available
+    summary["latest_reported"] = None
+    array_coord.note_endpoint_family_success("inverter_status")
+    assert entity.available
+    now += timedelta(minutes=31)
+    assert not entity.available
+
+
+async def test_legacy_member_restore_guards_array_until_recovery(
+    hass, array_coord, config_entry
+):
+    import logging
+    from unittest.mock import AsyncMock
+
+    from homeassistant.helpers.entity_component import EntityComponent
+    from custom_components.enphase_ev.sensor_inverter import (
+        EnphaseInverterLifetimeEnergySensor,
+    )
+
+    array_coord.update_interval = None
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    member = EnphaseInverterLifetimeEnergySensor(array_coord, "A")
+    array = EnphaseInverterArraySensor(array_coord, "North")
+    member.entity_id = "sensor.member_energy"
+    array.entity_id = "sensor.array_energy"
+    array_coord._inverter_data["A"]["lifetime_production_wh"] = 99000
+    await component.async_add_entities([array])
+    assert float(hass.states.get(array.entity_id).state) == 101.002
+    member.async_get_last_sensor_data = AsyncMock(
+        return_value=SimpleNamespace(native_value=100)
+    )
+    await component.async_add_entities([member])
+    await hass.async_block_till_done()
+    assert hass.states.get(array.entity_id).state == "unavailable"
+    assert not member.available
+    assert not array.available
+    assert array.native_value is None
+    assert array.extra_state_attributes["last_verified_utc"] is None
+    assert EnphaseInverterArraySensor(array_coord, "West").available
+    array_coord._inverter_data = {
+        **array_coord._inverter_data,
+        "A": {
+            **array_coord._inverter_data["A"],
+            "lifetime_production_wh": 100000,
+            "production_verified_at": dt_util.utcnow(),
+        },
+    }
+    array_coord.async_update_listeners()
+    await hass.async_block_till_done()
+    assert member.available and array.available
+    assert float(hass.states.get(array.entity_id).state) == 102.002
+    for entity in (member, array):
+        await component.async_remove_entity(entity.entity_id)

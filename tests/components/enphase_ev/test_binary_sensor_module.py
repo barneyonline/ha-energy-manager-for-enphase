@@ -1341,7 +1341,7 @@ def test_heatpump_sg_ready_active_binary_sensor_metadata(
         "sg_ready_active": True,
         "sg_ready_contact_state": "closed",
         "vpp_sgready_mode_override": "NONE",
-        "last_report_at": "2026-03-03T07:30:00Z",
+        "last_report_at": dt_util.utcnow().isoformat(),
         "source": "hems_heatpump_state:HP-1",
     }
     coord._heatpump_runtime_state_last_error = None  # noqa: SLF001
@@ -1419,7 +1419,7 @@ def test_heatpump_sg_ready_active_binary_sensor_uses_dedicated_hems_inventory(
         "sg_ready_mode_raw": "MODE_3",
         "sg_ready_mode_label": "Recommended",
         "sg_ready_active": True,
-        "last_report_at": "2026-03-03T07:30:00Z",
+        "last_report_at": dt_util.utcnow().isoformat(),
     }
     monkeypatch.setattr(
         coord, "async_add_topology_listener", lambda callback: _stub_listener()

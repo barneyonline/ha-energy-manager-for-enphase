@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from custom_components.enphase_ev import sensor_gateway
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -276,7 +276,11 @@ def test_per_update_device_snapshots_are_reused(coordinator_factory) -> None:
         "BAT-1": {"serial_number": "BAT-1", "current_charge_pct": 42}
     }
     coord._inverter_data = {  # noqa: SLF001
-        "INV-1": {"serial_number": "INV-1", "lifetime_production_wh": 1000}
+        "INV-1": {
+            "serial_number": "INV-1",
+            "lifetime_production_wh": 1000,
+            "production_verified_at": datetime.now(timezone.utc),
+        }
     }
     original_battery_storage = coord.battery_storage
     original_inverter_data = coord.inverter_data
@@ -290,7 +294,10 @@ def test_per_update_device_snapshots_are_reused(coordinator_factory) -> None:
     assert battery.extra_state_attributes["serial_number"] == "BAT-1"
     assert inverter.available is True
     assert inverter.native_value == 1
-    assert inverter.extra_state_attributes["sampled_at_utc"] is None
+    assert (
+        inverter.extra_state_attributes["last_verified_utc"]
+        == coord._inverter_data["INV-1"]["production_verified_at"].isoformat()
+    )
     assert coord.battery_storage.call_count == 1
     assert coord.inverter_data.call_count == 1
 
@@ -1561,7 +1568,7 @@ async def test_async_setup_entry_adds_inverter_lifetime_sensors(
     assert entity.native_value == pytest.approx(1500.0)
     attrs = entity.extra_state_attributes
     assert attrs == {
-        "sampled_at_utc": None,
+        "last_verified_utc": None,
         "status": None,
         "status_text": None,
         "rssi": None,
@@ -1853,6 +1860,14 @@ async def test_inverter_lifetime_sensor_restores_last_value(
 
     await entity.async_added_to_hass()
     assert entity.native_value == pytest.approx(3.25)
+    coord._inverter_data = {
+        "INV-A": {
+            "lifetime_production_wh": 3200,
+            "production_verified_at": datetime.now(timezone.utc),
+        }
+    }
+    assert not entity.available
+    assert entity.extra_state_attributes["last_verified_utc"] is None
 
 
 @pytest.mark.asyncio
@@ -2328,7 +2343,9 @@ def test_gateway_status_ip_helper_paths() -> None:
 
 def test_microinverter_diagnostic_sensors_expose_inventory_summary(
     coordinator_factory,
+    freezer,
 ) -> None:
+    freezer.move_to("2026-06-01T00:00:00Z")
     from custom_components.enphase_ev.sensor import (
         EnphaseMicroinverterConnectivityStatusSensor,
         EnphaseMicroinverterLastReportedSensor,
@@ -2385,7 +2402,7 @@ def test_microinverter_diagnostic_sensors_expose_inventory_summary(
     assert status_sensor.native_value == "Degraded"
     status_attrs = status_sensor.extra_state_attributes
     assert status_attrs["total_inverters"] == 3
-    assert status_attrs["reporting_inverters"] == 2
+    assert status_attrs["reporting_inverters"] is None
     assert status_attrs["not_reporting_inverters"] == 1
     assert status_attrs["unknown_inverters"] == 0
     assert set(status_attrs) == {
@@ -2401,6 +2418,7 @@ def test_microinverter_diagnostic_sensors_expose_inventory_summary(
 
     reporting_sensor = EnphaseMicroinverterReportingCountSensor(coord)
     assert reporting_sensor.native_value == 2
+    assert not reporting_sensor.available
     reporting_attrs = reporting_sensor.extra_state_attributes
     assert reporting_attrs["type_key"] == "microinverter"
     assert reporting_attrs["type_label"] == "Microinverters"
@@ -2421,7 +2439,11 @@ def test_microinverter_diagnostic_sensors_expose_inventory_summary(
     assert last_reported_sensor.available is True
     assert last_reported_sensor.native_value is not None
     report_attrs = last_reported_sensor.extra_state_attributes
-    assert set(report_attrs) == {"latest_reported_device"}
+    assert set(report_attrs) == {
+        "latest_reported_device",
+        "data_status",
+        "valid_until_utc",
+    }
     assert report_attrs["latest_reported_device"]["serial_number"] == "INV-B"
 
 
@@ -2822,7 +2844,10 @@ def test_heatpump_diagnostic_sensors_expose_inventory_and_power(
     assert last_reported_sensor.native_value == datetime(
         2026, 2, 27, 9, 15, 59, tzinfo=timezone.utc
     )
-    assert last_reported_sensor.extra_state_attributes == {}
+    assert last_reported_sensor.extra_state_attributes == {
+        "data_status": "current",
+        "valid_until_utc": "2026-02-27T09:17:29+00:00",
+    }
 
     power_sensor = EnphaseHeatPumpPowerSensor(coord)
     assert power_sensor.available is True
@@ -3006,7 +3031,7 @@ def test_heatpump_sensor_availability_edge_paths(
         "heatpump_status": "IDLE",
         "sg_ready_mode_raw": "MODE_2",
         "sg_ready_mode_label": "Normal",
-        "last_report_at": "2026-02-27T09:00:00Z",
+        "last_report_at": datetime.now(timezone.utc).isoformat(),
     }
     coord.inventory_runtime._set_type_device_buckets(  # noqa: SLF001
         {
@@ -5507,7 +5532,7 @@ def test_microinverter_snapshot_fallback_covers_bad_counts_and_missing_status_co
         "status": "warning",
     }
     assert snapshot["latest_reported_utc"] == "2026-02-15T11:00:00+00:00"
-    assert snapshot["connectivity_state"] == "offline"
+    assert snapshot["connectivity_state"] == "unknown"
 
     missing_status_counts_coord = SimpleNamespace(
         inventory_view=SimpleNamespace(
@@ -5583,7 +5608,7 @@ def test_gateway_diagnostic_sensor_availability_paths(coordinator_factory) -> No
             ],
         }
     }
-    assert EnphaseGatewayConnectivityStatusSensor(coord).available is True
+    assert not EnphaseGatewayConnectivityStatusSensor(coord).available
     assert EnphaseGatewayLastReportedSensor(coord).available is True
 
 
@@ -5899,7 +5924,9 @@ async def test_async_setup_entry_keeps_water_heater_site_energy_when_flow_exists
 
 def test_site_heat_pump_energy_sensor_uses_heatpump_device_info(
     coordinator_factory,
+    freezer,
 ) -> None:
+    freezer.move_to("2026-03-20T08:00:00Z")
     from homeassistant.helpers.entity import DeviceInfo
 
     from custom_components.enphase_ev.const import DOMAIN
@@ -5923,6 +5950,11 @@ def test_site_heat_pump_energy_sensor_uses_heatpump_device_info(
         ["heatpump"],
     )
     coord.inventory_view.type_device_info = lambda key: expected if key == "heatpump" else None  # type: ignore[assignment]
+    coord._heatpump_power_last_success_utc = sensor_mod.dt_util.utcnow()
+    coord._heatpump_daily_consumption_last_success_utc = sensor_mod.dt_util.utcnow()
+    coord._heatpump_daily_split_last_success_utc = (
+        sensor_mod.dt_util.utcnow() - timedelta(minutes=5)
+    )
     coord._heatpump_power_w = 725.125  # noqa: SLF001
     coord._heatpump_daily_consumption = {  # noqa: SLF001
         "daily_energy_wh": 230.0,
@@ -5980,11 +6012,22 @@ def test_site_heat_pump_energy_sensor_uses_heatpump_device_info(
     assert attrs["day_key"] == "2026-03-20"
     assert attrs["timezone"] == "Europe/Berlin"
     assert attrs["daily_source"] == "site_today_heatpump"
+    assert sensor._freshness_schedule()[0] == sensor_mod.dt_util.utcnow() + timedelta(
+        minutes=10
+    )
+    freezer.tick(timedelta(minutes=10))
+    assert sensor.extra_state_attributes["daily_grid_wh"] is None
+    assert sensor.extra_state_attributes["daily_energy_wh"] == 230.0
+    freezer.tick(timedelta(minutes=20))
+    assert sensor.extra_state_attributes["daily_energy_wh"] is None
+    assert sensor.extra_state_attributes["heat_pump_power_w"] is None
 
 
 def test_heat_pump_daily_energy_and_sg_ready_gateway_sensors(
     coordinator_factory,
+    freezer,
 ) -> None:
+    freezer.move_to("2026-03-20T08:00:00Z")
     from custom_components.enphase_ev.sensor import (
         EnphaseHeatPumpDailyBatteryEnergySensor,
         EnphaseHeatPumpDailyEnergySensor,
@@ -7736,3 +7779,74 @@ async def test_inverter_feature_opt_out_removes_registry_before_inventory_and_re
     assert (
         sum(isinstance(entity, EnphaseInverterTelemetrySensor) for entity in added) == 1
     )
+
+
+def test_heatpump_runtime_repeated_report_expires(coordinator_factory, freezer):
+    from custom_components.enphase_ev.binary_sensor import (
+        HeatPumpSgReadyActiveBinarySensor,
+    )
+    from custom_components.enphase_ev.sensor_heatpump import (
+        EnphaseHeatPumpLastReportedSensor,
+        EnphaseHeatPumpSgReadyModeSensor,
+        EnphaseHeatPumpStatusSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.inventory_view.has_type_for_entities = lambda _: True
+    coord._heatpump_runtime_device_uid = lambda: "HP-1"
+    now = sensor_mod.dt_util.utcnow()
+    coord._heatpump_runtime_state = {
+        "device_uid": "HP-1",
+        "heatpump_status": "RUNNING",
+        "sg_ready_mode_raw": "MODE_3",
+        "sg_ready_active": True,
+        "last_report_at": now.isoformat(),
+    }
+    entities = [
+        EnphaseHeatPumpStatusSensor(coord),
+        EnphaseHeatPumpSgReadyModeSensor(coord),
+        HeatPumpSgReadyActiveBinarySensor(coord),
+    ]
+    last = EnphaseHeatPumpLastReportedSensor(coord)
+    freezer.tick(89)
+    coord._heatpump_runtime_state_last_success_utc = sensor_mod.dt_util.utcnow()
+    assert all(entity.available for entity in entities)
+    freezer.tick(1)
+    assert not any(entity.available for entity in entities)
+    assert last.available and last.native_value == now
+    assert last.extra_state_attributes["data_status"] == "stale"
+    coord._heatpump_runtime_state["last_report_at"] = (
+        sensor_mod.dt_util.utcnow().isoformat()
+    )
+    assert all(entity.available for entity in entities)
+    assert last.extra_state_attributes["data_status"] == "current"
+
+
+def test_heatpump_delayed_site_today_after_midnight(coordinator_factory, freezer):
+    from custom_components.enphase_ev.sensor_heatpump import (
+        EnphaseHeatPumpDailyEnergySensor,
+        EnphaseHeatPumpDailyGridEnergySensor,
+    )
+
+    freezer.move_to("2026-10-04T13:01:00Z")
+    coord = coordinator_factory(serials=[])
+    coord._heatpump_daily_consumption_last_success_utc = sensor_mod.dt_util.utcnow()
+    coord._heatpump_daily_split_last_success_utc = sensor_mod.dt_util.utcnow()
+    coord._heatpump_daily_consumption = {
+        "day_key": "2026-10-05",
+        "timezone": "Australia/Melbourne",
+        "daily_energy_wh": 850,
+        "daily_grid_wh": 0,
+        "sampled_at_utc": "2026-10-04T12:55:00Z",
+    }
+    total = EnphaseHeatPumpDailyEnergySensor(coord)
+    grid = EnphaseHeatPumpDailyGridEnergySensor(coord)
+    assert not total.available and grid.available
+    coord._heatpump_daily_consumption.update(
+        sampled_at_utc="2026-10-04T13:00:00Z", daily_energy_wh=0
+    )
+    assert total.available and total.native_value == 0
+    freezer.move_to("2026-10-04T13:15:00Z")
+    coord._heatpump_daily_consumption_last_success_utc = sensor_mod.dt_util.utcnow()
+    coord._heatpump_daily_split_last_success_utc = sensor_mod.dt_util.utcnow()
+    assert not total.available and grid.available

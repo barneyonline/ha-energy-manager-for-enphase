@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
 from .const import CLOUD_TELEMETRY_STALE_AFTER_S
@@ -60,19 +60,17 @@ def measurement_stale(now: datetime, stamp: datetime) -> bool:
     return (now - stamp).total_seconds() >= CLOUD_TELEMETRY_STALE_AFTER_S
 
 
-def _cached_inverter_report(
-    coord: EnphaseCoordinator, now: datetime, stamp: datetime
-) -> bool:
+def inverter_report_deadline(coord: EnphaseCoordinator, stamp: datetime) -> datetime:
     """Allow one inventory interval only for reports fresh when acquired."""
     acquired = coord.inventory_runtime.inventory_only_report_received_utc
     if acquired is None or stamp > acquired or measurement_stale(acquired, stamp):
-        return False
+        return stamp + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S)
     # Dashboard reads can delay the start of the inventory cache interval.
     completed = coord.endpoint_family_last_success_utc("inverter_inventory") or acquired
-    cache_age = (now - completed).total_seconds()
-    report_age = (now - stamp).total_seconds()
     interval = coord.inverter_inventory_cache_seconds
-    return cache_age < interval or report_age < interval + CLOUD_TELEMETRY_STALE_AFTER_S
+    return max(
+        completed, stamp + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S)
+    ) + timedelta(seconds=interval)
 
 
 def stale_sources(
@@ -111,5 +109,7 @@ def stale_sources(
         if isinstance(stamp, datetime)
         and stamp.tzinfo is not None
         and measurement_stale(now, stamp)
-        and not (key == "microinverters" and _cached_inverter_report(coord, now, stamp))
+        and not (
+            key == "microinverters" and now < inverter_report_deadline(coord, stamp)
+        )
     }

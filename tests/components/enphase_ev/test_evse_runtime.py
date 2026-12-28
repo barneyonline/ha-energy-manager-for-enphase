@@ -2245,6 +2245,7 @@ async def test_pending_charge_mode_refresh_reads_scheduler_despite_embedded_mode
 ):
     coord = coordinator_factory(serials=["EV1"])
     coord._has_successful_refresh = True
+    coord.data["EV1"][EVSE_STATUS_VALID_UNTIL] = dt_util.utcnow() + timedelta(minutes=1)
     coord.client.status = AsyncMock(
         return_value={
             "evChargerData": [

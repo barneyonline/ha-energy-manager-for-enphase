@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 import math
 from typing import Any, cast
 
@@ -17,9 +17,17 @@ from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.core import Event
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .availability import (
+    expired,
+    inverter_connectivity,
+    deadline,
+    inverter_deadline,
+    inverter_meets_floor,
+)
+from .cloud_incident import inverter_report_deadline
+
+from .const import DOMAIN, CLOUD_TELEMETRY_STALE_AFTER_S
 from .entity import callback
 from .coordinator import EnphaseCoordinator
 from .inverter_power import InverterPower, production_entity_id
@@ -30,8 +38,8 @@ from .runtime_helpers import (
 from .runtime_helpers import (
     inventory_type_device_info as _type_device_info,
 )
-from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity
-from .sensor_common import _battery_parse_timestamp, _title_case_status
+from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
+from .sensor_common import _title_case_status
 from .sensor_snapshot_helpers import parse_gateway_timestamp as _gateway_parse_timestamp
 
 
@@ -190,7 +198,7 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
         return _microinverter_device_info(self._coord)
 
 
-class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # type: ignore[misc]
+class EnphaseInverterLifetimeEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[misc]
     """Lifetime production for one inverter under the shared microinverter device."""
 
     _attr_has_entity_name = True
@@ -200,7 +208,7 @@ class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # 
     _attr_suggested_display_precision = 2
     _attr_translation_key = "inverter_lifetime_energy"
     _unrecorded_attributes = frozenset(
-        {"sampled_at_utc", "status", "status_text", "rssi"}
+        {"last_verified_utc", "status", "status_text", "rssi"}
     )
 
     def __init__(
@@ -210,8 +218,7 @@ class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # 
         *,
         enabled_default: bool = True,
     ) -> None:
-        super().__init__(coord)
-        self._coord = coord
+        super().__init__(coord, "inverter_lifetime_energy", "", type_key=None)
         self._sn = str(serial)
         self._attr_translation_placeholders = {"serial": self._sn}
         self._attr_unique_id = f"{DOMAIN}_inverter_{self._sn}_lifetime_energy"
@@ -250,6 +257,13 @@ class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # 
             restored = round(restored, 2)
             self._last_good_native_value = restored
             self._attr_native_value = restored
+            self._coord.restore_inverter_floor(self._sn, restored)
+            self._snapshot_cache_sources = None
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Keep the restored floor and expiry timer across a rename."""
+        super().async_entity_id_changed(old_entity_id)
 
     def _snapshot(self) -> dict[str, object] | None:
         coordinator_data = getattr(self._coord, "data", None)
@@ -277,9 +291,26 @@ class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # 
             self._snapshot_cache = None
         return None
 
+    def _verified_snapshot(self) -> dict[str, object]:
+        """A lower live counter cannot verify a legacy restored kWh floor."""
+        data = self._snapshot() or {}
+        raw = data.get("lifetime_production_wh")
+        if self._last_good_native_value is not None and not inverter_meets_floor(
+            raw, self._last_good_native_value
+        ):
+            return {}
+        return data
+
+    def _freshness_deadline(self) -> datetime | None:
+        return inverter_deadline(self._verified_snapshot())
+
     @property
     def available(self) -> bool:
-        return bool(super().available and self._snapshot() is not None)
+        return bool(
+            super().available
+            and self._snapshot() is not None
+            and self.native_value is not None
+        )
 
     @property
     def native_value(self) -> Any:
@@ -309,15 +340,10 @@ class EnphaseInverterLifetimeEnergySensor(CoordinatorEntity, RestoreSensor):  # 
     @property
     def extra_state_attributes(self) -> Any:
         data = self._snapshot() or {}
-        sampled_at = _battery_parse_timestamp(
-            data.get("last_report")
-            or data.get("last_reported")
-            or data.get("last_reported_at")
-            or data.get("lastReportedAt")
-        )
+        verified = self._verified_snapshot().get("production_verified_at")
         return {
-            "sampled_at_utc": (
-                sampled_at.isoformat() if sampled_at is not None else None
+            "last_verified_utc": (
+                verified.isoformat() if isinstance(verified, datetime) else None
             ),
             "status": data.get("status"),
             "status_text": data.get("status_text"),
@@ -334,17 +360,7 @@ def _microinverter_connectivity_state(snapshot: dict[str, object]) -> str | None
     reporting = int(snapshot.get("reporting_inverters", 0) or 0)  # type: ignore[call-overload]
     not_reporting = int(snapshot.get("not_reporting_inverters", 0) or 0)  # type: ignore[call-overload]
     unknown = int(snapshot.get("unknown_inverters", 0) or 0)  # type: ignore[call-overload]
-    if total <= 0:
-        return None
-    if reporting >= total:
-        return "online"
-    if reporting == 0 and not_reporting > 0:
-        return "offline"
-    if reporting > 0 and reporting < total:
-        return "degraded"
-    if unknown >= total:
-        return "unknown"
-    return "degraded"
+    return inverter_connectivity(total, reporting, not_reporting, unknown)
 
 
 def _microinverter_inventory_snapshot(coord: EnphaseCoordinator) -> dict[str, object]:
@@ -474,7 +490,106 @@ def _microinverter_inventory_snapshot(coord: EnphaseCoordinator) -> dict[str, ob
     return snapshot  # type: ignore[no-any-return]
 
 
-class EnphaseMicroinverterConnectivityStatusSensor(_SiteBaseEntity):
+def _status_observed_at(
+    coord: EnphaseCoordinator, snapshot: dict[str, object]
+) -> datetime | None:
+    """Partial status responses cannot renew the missing members' inventory flags."""
+    status = coord.endpoint_family_last_success_utc("inverter_status")
+    if snapshot.get("uses_inventory_status"):
+        inventory = coord.endpoint_family_last_success_utc("inverter_inventory")
+        if snapshot.get("inventory_status_only") or (
+            inventory is not None and (status is None or inventory < status)
+        ):
+            return inventory
+    return status
+
+
+class _ReportingSensor(_SiteBaseEntity):
+    """Extend current reporting evidence through the night and sunrise grace."""
+
+    _previous_sunset: datetime | None = None
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Keep the sun subscription and expiry timer across a rename."""
+        super().async_entity_id_changed(old_entity_id)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, ["sun.sun"], self._sun_changed)
+        )
+
+    @callback
+    def _sun_changed(self, event: Event[Any]) -> None:
+        previous = event.data.get("old_state")
+        current = event.data.get("new_state")
+        if previous and current and previous.state == current.state:
+            return
+        self._previous_sunset = (
+            previous.last_changed
+            if previous and previous.state == "below_horizon"
+            else None
+        )
+        self._handle_freshness_expiry()
+
+    def _freshness_deadline(self) -> datetime | None:
+        snapshot = _microinverter_inventory_snapshot(self._coord)
+        return self._reporting_deadline(snapshot)
+
+    def _reporting_deadline(self, snapshot: dict[str, object]) -> datetime | None:
+        stamp = snapshot.get("oldest_reporting", snapshot.get("latest_reported"))
+        status = _status_observed_at(self._coord, snapshot)
+        if snapshot.get("reporting_inverters") == 0:
+            # An explicit zero is verified by status, not a historical report.
+            return deadline(status)
+        if isinstance(stamp, datetime):
+            until = inverter_report_deadline(self._coord, stamp)
+        else:
+            stamp = status
+            if not isinstance(stamp, datetime):
+                stamp = self._source_first_observed
+            until = stamp + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S)
+        # A power report does not verify the cached status of the fleet.
+        status_until = deadline(status)
+        if status_until is not None and status_until < until:
+            until = status_until
+        sun = self._coord.hass.states.get("sun.sun")
+        if sun is None or sun.state not in ("above_horizon", "below_horizon"):
+            return until
+        transition = cast(datetime, sun.last_changed)
+        if sun.state == "below_horizon":
+            return None if until > transition else until
+        # A report valid at sunset can span the night. A read of this
+        # property must never change which observations qualify.
+        if until <= (self._previous_sunset or transition):
+            return until
+        return max(until, transition + timedelta(seconds=CLOUD_TELEMETRY_STALE_AFTER_S))
+
+    def _reporting_count(self, snapshot: dict[str, object]) -> object:
+        if not snapshot.get("total_inverters") or snapshot.get("unknown_inverters"):
+            return None
+        count = snapshot.get("reporting_inverters")
+        if count == 0 and (
+            not snapshot.get("all_offline_confirmed")
+            or _status_observed_at(self._coord, snapshot) is None
+        ):
+            return None
+        return count
+
+
+class EnphaseMicroinverterConnectivityStatusSensor(_ReportingSensor):
+    def _freshness_deadline(self) -> datetime | None:
+        snapshot = _microinverter_inventory_snapshot(self._coord)
+        if snapshot.get("connectivity_state") != "online":
+            return None
+        return self._reporting_deadline(snapshot)
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        # Degraded and offline remain diagnostic while the count expires.
+        until = self._reporting_deadline(_microinverter_inventory_snapshot(self._coord))
+        return until, until
+
     _attr_translation_key = "microinverter_connectivity_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
@@ -511,7 +626,11 @@ class EnphaseMicroinverterConnectivityStatusSensor(_SiteBaseEntity):
         return {
             **inverter_telemetry_status_attributes(self._coord),
             "total_inverters": snapshot.get("total_inverters"),
-            "reporting_inverters": snapshot.get("reporting_inverters"),
+            "reporting_inverters": (
+                None
+                if expired(self._reporting_deadline(snapshot))
+                else self._reporting_count(snapshot)
+            ),
             "not_reporting_inverters": snapshot.get("not_reporting_inverters"),
             "unknown_inverters": snapshot.get("unknown_inverters"),
             "status_counts": snapshot.get("status_counts"),
@@ -519,7 +638,7 @@ class EnphaseMicroinverterConnectivityStatusSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseMicroinverterReportingCountSensor(_SiteBaseEntity):
+class EnphaseMicroinverterReportingCountSensor(_ReportingSensor):
     _attr_translation_key = "microinverter_reporting_count"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -549,17 +668,12 @@ class EnphaseMicroinverterReportingCountSensor(_SiteBaseEntity):
             return False
         if not super().available:
             return False
-        snapshot = _microinverter_inventory_snapshot(self._coord)
-        if int(snapshot.get("total_inverters", 0) or 0) > 0:  # type: ignore[call-overload]
-            return True
-        return not bool(getattr(self._coord, "_devices_inventory_ready", False))
+        return self.native_value is not None
 
     @property
     def native_value(self) -> Any:
         snapshot = _microinverter_inventory_snapshot(self._coord)
-        if int(snapshot.get("total_inverters", 0) or 0) <= 0:  # type: ignore[call-overload]
-            return None
-        return int(snapshot.get("reporting_inverters", 0) or 0)  # type: ignore[call-overload]
+        return self._reporting_count(snapshot)
 
     @property
     def extra_state_attributes(self) -> Any:
@@ -617,7 +731,15 @@ class EnphaseMicroinverterReportingCountSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseMicroinverterLastReportedSensor(_SiteBaseEntity):
+class EnphaseMicroinverterLastReportedSensor(ReportDiagnostic):
+    def _report_deadline(self) -> datetime | None:
+        snapshot = _microinverter_inventory_snapshot(self._coord)
+        return deadline(
+            snapshot.get("oldest_reporting"),
+            snapshot.get("latest_reported"),
+            _status_observed_at(self._coord, snapshot),
+        )
+
     _attr_translation_key = "microinverter_last_reported"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -651,5 +773,6 @@ class EnphaseMicroinverterLastReportedSensor(_SiteBaseEntity):
     def extra_state_attributes(self) -> Any:
         snapshot = _microinverter_inventory_snapshot(self._coord)
         return {
+            **self.report_attributes(),
             "latest_reported_device": snapshot.get("latest_reported_device"),
         }

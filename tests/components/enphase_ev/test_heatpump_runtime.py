@@ -4395,3 +4395,43 @@ async def test_heatpump_runtime_remaining_coverage_branches(
         2026, 1, 1, tzinfo=timezone.utc
     )  # noqa: SLF001
     assert coord.heatpump_power_start_utc == datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+async def test_expired_runtime_preserves_report_for_same_pump(
+    coordinator_factory, freezer
+):
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.sensor_heatpump import (
+        EnphaseHeatPumpLastReportedSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    member = {"device_type": "HEAT_PUMP", "device_uid": "HP-1"}
+    coord.inventory_runtime._set_type_device_buckets(
+        {"heatpump": {"type_key": "heatpump", "count": 1, "devices": [member]}},
+        ["heatpump"],
+    )
+    now = dt_util.utcnow()
+    coord.client.hems_heatpump_state = AsyncMock(
+        side_effect=[
+            {"device_uid": "HP-1", "last_report_at": now.isoformat()},
+            TimeoutError(),
+            {"device_uid": "HP-1", "heatpump_status": "RUNNING"},
+        ]
+    )
+    sensor = EnphaseHeatPumpLastReportedSensor(coord)
+    await coord.heatpump_runtime.async_refresh_heatpump_runtime_state(force=True)
+    assert sensor.available and sensor.native_value == now
+    freezer.tick(91)
+    await coord.heatpump_runtime.async_refresh_heatpump_runtime_state(force=True)
+    assert not coord.heatpump_runtime_state
+    assert sensor.available and sensor.native_value == now
+    assert sensor.extra_state_attributes["data_status"] == "stale"
+    await coord.heatpump_runtime.async_refresh_heatpump_runtime_state(force=True)
+    assert coord.heatpump_runtime_state["heatpump_status"] == "RUNNING"
+    assert (
+        sensor.native_value == now
+        and sensor.extra_state_attributes["data_status"] == "stale"
+    )
+    coord.heatpump_runtime._heatpump_runtime_device_uid = lambda: "HP-2"
+    assert not sensor.available

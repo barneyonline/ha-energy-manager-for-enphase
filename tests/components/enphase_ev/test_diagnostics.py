@@ -706,6 +706,13 @@ class DummyCoordinator(SimpleNamespace):
             "production_cache_key": self._inverter_production_cache_key,
             "production_cache_remaining_seconds": 300.0,
             "production_cache_age_seconds": 120.0,
+            "production_observations": [
+                {
+                    "serial_number": RANDOM_SERIAL,
+                    "last_verified_utc": "2026-03-08T10:00:00+00:00",
+                    "last_rejection": "omitted",
+                }
+            ],
         }
 
     def evse_diagnostics_payloads(self):
@@ -852,6 +859,13 @@ async def test_config_entry_diagnostics_includes_coordinator(
         is not None
     )
     assert diag["coordinator"]["inverters"]["production_cache_age_seconds"] is not None
+    assert diag["coordinator"]["inverters"]["production_observations"] == [
+        {
+            "serial_number": "**REDACTED**",
+            "last_verified_utc": "2026-03-08T10:00:00+00:00",
+            "last_rejection": "omitted",
+        }
+    ]
     assert (
         diag["coordinator"]["battery_config"]["site_settings_payload"]["userId"]
         == "[redacted]"

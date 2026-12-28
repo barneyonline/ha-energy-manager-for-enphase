@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from freezegun import freeze_time
 import pytest_socket
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -697,3 +698,12 @@ def setup_integration(
         }
 
     return _setup
+
+
+@pytest.fixture
+def freezer():
+    # aiohttp needs a real localtime result with a timezone offset for access logs.
+    with freeze_time(
+        "2026-09-05 01:00:00", real_asyncio=True, ignore=["aiohttp.web_log"]
+    ) as clock:
+        yield clock

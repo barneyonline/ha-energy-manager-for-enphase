@@ -3088,7 +3088,14 @@ async def test_inverter_production_normalizes_values() -> None:
     client = _make_client()
     client._json = _RequestMock(
         return_value={
-            "production": {"a": 100, "b": "200.5", "c": "bad"},
+            "production": {
+                "a": 100,
+                "b": "200.5",
+                "c": "bad",
+                "d": True,
+                "e": False,
+                "f": 0,
+            },
             "start_date": "2022-01-01",
             "end_date": "2026-01-01",
         }
@@ -3098,7 +3105,14 @@ async def test_inverter_production_normalizes_values() -> None:
         start_date="2022-01-01", end_date="2026-01-01"
     )
 
-    assert result["production"] == {"a": 100.0, "b": 200.5}
+    assert result["production"] == {
+        "a": 100.0,
+        "b": 200.5,
+        "c": None,
+        "d": None,
+        "e": None,
+        "f": 0.0,
+    }
     assert result["start_date"] == "2022-01-01"
     assert result["end_date"] == "2026-01-01"
     client._json.assert_awaited_once_with(

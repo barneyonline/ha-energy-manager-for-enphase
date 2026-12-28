@@ -2055,16 +2055,17 @@ async def inverter_production(
     if not isinstance(data, dict):
         return {}
     production_raw = data.get("production")
-    production: dict[str, float] = {}
+    # Keep invalid members distinct from omitted members for diagnostics.
+    production: dict[str, float | None] = {}
     if isinstance(production_raw, dict):
         for key, value in production_raw.items():
             key_text = str(key).strip()
             if not key_text:
                 continue
             try:
-                production[key_text] = float(value)
-            except (TypeError, ValueError):
-                continue
+                production[key_text] = None if isinstance(value, bool) else float(value)
+            except (TypeError, ValueError, OverflowError):
+                production[key_text] = None
     return {
         "production": production,
         "start_date": data.get("start_date"),
