@@ -848,16 +848,14 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
         )
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         managed = self._coord.battery_ai_managed_grid_control_state("cfg")
         if managed is not None:
             return managed
-        return bool(
-            _switch_value(
-                self._coord,
-                "charge_from_grid",
-                self._coord.battery_charge_from_grid_enabled,
-            )
+        return _switch_value(
+            self._coord,
+            "charge_from_grid",
+            self._coord.battery_charge_from_grid_enabled,
         )
 
     @property

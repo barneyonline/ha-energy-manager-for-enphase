@@ -5052,7 +5052,9 @@ async def test_set_battery_settings_payload_and_xsrf() -> None:
     client._bp_xsrf_token = "xsrf=token"  # noqa: SLF001
     client._json = _RequestMock(return_value={"message": "success"})
 
-    out = await client.set_battery_settings({"veryLowSoc": 15})
+    dispatched = MagicMock()
+    out = await client.set_battery_settings({"veryLowSoc": 15}, on_dispatch=dispatched)
+    dispatched.assert_called_once_with()
 
     assert out == {"message": "success"}
     args, kwargs = client._json.await_args

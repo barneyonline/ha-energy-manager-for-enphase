@@ -32,6 +32,7 @@ from .api_client.battery_surface import (
 from .api_client.common import BatteryReserveWriteOutcome, guarded_read_scope
 from .api_client.errors import (
     EnlightenReadSuperseded,
+    InvalidPayloadError,
     OptionalEndpointUnavailable,
     Unauthorized,
 )
@@ -4673,6 +4674,7 @@ class BatteryRuntime:
         *,
         grid_switch: bool = False,
         request_refresh: bool = True,
+        on_dispatch: Callable[[], None] | None = None,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
@@ -4687,7 +4689,12 @@ class BatteryRuntime:
                 self.assert_ai_managed_settings_writable()
             state._battery_settings_last_write_mono = time.monotonic()
             try:
-                await coord.client.set_battery_settings(payload)
+                if on_dispatch is None:
+                    await coord.client.set_battery_settings(payload)
+                else:
+                    await coord.client.set_battery_settings(
+                        payload, on_dispatch=on_dispatch
+                    )
             except aiohttp.ClientResponseError as err:
                 if err.status == HTTPStatus.FORBIDDEN:
                     self._raise_validation(
@@ -7776,6 +7783,9 @@ class BatteryRuntime:
     )
     async def async_set_charge_from_grid(self, enabled: bool) -> None:
         coord = self.coordinator
+        if not enabled and coord.battery_settings_read_failed:
+            # Recover a failed verification GET before checking write access.
+            await self.async_refresh_battery_settings(force=True)
         self._assert_battery_settings_feature_writable(
             "Charge from grid setting is unavailable.",
             unavailable_key="charge_from_grid_unavailable",
@@ -7795,12 +7805,44 @@ class BatteryRuntime:
             await self._async_accept_charge_from_grid_disclaimer()
             payload["acceptedItcDisclaimer"] = True
         await self._async_validate_cfg_schedule_commit()
-        await self.async_apply_battery_settings(
-            payload, grid_switch=True, request_refresh=False
-        )
+        controls = coord.control_updates
+        key = ("charge_from_grid", None)
+        update = controls.updates.get(key)
+        dispatched = asyncio.Event()
+        try:
+            await self.async_apply_battery_settings(
+                payload,
+                grid_switch=True,
+                request_refresh=False,
+                on_dispatch=dispatched.set if enabled else None,
+            )
+        except (
+            TimeoutError,
+            asyncio.CancelledError,
+            aiohttp.ClientConnectionError,
+            aiohttp.ClientPayloadError,
+            InvalidPayloadError,
+            aiohttp.ClientResponseError,
+        ) as err:
+            # A lost response after dispatch cannot rule out an applied enable.
+            if dispatched.is_set() and (
+                not isinstance(err, aiohttp.ClientResponseError) or err.status >= 500
+            ):
+                controls.invalidate_observations("charge_from_grid")
+                self.clear_battery_settings_write_pending()
+                controls.record_uncertain_delivery("charge_from_grid")
+            raise
+
+        # Release a waiting Off before the first settings GET. Only the new
+        # request owns further verification after it replaces this one.
+        if enabled and update is not None:
+            self.clear_battery_settings_write_pending()
+            controls.finish(key, update)
 
         for attempt in range(4):
             await self.async_refresh_battery_settings(force=True)
+            if controls.updates.get(key) is not update:
+                return
             if coord.battery_charge_from_grid_enabled is enabled:
                 self.clear_battery_settings_write_pending()
                 return
