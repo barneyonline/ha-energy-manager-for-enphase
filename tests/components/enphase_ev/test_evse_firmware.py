@@ -44,7 +44,7 @@ class BlockingClient(DummyClient):
 
 
 @pytest.mark.asyncio
-async def test_manager_caches_payload() -> None:
+async def test_manager_caches_payload(freezer) -> None:
     client = DummyClient(
         payload=[
             {
@@ -65,7 +65,7 @@ async def test_manager_caches_payload() -> None:
         }
     }
     assert manager.cached_details == details
-    assert manager.fresh_until is not None
+    assert manager.display_deadline(330) is not None
     assert client.calls == 1
 
     cached = await manager.async_get_details()
@@ -75,6 +75,14 @@ async def test_manager_caches_payload() -> None:
     assert status["last_error"] is None
     assert status["using_stale"] is False
     assert status["cache_expires_utc"] is not None
+    freezer.tick(600)
+    assert manager.display_deadline(330) is not None
+    assert client.calls == 1
+    assert await manager.async_get_details() == details
+    assert client.calls == 2
+    freezer.tick(930)
+    assert manager.display_deadline(330) is None
+    assert client.calls == 2
 
 
 @pytest.mark.asyncio
@@ -94,7 +102,7 @@ async def test_manager_uses_stale_cache_on_error() -> None:
         "site_id=[site] serial=EVSE...0001 email=[redacted] ip=[redacted]"
     )
     assert status["using_stale"] is True
-    assert manager.fresh_until is None
+    assert manager.display_deadline(330) is None
 
 
 @pytest.mark.asyncio

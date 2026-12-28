@@ -2946,13 +2946,14 @@ async def test_grid_control_check_returns_empty_when_payload_not_dict() -> None:
 
 
 @pytest.mark.asyncio
-async def test_battery_backup_history_returns_empty_when_payload_not_dict() -> None:
+async def test_battery_backup_history_rejects_non_object() -> None:
     client = _make_client()
     client._json = _RequestMock(return_value=["bad"])
 
-    result = await client.battery_backup_history()
-
-    assert result == {}
+    with pytest.raises(
+        api.InvalidPayloadError, match="Backup history expected an object"
+    ):
+        await client.battery_backup_history()
 
 
 @pytest.mark.asyncio

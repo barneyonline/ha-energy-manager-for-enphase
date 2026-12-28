@@ -149,8 +149,14 @@ two energy reports. Neither state means zero, off or disconnected.
 | Microinverters stop reporting at night | Reporting checks allow 30 minutes after sunrise and account for the inventory refresh interval. Power still requires valid measurements or confirmed overnight zero production. |
 | Heat pump readings disappear | Power expires 30 minutes after the earlier of sampling and retrieval. Runtime and SG Ready expire after 90 seconds. Online status expires after 15 minutes. Daily energy and its breakdown expire independently after 15 minutes or at local midnight, whichever comes first. |
 | Battery Mode disappears | This setting needs its own evidence. A live gateway operating profile cannot confirm grid import or export permissions. |
-| Firmware updates disappear | The integration needs a successful, unexpired version lookup. Chargers use their own firmware details for this check. |
+| Backup History becomes unavailable | Check `battery_backup_history` in the integration diagnostics for the last error. A failed refresh preserves previously verified events. |
+| Firmware updates disappear | Check the version lookup. Chargers use their own firmware details for this check. |
 | Controls are greyed out | Check permissions and the relevant settings or charger status. A displayed measurement alone cannot authorise a change. |
+
+Backup History allows five minutes from the last successful read, then one
+slow polling interval plus 30 seconds for the next refresh. Firmware updates
+allow the same extra time after the version cache expires.
+A failed read ends this allowance immediately.
 
 On supported **Last Reported** sensors, check the attributes `data_status`
 and `valid_until_utc` for the report's freshness. The timestamp stays visible

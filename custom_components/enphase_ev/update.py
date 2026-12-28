@@ -23,6 +23,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .availability import refresh_allowance
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
 from .entity_cleanup import is_owned_entity
@@ -334,23 +335,34 @@ async def async_setup_entry(
 class _FirmwareEntity(CoordinatorEntity[EnphaseCoordinator], UpdateEntity):  # type: ignore[misc]
     """Expire the source that supplies the update comparison."""
 
+    _coord: EnphaseCoordinator
     _manager: FirmwareCatalogManager | EvseFirmwareDetailsManager
     _cancel_expiry: Callable[[], None] | None = None
     _watch_source = False
+    _observed_success: datetime | None = None
+    _display_allowance = 0.0
 
     @abstractmethod
     def _apply_cached_source(self) -> None:
         """Match the comparison to the shared cache before adopting its expiry."""
 
+    def _display_deadline(self) -> datetime | None:
+        # The catalogue may be shared across sites with different poll intervals.
+        success = self._manager.last_success_utc
+        if success != self._observed_success:
+            self._observed_success = success
+            self._display_allowance = refresh_allowance(self._coord)
+        return self._manager.display_deadline(self._display_allowance)
+
     @property
     def available(self) -> bool:
-        return self._manager.fresh_until is not None
+        return self._display_deadline() is not None
 
     def _schedule_expiry(self) -> None:
         if self._cancel_expiry is not None:
             self._cancel_expiry()
             self._cancel_expiry = None
-        if self._watch_source and (until := self._manager.fresh_until) is not None:
+        if self._watch_source and (until := self._display_deadline()) is not None:
             self._cancel_expiry = async_track_point_in_utc_time(
                 self.hass, self._expire_source, until
             )

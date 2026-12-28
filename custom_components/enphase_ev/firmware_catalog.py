@@ -46,10 +46,14 @@ class CatalogSelection:
 
 
 def firmware_deadline(
-    success: datetime | None, expires_mono: float, stale: bool, error: str | None
+    success: datetime | None,
+    expires_mono: float,
+    stale: bool,
+    error: str | None,
+    allowance: float,
 ) -> datetime | None:
-    """Expose a successful cache deadline, excluding retry backoff."""
-    remaining = expires_mono - time.monotonic()
+    """Bound the last successful comparison, excluding retry backoff."""
+    remaining = expires_mono + allowance - time.monotonic()
     if success is None or stale or error is not None or remaining <= 0:
         return None
     until: datetime = dt_util.utcnow() + timedelta(seconds=remaining)
@@ -149,12 +153,16 @@ class FirmwareCatalogManager:
             return self.cached_catalog
 
     @property
-    def fresh_until(self) -> datetime | None:
+    def last_success_utc(self) -> datetime | None:
+        return self._last_success_utc
+
+    def display_deadline(self, allowance: float) -> datetime | None:
         return firmware_deadline(
             self._last_success_utc,
             self._expires_mono,
             self._using_stale,
             self._last_error,
+            allowance,
         )
 
     def status_snapshot(self) -> dict[str, Any]:

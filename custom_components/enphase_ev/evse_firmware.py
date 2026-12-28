@@ -88,12 +88,16 @@ class EvseFirmwareDetailsManager:
             return self._details
 
     @property
-    def fresh_until(self) -> datetime | None:
+    def last_success_utc(self) -> datetime | None:
+        return self._last_success_utc
+
+    def display_deadline(self, allowance: float) -> datetime | None:
         return firmware_deadline(
             self._last_success_utc,
             self._expires_mono,
             self._using_stale,
             self._last_error,
+            allowance,
         )
 
     def status_snapshot(self) -> dict[str, Any]:
