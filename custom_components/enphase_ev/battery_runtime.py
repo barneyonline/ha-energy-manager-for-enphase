@@ -120,7 +120,7 @@ from .const import (
     STORM_GUARD_CACHE_TTL,
     STORM_GUARD_PENDING_HOLD_S,
 )
-from .runtime_helpers import normalize_poll_intervals
+from .runtime_helpers import battery_role_access, normalize_poll_intervals
 from .sensor_battery_helpers import battery_snapshot_last_reported
 from .device_types import member_is_retired, sanitize_member
 from .inventory_payload_helpers import compact_discovery_record
@@ -542,10 +542,7 @@ class BatteryRuntime:
             or state._battery_profile_write_lock.locked()
             or coord.battery_settings_read_failed
             or coord.battery_system_task
-            or (
-                coord.battery_user_is_owner is False
-                and coord.battery_user_is_installer is False
-            )
+            or coord.battery_write_access is False
         ):
             return False
         for source, ttl in (
@@ -2460,20 +2457,20 @@ class BatteryRuntime:
     def _locked_ai_reserve_write_access(self) -> bool | None:
         coord = self.coordinator
         settings_roles = coord.client.battery_settings_role_evidence
-        all_denied = True
-        for field, current in (
-            ("isOwner", coord.battery_user_is_owner),
-            ("isInstaller", coord.battery_user_is_installer),
-        ):
+
+        def latest(field: str, current: bool | None) -> bool | None:
             observed = settings_roles.get(field)
             if observed is not None and observed[0] >= self._battery_role_read_mono.get(
                 field, -math.inf
             ):
-                current = observed[1]
-            if current is True:
-                return True
-            all_denied &= current is False
-        return False if all_denied else None
+                return observed[1]
+            return current
+
+        return battery_role_access(
+            owner=latest("isOwner", coord.battery_user_is_owner),
+            installer=latest("isInstaller", coord.battery_user_is_installer),
+            host=latest("isHost", coord.battery_user_is_host),
+        )
 
     def normalize_battery_reserve_for_profile(
         self, profile: str, reserve: int, *, for_reserve_edit: bool = False
@@ -2697,6 +2694,7 @@ class BatteryRuntime:
             return
         started = time.monotonic() if read_started is None else read_started
         for key, attr in (
+            ("isHost", "user_is_host"),
             ("isOwner", "_battery_user_is_owner"),
             ("isInstaller", "_battery_user_is_installer"),
         ):
@@ -2800,9 +2798,7 @@ class BatteryRuntime:
             unavailable_message,
             unavailable_key=unavailable_key,
         )
-        owner = coord.battery_user_is_owner
-        installer = coord.battery_user_is_installer
-        if owner is False and installer is False:
+        if coord.battery_write_access is False:
             self._raise_validation(
                 "battery_profile_update_not_permitted",
                 message="Battery profile updates are not permitted for this account.",
@@ -2819,9 +2815,7 @@ class BatteryRuntime:
             unavailable_message,
             unavailable_key=unavailable_key,
         )
-        owner = coord.battery_user_is_owner
-        installer = coord.battery_user_is_installer
-        if owner is False and installer is False:
+        if coord.battery_write_access is False:
             self._raise_validation(
                 "battery_settings_update_not_permitted",
                 message="Battery settings updates are not permitted for this account.",
@@ -2836,9 +2830,7 @@ class BatteryRuntime:
                 "battery_profile_update_in_progress",
                 message="Another battery profile update is already in progress.",
             )
-        owner = coord.battery_user_is_owner
-        installer = coord.battery_user_is_installer
-        if owner is False and installer is False:
+        if coord.battery_write_access is False:
             self._raise_validation(
                 "battery_profile_update_not_permitted",
                 message="Battery profile updates are not permitted for this account.",
@@ -2873,9 +2865,7 @@ class BatteryRuntime:
         state = self.battery_state
         if coord.battery_write_access_confirmed:
             return
-        owner = coord.battery_user_is_owner
-        installer = coord.battery_user_is_installer
-        if owner is False and installer is False:
+        if coord.battery_write_access is False:
             self._raise_validation(denied_key, message=denied_message)
         fetcher = getattr(coord.client, "battery_site_settings", None)
         if callable(fetcher):
@@ -2905,9 +2895,7 @@ class BatteryRuntime:
                     )
         if coord.battery_write_access_confirmed:
             return
-        owner = coord.battery_user_is_owner
-        installer = coord.battery_user_is_installer
-        if owner is False and installer is False:
+        if coord.battery_write_access is False:
             self._raise_validation(denied_key, message=denied_message)
         self._raise_validation(
             "battery_write_access_unconfirmed",
@@ -2928,9 +2916,7 @@ class BatteryRuntime:
                 "battery_settings_update_in_progress",
                 message="Another battery settings update is already in progress.",
             )
-        owner = coord.battery_user_is_owner
-        installer = coord.battery_user_is_installer
-        if owner is False and installer is False:
+        if coord.battery_write_access is False:
             self._raise_validation(
                 "battery_settings_update_not_permitted",
                 message="Battery settings updates are not permitted for this account.",
@@ -4198,9 +4184,7 @@ class BatteryRuntime:
                     )
                 except aiohttp.ClientResponseError as err:
                     if err.status == HTTPStatus.FORBIDDEN:
-                        owner = coord.battery_user_is_owner
-                        installer = coord.battery_user_is_installer
-                        if owner is False and installer is False:
+                        if coord.battery_write_access is False:
                             self._raise_validation(
                                 "battery_profile_update_not_permitted",
                                 message=(
@@ -4428,9 +4412,7 @@ class BatteryRuntime:
                             else HTTPStatus.UNAUTHORIZED
                         )
                         if status == HTTPStatus.FORBIDDEN:
-                            owner = coord.battery_user_is_owner
-                            installer = coord.battery_user_is_installer
-                            if owner is False and installer is False:
+                            if coord.battery_write_access is False:
                                 self._raise_validation(
                                     "battery_profile_update_not_permitted",
                                     message=(
@@ -9573,9 +9555,7 @@ class BatteryRuntime:
         except aiohttp.ClientResponseError as err:
             self.clear_storm_guard_pending()
             if err.status == HTTPStatus.FORBIDDEN:
-                owner = coord.battery_user_is_owner
-                installer = coord.battery_user_is_installer
-                if owner is False and installer is False:
+                if coord.battery_write_access is False:
                     self._raise_validation(
                         "storm_guard_update_not_permitted",
                         message=(
@@ -9654,9 +9634,7 @@ class BatteryRuntime:
                 )
         except aiohttp.ClientResponseError as err:
             if err.status == HTTPStatus.FORBIDDEN:
-                owner = coord.battery_user_is_owner
-                installer = coord.battery_user_is_installer
-                if owner is False and installer is False:
+                if coord.battery_write_access is False:
                     self._raise_validation(
                         "storm_guard_update_not_permitted",
                         message=(

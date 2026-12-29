@@ -23,7 +23,10 @@ from .device_info_helpers import (
     _normalize_evse_model_name,
 )
 from .log_redaction import redact_identifier, redact_text
-from .runtime_helpers import coerce_optional_text as _clean_text
+from .runtime_helpers import (
+    coordinator_battery_role_access,
+    coerce_optional_text as _clean_text,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -332,9 +335,7 @@ def evse_charging_active(value: object) -> bool:
 
 def battery_write_access_confirmed(coord: object) -> bool:
     """Return established write permission, preserving unknown startup roles."""
-    owner = getattr(coord, "battery_user_is_owner", None)
-    installer = getattr(coord, "battery_user_is_installer", None)
-    if owner is True or installer is True:
+    if coordinator_battery_role_access(coord) is True:
         return True
     return bool(getattr(coord, "battery_write_access_confirmed", False))
 
@@ -343,10 +344,7 @@ def battery_write_access_explicitly_denied(coord: object) -> bool:
     """Keep unknown permissions distinct from explicit denial."""
     if getattr(coord, "battery_write_access_confirmed", None) is True:
         return False
-    return (
-        getattr(coord, "battery_user_is_owner", None) is False
-        and getattr(coord, "battery_user_is_installer", None) is False
-    )
+    return coordinator_battery_role_access(coord) is False
 
 
 def battery_schedule_supported(client: object) -> bool:

@@ -36,7 +36,7 @@ from .coordinator_refresh_metrics import (
 from .endpoint_policies import GRID_PROFILE_STATUS_FAMILIES
 from .export_limit_runtime import ExportLimitRuntime
 from .log_redaction import redact_text
-from .runtime_helpers import grid_control_available
+from .runtime_helpers import battery_role_access, grid_control_available
 from .tariff import TARIFF_ENDPOINT_FAMILY
 from .repair_issues import entry_issue_kwargs, legacy_issue_site_id
 
@@ -427,7 +427,11 @@ class CoordinatorDiagnostics:
             except Exception:
                 owner = getattr(coord, "_battery_user_is_owner", None)
                 installer = getattr(coord, "_battery_user_is_installer", None)
-                return owner is True or installer is True
+                host = getattr(coord, "battery_user_is_host", None)
+                return (
+                    battery_role_access(owner=owner, installer=installer, host=host)
+                    is True
+                )
 
         def _cfg_schedule_edit_available() -> bool:
             if getattr(coord, "charge_from_grid_schedule_available", False):
@@ -889,6 +893,7 @@ class CoordinatorDiagnostics:
             "battery_locale": getattr(coord, "_battery_locale", None),
             "battery_timezone": getattr(coord, "_battery_timezone", None),
             "battery_feature_details": getattr(coord, "_battery_feature_details", None),
+            "battery_user_is_host": getattr(coord, "battery_user_is_host", None),
             "battery_user_is_owner": getattr(coord, "_battery_user_is_owner", None),
             "battery_user_is_installer": getattr(
                 coord, "_battery_user_is_installer", None

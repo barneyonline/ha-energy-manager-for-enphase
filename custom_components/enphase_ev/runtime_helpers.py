@@ -25,6 +25,26 @@ if TYPE_CHECKING:  # pragma: no cover
     from .state_models import AIGridControl
 
 
+def coordinator_battery_role_access(coord: object) -> bool | None:
+    """Read public BatteryConfig roles, including from partial coordinators."""
+    return battery_role_access(
+        owner=getattr(coord, "battery_user_is_owner", None),
+        installer=getattr(coord, "battery_user_is_installer", None),
+        host=getattr(coord, "battery_user_is_host", None),
+    )
+
+
+def battery_role_access(
+    *, owner: object, installer: object, host: object
+) -> bool | None:
+    """Accept explicit host access while preserving older two-role responses."""
+    if owner is True or installer is True or host is True:
+        return True
+    if owner is False and installer is False:
+        return False
+    return None
+
+
 def current_local_time() -> datetime:
     """Read Home Assistant's local time with a UTC fallback."""
     try:

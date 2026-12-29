@@ -519,6 +519,12 @@ def site_retry_clock(monkeypatch) -> SimpleNamespace:
 
 
 @pytest.fixture
+def battery_host_roles() -> dict[str, bool]:
+    """BatteryConfig roles for a PPA homeowner."""
+    return {"isOwner": False, "isInstaller": False, "isHost": True}
+
+
+@pytest.fixture
 def battery_owner_site_settings() -> dict[str, Any]:
     """A battery owner whose site exposes reserve controls."""
     return {

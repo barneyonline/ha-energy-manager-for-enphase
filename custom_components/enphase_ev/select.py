@@ -457,10 +457,6 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
         if available is None:
             if not getattr(self._coord, "battery_controls_available", False):
                 return False
-            owner = getattr(self._coord, "battery_user_is_owner", None)
-            installer = getattr(self._coord, "battery_user_is_installer", None)
-            if owner is False and installer is False:
-                return False
         elif not available:
             return False
         if _battery_write_access_explicitly_denied(self._coord):
