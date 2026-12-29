@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🐛 Bug fixes
 
+- Allow 75 minutes between idle IQ EV Charger reports before Enphase Cloud Service Status shows Degraded. The limit remains 30 minutes for chargers that are active or whose charging state is unknown. (#1206)
 - Outside AI Optimisation, you can turn Charge Battery From Grid off while an On request awaits confirmation. The switch shows Unknown when the previous reading may be stale. (#1199)
 - Keep Backup History and firmware updates available while scheduled refreshes are due. A failed read ends the grace period immediately. (#1192)
 - Preserve existing access tokens when an automatic credential refresh returns incomplete details. (#1202)
