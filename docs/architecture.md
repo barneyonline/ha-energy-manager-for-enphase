@@ -611,7 +611,13 @@ normal paths. For new transport failures, HTTP 429 and HTTP 5xx errors the share
 endpoint policy caps the local delay at 15 minutes before applying provider
 deadlines. The event read budget is eight seconds per refresh task.
 
-Service Status uses a 30-minute measurement age threshold. The inventory runtime
+Service Status uses a 30-minute measurement age threshold by default. Idle
+chargers can report hourly, so each charger with `actual_charging` set to
+false gets 75 minutes. Active chargers and chargers with unknown activity
+retain the 30-minute threshold. Diagnostics show the oldest stale charger
+report across the site.
+
+The inventory runtime
 caches device reports for 10 minutes. The shared inventory topology policy
 enforces failure cooldowns and leaves successful read caching to the runtime.
 A successful read with an unchanged gateway report still ages from the original

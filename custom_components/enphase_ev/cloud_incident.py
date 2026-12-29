@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     from .state_models import EndpointFamilyHealth
 
 
+_IDLE_CHARGER_STALE_AFTER = timedelta(minutes=75)
+
+
 def transient_failure(health: EndpointFamilyHealth) -> bool:
     """Provider and transport errors do not establish missing capability."""
     return (
@@ -81,12 +84,18 @@ def stale_sources(
         "site_energy": getattr(coord.energy, "source_timestamp", None),
         "battery": _report_time(lambda: battery_last_reported_snapshot(coord)),
         "gateway": _report_time(coord.gateway_inventory_summary),
+        # Idle chargers can report hourly. Apply their grace period before
+        # selecting the oldest report so active chargers keep the normal limit.
         "charger": min(
             (
                 stamp
                 for row in data.values()
                 if (stamp := charger_sample_datetime(row.get("last_reported_at")))
                 is not None
+                and (
+                    row.get("actual_charging") is not False
+                    or now - stamp >= _IDLE_CHARGER_STALE_AFTER
+                )
             ),
             default=None,
         ),

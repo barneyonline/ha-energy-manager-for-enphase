@@ -91,6 +91,43 @@ async def test_correlated_outage_recovery(
     assert any(i[1] == "cloud_outage_test" for i in mock_issue_registry.deleted)
 
 
+@pytest.mark.parametrize(("active", "minutes"), [(False, 75), (True, 30), (None, 30)])
+async def test_charger_service_status_expiry(
+    coordinator_factory, monkeypatch, active, minutes
+):
+    coord = coordinator_factory()
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    stamp = now - timedelta(minutes=minutes)
+    row = {"actual_charging": active, "last_reported_at": stamp + timedelta(seconds=1)}
+    coord.observe_cloud_incident({"EVSE": row})
+    assert EnphaseSiteServiceStatusSensor(coord).native_value == "ok"
+
+    row["last_reported_at"] = stamp
+    coord.observe_cloud_incident({"EVSE": row})
+    status = EnphaseSiteServiceStatusSensor(coord)
+    assert status.native_value == "degraded"
+    assert status.extra_state_attributes["stale_sources"] == {
+        "charger": stamp.isoformat()
+    }
+
+
+async def test_idle_charger_does_not_mask_stale_active_charger(coordinator_factory):
+    coord = coordinator_factory()
+    now = dt_util.utcnow()
+    active_stamp = now - timedelta(minutes=35)
+    data = {
+        "idle": {
+            "actual_charging": False,
+            "last_reported_at": now - timedelta(hours=1),
+        },
+        "active": {"actual_charging": True, "last_reported_at": active_stamp},
+    }
+    assert stale_sources(coord, now, data) == {"charger": active_stamp.isoformat()}
+    data["active"]["actual_charging"] = False
+    assert stale_sources(coord, now, data) == {}
+
+
 async def test_frozen_sources_and_mqtt(coordinator_factory, monkeypatch, hass):
     now = dt_util.utcnow()
     old = now - timedelta(hours=2)
