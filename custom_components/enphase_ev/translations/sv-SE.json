@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Bekräfta denna ändring"
     },
+    "export_limit_cooldown": {
+      "message": "Vänta med nästa ändring till tidpunkten som anges i retry_not_before på sensorn för exportgränsen."
+    },
     "export_limit_invalid_slew": {
       "message": "Ange ett positivt tal med högst två decimaler."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Väntar på bekräftelse av konfigurationen. Uppdatera status före en ny ändring.",
       "export_limit_disabled": "Aktivera styrning av exportgränser (Funktioner → Avancerade funktioner).",
       "export_limit_confirmation": "Bekräfta denna ändring",
+      "export_limit_cooldown": "Vänta med nästa ändring till tidpunkten som anges i retry_not_before på sensorn för exportgränsen.",
       "export_limit_invalid_slew": "Ange ett positivt tal med högst två decimaler.",
       "grid_profile_session_expired": "Enlighten-sessionen har gått ut eller avvisats. Öppna Autentisering, autentisera igen och försök sedan på nytt.",
       "export_limit_session_expired": "Enlighten-sessionen har gått ut eller avvisats. Öppna Autentisering, autentisera igen och försök sedan på nytt."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Ändring av exportgränsen är obekräftad",
-      "description": "Ändringen har inte bekräftats efter {pending_timeout_minutes} minuter. Kontrollerna fortsätter. Kontrollera gatewayens inställningar. Skrivningen upprepas inte automatiskt."
+      "description": "Ändringen har inte bekräftats efter {pending_timeout_minutes} minuter. Kontrollerna fortsätter. Kontrollera gatewayens inställningar. Skrivningen upprepas inte automatiskt. Begärt {requested}, rapporterat {reported}. (— = Inaktiverad, ? = Okänd) Uppdatera, försök igen eller använd “Rensa obekräftad begäran om exportgräns”. Endast lokal spårning tas bort. Enphase kan fortfarande tillämpa ändringen senare."
     },
     "evse_status_unavailable": {
       "title": "Laddarstatus är inte tillgänglig",
@@ -3360,6 +3364,32 @@
           "description": "Valfri platsidentifierare; upptäcks automatiskt när en platsenhet är vald."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Endast lokal spårning tas bort. Enphase kan fortfarande tillämpa ändringen senare.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase config-post",
+          "name": "Enphase config-post"
+        },
+        "confirm": {
+          "description": "Endast lokal spårning tas bort. Enphase kan fortfarande tillämpa ändringen senare.",
+          "name": "Bekräfta"
+        },
+        "device_id": {
+          "description": "Enheter",
+          "name": "Enheter"
+        },
+        "pending_requested_at": {
+          "description": "Kopiera pending_requested_at från sensorn för exportgränsen.",
+          "name": "Tidpunkt för begäran"
+        },
+        "site_id": {
+          "description": "Valfri platsidentifierare; upptäcks automatiskt när en platsenhet är vald.",
+          "name": "Plats-ID"
+        }
+      },
+      "name": "Rensa obekräftad begäran om exportgräns"
     },
     "start_live_stream": {
       "name": "Starta live-ström",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Tidpunkt för begäran som ska upprepas",
-          "description": "Kopiera det senaste värdet för pending_requested_at från sensorn för exportgränsen. Vänta minst 10 minuter efter det senaste försöket innan du upprepar samma begäran."
+          "description": "Kopiera det senaste värdet för pending_requested_at från sensorn för exportgränsen. Vänta minst 10 minuter efter första försöket och 30 minuter efter varje nytt försök med samma begäran."
         },
         "slew_rate": {
           "name": "Ändringshastighet (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Tidpunkt för begäran som ska upprepas",
-          "description": "Kopiera det senaste värdet för pending_requested_at från sensorn för exportgränsen. Vänta minst 10 minuter efter det senaste försöket innan du upprepar samma begäran."
+          "description": "Kopiera det senaste värdet för pending_requested_at från sensorn för exportgränsen. Vänta minst 10 minuter efter första försöket och 30 minuter efter varje nytt försök med samma begäran."
         },
         "slew_rate": {
           "name": "Ändringshastighet (W/sec)",

@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Módosítás megerősítése"
     },
+    "export_limit_cooldown": {
+      "message": "A következő módosítás előtt várjon a betáplálási korlát érzékelőjén a retry_not_before mezőben jelzett időpontig."
+    },
     "export_limit_invalid_slew": {
       "message": "Adjon meg pozitív számot legfeljebb két tizedesjeggyel."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "A konfiguráció megerősítésére vár. Újabb módosítás előtt frissítse az állapotot.",
       "export_limit_disabled": "A betáplálási korlát vezérlésének engedélyezése (Funkciók → Speciális funkciók).",
       "export_limit_confirmation": "Módosítás megerősítése",
+      "export_limit_cooldown": "A következő módosítás előtt várjon a betáplálási korlát érzékelőjén a retry_not_before mezőben jelzett időpontig.",
       "export_limit_invalid_slew": "Adjon meg pozitív számot legfeljebb két tizedesjeggyel.",
       "grid_profile_session_expired": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra.",
       "export_limit_session_expired": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "A betáplálási korlát módosítása nincs megerősítve",
-      "description": "A módosítás {pending_timeout_minutes} perc után sincs megerősítve. Az ellenőrzések folytatódnak. Ellenőrizze az átjáró beállításait. Az írás nem ismétlődik meg automatikusan."
+      "description": "A módosítás {pending_timeout_minutes} perc után sincs megerősítve. Az ellenőrzések folytatódnak. Ellenőrizze az átjáró beállításait. Az írás nem ismétlődik meg automatikusan. Kért érték {requested}, jelentett érték {reported}. (— = Letiltva, ? = Ismeretlen) Frissítsen, próbálja újra vagy válassza ezt a műveletet “Nem megerősített betáplálási korlát kérésének törlése”. Csak a helyi nyomon követés szűnik meg. Az Enphase később még alkalmazhatja a módosítást."
     },
     "evse_status_unavailable": {
       "title": "A töltő állapota nem érhető el",
@@ -3360,6 +3364,32 @@
           "description": "Opcionális helyszín azonosító; automatikusan észlelve, ha helyszín eszköz van kiválasztva."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Csak a helyi nyomon követés szűnik meg. Az Enphase később még alkalmazhatja a módosítást.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigurációs bejegyzés",
+          "name": "Enphase konfigurációs bejegyzés"
+        },
+        "confirm": {
+          "description": "Csak a helyi nyomon követés szűnik meg. Az Enphase később még alkalmazhatja a módosítást.",
+          "name": "Megerősítés"
+        },
+        "device_id": {
+          "description": "Eszközök",
+          "name": "Eszközök"
+        },
+        "pending_requested_at": {
+          "description": "Másolja ki a pending_requested_at értékét a betáplálási korlát érzékelőjéből.",
+          "name": "Kérés időpontja"
+        },
+        "site_id": {
+          "description": "Opcionális helyszín azonosító; automatikusan észlelve, ha helyszín eszköz van kiválasztva.",
+          "name": "Helyszín ID"
+        }
+      },
+      "name": "Nem megerősített betáplálási korlát kérésének törlése"
     },
     "start_live_stream": {
       "name": "Élő stream indítása",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Az ismétlendő kérés időbélyege",
-          "description": "Másolja ki a betáplálási korlát érzékelőjének legfrissebb pending_requested_at értékét. Ugyanazt a kérést legkorábban az utolsó próbálkozás után 10 perccel ismételje meg."
+          "description": "Másolja ki a betáplálási korlát érzékelőjének legfrissebb pending_requested_at értékét. Azonos kérés esetén az első próbálkozás után legalább 10 percet, minden újabb próbálkozás után 30 percet várjon."
         },
         "slew_rate": {
           "name": "Változási sebesség (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Az ismétlendő kérés időbélyege",
-          "description": "Másolja ki a betáplálási korlát érzékelőjének legfrissebb pending_requested_at értékét. Ugyanazt a kérést legkorábban az utolsó próbálkozás után 10 perccel ismételje meg."
+          "description": "Másolja ki a betáplálási korlát érzékelőjének legfrissebb pending_requested_at értékét. Azonos kérés esetén az első próbálkozás után legalább 10 percet, minden újabb próbálkozás után 30 percet várjon."
         },
         "slew_rate": {
           "name": "Változási sebesség (W/sec)",

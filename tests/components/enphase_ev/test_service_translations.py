@@ -2712,3 +2712,26 @@ def test_directional_battery_strings_are_localized() -> None:
         for actual, english in zip(translated_texts(locale), source, strict=True):
             assert actual.strip()
             assert (actual == english) == locale.stem.startswith("en")
+
+
+def test_export_recovery_translation_fields() -> None:
+    for path in (ROOT / "translations").glob("*.json"):
+        data = _catalog(path)
+        repair = data["issues"]["export_limit_pending"]["description"]
+        action = data["services"]["clear_unconfirmed_export_limit"]
+        for service in ("set_export_limit", "disable_export_limit"):
+            retry = data["services"][service]["fields"]["retry_pending_at"][
+                "description"
+            ]
+            assert "10" in retry and "30" in retry and "pending_requested_at" in retry
+        assert action["name"] in repair
+        assert set(PLACEHOLDER_RE.findall(repair)) == {
+            "pending_timeout_minutes",
+            "requested",
+            "reported",
+        }
+        assert (
+            "pending_requested_at"
+            in action["fields"]["pending_requested_at"]["description"]
+        )
+        assert action["description"] in repair

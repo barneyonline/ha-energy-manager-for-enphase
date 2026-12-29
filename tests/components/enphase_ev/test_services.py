@@ -2759,6 +2759,7 @@ def test_advertised_entity_targets_pass_registered_schemas(
         "requested_message": "Heartbeat",
         "profile_id": "agf:test",
         "limit_watts": 5000,
+        "pending_requested_at": "2026-12-29T00:00:00+00:00",
         "confirm": True,
         "schedule_type": "dtg",
         "schedule_id": "schedule-1",
@@ -3282,6 +3283,9 @@ async def test_export_limit_actions_route_to_selected_site(hass, monkeypatch):
     coord.export_limit_runtime = SimpleNamespace(
         async_apply=AsyncMock(return_value={"request_status": "pending"}),
         async_refresh=AsyncMock(return_value={"request_status": "confirmed"}),
+        async_clear_unconfirmed=AsyncMock(
+            return_value={"request_status": "unconfirmed"}
+        ),
     )
     entry = MockConfigEntry(
         domain=DOMAIN, data={CONF_SITE_ID: "export-site", CONF_SITE_ONLY: True}
@@ -3294,6 +3298,10 @@ async def test_export_limit_actions_route_to_selected_site(hass, monkeypatch):
         ("set_export_limit", {"limit_watts": 0}),
         ("disable_export_limit", {}),
         ("refresh_export_limit", {}),
+        (
+            "clear_unconfirmed_export_limit",
+            {"pending_requested_at": "stamp", "confirm": True},
+        ),
     ):
         result = await handlers[(DOMAIN, action)](
             SimpleNamespace(data={"site_id": "export-site", **data})
@@ -3310,10 +3318,20 @@ async def test_export_limit_actions_route_to_selected_site(hass, monkeypatch):
         for c in runtime.async_apply.await_args_list
     )
     runtime.async_refresh.assert_awaited_once()
+    runtime.async_clear_unconfirmed.assert_awaited_once_with("stamp")
 
 
 def test_export_limit_action_schema_and_selector(hass, monkeypatch):
     registered = _register_service_metadata(hass, monkeypatch)
+    clear = registered[(DOMAIN, "clear_unconfirmed_export_limit")]["schema"]
+    for invalid in (
+        {},
+        {"confirm": True},
+        {"pending_requested_at": "x", "confirm": False},
+        {"pending_requested_at": "x", "confirm": 1},
+    ):
+        with pytest.raises(vol.Invalid):
+            clear({"site_id": "123", **invalid})
     schema = registered[(DOMAIN, "set_export_limit")]["schema"]
     for watts in (0, 1, 100000):
         assert schema({"site_id": "123", "limit_watts": watts})["limit_watts"] == watts

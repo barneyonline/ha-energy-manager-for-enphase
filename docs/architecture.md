@@ -211,7 +211,10 @@ that default can settle on fresh, matching gateway identity and target
 feedback while the default is unchanged. Retries retain that distinction.
 Explicit rate changes and requests originating on the legacy path still
 require a matching reported rate. Preparation and submission check the
-actual editable Enlighten form. Enphase decides permission on submission
+actual editable Enlighten form. The integration submits the native form
+once by POST with `_method=put`, using the form token and session cookies.
+It neither follows redirects nor replays the write. Only a matching
+configuration read can confirm the request. Enphase decides permission on submission
 when the form and gateway checks pass. A definitive submission denial blocks
 further writes with the same credentials across config-entry reloads in the running
 Home Assistant instance. A successful form read can clear a form-only denial.
@@ -285,11 +288,28 @@ request can confirm without a reported rate.
 Normal form and submission checks still apply. The runtime saves `retry_of`
 with the new pending timestamp before sending. Each reservation invalidates
 the previous timestamp and starts
-a new ten-minute wait, including across reloads and restarts. A longer provider
+a new ten-minute observation window. Retry reservations block further writes for
+30 minutes while unresolved across reloads and restarts. Repeating the same
+unresolved target after a local clear starts the same cooldown without
+reusing retry consent. Reads continue. A longer provider
 cooldown takes precedence. A failed or rejected retry keeps the request open
 because an earlier attempt could still apply. The original repair and its
-dismissal survive until confirmation. The sensor's `retry_used` flag indicates
+dismissal survive until confirmation or manual clearing. The sensor's `retry_used` flag indicates
 a retry was reserved. Further retries require the latest timestamp.
+
+An exact Enlighten acknowledgement redirect records `submission_acknowledged_at`
+on the reserved intent. A reload within the observation window restores an
+acknowledged request as pending. The acknowledgement never confirms the
+watts or triggers a replay. Confirmation preserves the acknowledgement and
+any late match timestamps separately from the pending record.
+The admin action `clear_unconfirmed_export_limit` requires explicit confirmation
+and the exact pending timestamp. Under the entry lock it checks age and backoff,
+then reads the active gateway. A match confirms normally. Otherwise it moves
+the intent to a non-pending record only after verifying the same supported
+gateway. New reservations bind both the device ID and a digest of the serial.
+Older reservations retain their device ID check. The remaining retry cooldown follows that record. Checks continue
+to detect a late match until the next reservation. A late match after clearing
+is an observation only and does not renew the request or establish causality.
 
 The Export Limit dropdown captures the current pending timestamp for a direct
 Home Assistant user selection (a user ID and no parent context). This also applies
@@ -800,6 +820,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   loaded runtime. Under the same lock, Enphase re-reads settings and inventory,
   checks the expected replacement and the original intent's gateway when
   supplied, and clears only an expired intent belonging to a different gateway.
+  A verified serial change can also establish replacement when the numeric
+  device ID is reused and the reservation contains the previous serial digest.
   It publishes the outcome as unconfirmed and issues no write. The identity-bound
   set and disable services report `export_limit_pending`, `export_limit_mismatch`
   and `export_limit_changed` only before sending a write.

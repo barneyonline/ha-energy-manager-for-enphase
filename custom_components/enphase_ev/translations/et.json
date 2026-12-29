@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Kinnita see muudatus"
     },
+    "export_limit_cooldown": {
+      "message": "Enne järgmist muudatust oota ekspordipiirangu anduri väljal retry_not_before näidatud ajani."
+    },
     "export_limit_invalid_slew": {
       "message": "Sisestage positiivne arv kuni kahe komakohaga."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Oodatakse seadistuse kinnitamist. Enne uut muudatust värskenda olekut.",
       "export_limit_disabled": "Luba ekspordipiirangu juhtimine (Funktsioonid → Täpsemad funktsioonid).",
       "export_limit_confirmation": "Kinnita see muudatus",
+      "export_limit_cooldown": "Enne järgmist muudatust oota ekspordipiirangu anduri väljal retry_not_before näidatud ajani.",
       "export_limit_invalid_slew": "Sisestage positiivne arv kuni kahe komakohaga.",
       "grid_profile_session_expired": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti.",
       "export_limit_session_expired": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Ekspordipiirangu muudatus kinnitamata",
-      "description": "Muudatust pole {pending_timeout_minutes} minuti järel kinnitatud. Kontrollid jätkuvad. Kontrollige lüüsi seadistust. Kirjutamist automaatselt ei korrata."
+      "description": "Muudatust pole {pending_timeout_minutes} minuti järel kinnitatud. Kontrollid jätkuvad. Kontrollige lüüsi seadistust. Kirjutamist automaatselt ei korrata. Taotletud {requested}, teatatud {reported}. (— = Keelatud, ? = Teadmata) Värskenda, proovi uuesti või kasuta toimingut “Kustuta kinnitamata ekspordipiirangu taotlus”. Kustutatakse ainult kohalik jälgimine. Enphase võib muudatuse hiljem rakendada."
     },
     "evse_status_unavailable": {
       "title": "Laadija olek pole saadaval",
@@ -3360,6 +3364,32 @@
           "description": "Valikuline koha identifikaator; tuvastatakse automaatselt, kui koha seade on valitud."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Kustutatakse ainult kohalik jälgimine. Enphase võib muudatuse hiljem rakendada.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfiguratsiooni sisestus",
+          "name": "Enphase konfiguratsiooni sisestus"
+        },
+        "confirm": {
+          "description": "Kustutatakse ainult kohalik jälgimine. Enphase võib muudatuse hiljem rakendada.",
+          "name": "Kinnita"
+        },
+        "device_id": {
+          "description": "Seadmed",
+          "name": "Seadmed"
+        },
+        "pending_requested_at": {
+          "description": "Kopeeri pending_requested_at ekspordipiirangu andurilt.",
+          "name": "Taotluse aeg"
+        },
+        "site_id": {
+          "description": "Valikuline koha identifikaator; tuvastatakse automaatselt, kui koha seade on valitud.",
+          "name": "Koha ID"
+        }
+      },
+      "name": "Kustuta kinnitamata ekspordipiirangu taotlus"
     },
     "start_live_stream": {
       "name": "Käivita reaalajas voog",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Korratava päringu ajatempel",
-          "description": "Kopeeri ekspordipiirangu andurilt välja pending_requested_at uusim väärtus. Korda sama päringut kõige varem 10 minutit pärast viimast katset."
+          "description": "Kopeeri ekspordipiirangu andurilt välja pending_requested_at uusim väärtus. Sama päringu puhul oota pärast esimest katset vähemalt 10 minutit ja pärast iga korduskatset 30 minutit."
         },
         "slew_rate": {
           "name": "Muutumiskiirus (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Korratava päringu ajatempel",
-          "description": "Kopeeri ekspordipiirangu andurilt välja pending_requested_at uusim väärtus. Korda sama päringut kõige varem 10 minutit pärast viimast katset."
+          "description": "Kopeeri ekspordipiirangu andurilt välja pending_requested_at uusim väärtus. Sama päringu puhul oota pärast esimest katset vähemalt 10 minutit ja pärast iga korduskatset 30 minutit."
         },
         "slew_rate": {
           "name": "Muutumiskiirus (W/sec)",

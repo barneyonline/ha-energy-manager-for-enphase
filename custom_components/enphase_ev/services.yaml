@@ -1007,6 +1007,31 @@ refresh_export_limit:
           integration: enphase_ev
           multiple: true
 
+clear_unconfirmed_export_limit:
+  target:
+    entity:
+      integration: enphase_ev
+  fields:
+    site_id:
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        text:
+    device_id:
+      selector:
+        device:
+          integration: enphase_ev
+          multiple: true
+    pending_requested_at:
+      required: true
+      selector:
+        text:
+    confirm:
+      required: true
+      selector:
+        boolean:
+
 get_charging_sessions:
   target:
     entity:

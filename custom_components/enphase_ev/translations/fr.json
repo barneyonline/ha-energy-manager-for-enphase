@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Confirmer cette modification"
     },
+    "export_limit_cooldown": {
+      "message": "Avant toute nouvelle modification, attendez l’heure indiquée dans retry_not_before sur le capteur de limite d’injection."
+    },
     "export_limit_invalid_slew": {
       "message": "Saisissez un nombre positif avec au plus deux décimales."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "En attente de confirmation de la configuration. Actualisez l’état avant une autre modification.",
       "export_limit_disabled": "Activer les commandes de limite d’injection (Fonctionnalités → Fonctionnalités avancées).",
       "export_limit_confirmation": "Confirmer cette modification",
+      "export_limit_cooldown": "Avant toute nouvelle modification, attendez l’heure indiquée dans retry_not_before sur le capteur de limite d’injection.",
       "export_limit_invalid_slew": "Saisissez un nombre positif avec au plus deux décimales.",
       "grid_profile_session_expired": "La session Enlighten a expiré ou a été refusée. Ouvrez Authentification, relancez l’authentification, puis réessayez.",
       "export_limit_session_expired": "La session Enlighten a expiré ou a été refusée. Ouvrez Authentification, relancez l’authentification, puis réessayez."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Modification de la limite d’injection non confirmée",
-      "description": "La modification n’est pas confirmée après {pending_timeout_minutes} minutes. Les vérifications continuent. Vérifiez la configuration de la passerelle. L’écriture ne sera pas répétée automatiquement."
+      "description": "La modification n’est pas confirmée après {pending_timeout_minutes} minutes. Les vérifications continuent. Vérifiez la configuration de la passerelle. L’écriture ne sera pas répétée automatiquement. Valeur demandée {requested}, valeur signalée {reported}. (— = Désactivé, ? = Inconnu) Actualisez, réessayez ou utilisez “Effacer la demande de limite d’injection non confirmée”. Seul le suivi local est effacé. Enphase peut encore appliquer la modification plus tard."
     },
     "evse_status_unavailable": {
       "title": "État du chargeur indisponible",
@@ -3360,6 +3364,32 @@
           "description": "Identifiant de site facultatif ; détecté automatiquement lorsqu’un appareil de site est sélectionné."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Seul le suivi local est effacé. Enphase peut encore appliquer la modification plus tard.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Entrée de configuration Enphase",
+          "name": "Entrée de configuration Enphase"
+        },
+        "confirm": {
+          "description": "Seul le suivi local est effacé. Enphase peut encore appliquer la modification plus tard.",
+          "name": "Confirmer"
+        },
+        "device_id": {
+          "description": "Appareils",
+          "name": "Appareils"
+        },
+        "pending_requested_at": {
+          "description": "Copiez pending_requested_at depuis le capteur de limite d’injection.",
+          "name": "Horodatage de la demande"
+        },
+        "site_id": {
+          "description": "Identifiant de site facultatif ; détecté automatiquement lorsqu’un appareil de site est sélectionné.",
+          "name": "ID du site"
+        }
+      },
+      "name": "Effacer la demande de limite d’injection non confirmée"
     },
     "start_live_stream": {
       "name": "Démarrer le flux en direct",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Horodatage de la demande à renouveler",
-          "description": "Copiez la dernière valeur de pending_requested_at depuis le capteur de limite d’injection. Attendez au moins 10 minutes après la dernière tentative avant de renouveler la même demande."
+          "description": "Copiez la dernière valeur de pending_requested_at depuis le capteur de limite d’injection. Pour la même demande, attendez au moins 10 minutes après le premier essai et 30 minutes après chaque nouvelle tentative."
         },
         "slew_rate": {
           "name": "Vitesse de variation (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Horodatage de la demande à renouveler",
-          "description": "Copiez la dernière valeur de pending_requested_at depuis le capteur de limite d’injection. Attendez au moins 10 minutes après la dernière tentative avant de renouveler la même demande."
+          "description": "Copiez la dernière valeur de pending_requested_at depuis le capteur de limite d’injection. Pour la même demande, attendez au moins 10 minutes après le premier essai et 30 minutes après chaque nouvelle tentative."
         },
         "slew_rate": {
           "name": "Vitesse de variation (W/sec)",

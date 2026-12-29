@@ -119,7 +119,7 @@ Status labels:
 | Installer PEL summary | `GET` | `/app-api/<site_id>/get_pel_details` | authenticated Enlighten cookie; see `2.30` | Optional diagnostics sampled after the first usable Export Limit read |
 | Installer Export Limit settings | `GET` | `https://api.enphaseenergy.com/api/v5/systems/<site_id>/system_config?include=pel_settings_config,site_pel_settings_config` | Activation OAuth bearer token, see §2.30.2 | Runtime (opt-in) |
 | Installer PEL form | `GET` | `/site_pel_settings/<site_id>/edit?settings_view=true` | authenticated session; installer-only feature policy | Runtime (opt-in) |
-| Installer PEL form write | `PUT` / `POST` with `_method=put` | `/site_pel_settings/<site_id>` | authenticated session + live form authenticity token; installer-only feature policy | Runtime (opt-in); integration-session validation pending |
+| Installer PEL form write | `POST` with `_method=put` | `/site_pel_settings/<site_id>` | authenticated session + live form authenticity token; installer-only feature policy | Runtime (opt-in); integration-session validation pending |
 | Site bootstrap payload | `GET` | `/app-api/<site_id>/data.json?app=<id>&device_status=non_retired&is_mobile=<id>` | authenticated session cookies + `e-auth-token` | Browser capture only |
 | Filtered site-device inventory | `POST` | `/service/site-device/api/v2/devices/list` | `e-auth-token` + cookies | Browser capture only |
 | Site live-stream flags | `GET` | `/app-api/<site_id>/show_livestream` | authenticated session cookies | Runtime |
@@ -6211,6 +6211,25 @@ free limit 0 and slew 0. These inactive form defaults guard future writes.
 The v5 response supplies no rate or wattage while disabled. Nonzero targets
 have fixture coverage only for this endpoint.
 
+##### Activation aggregate export and Australian sites
+
+On 29 December 2026 the [Activation client](https://activations-ui.enphaseenergy.com/static/js/main.98495c69.js)
+checked the site country against `pcs_supported_countries.aggregate_pel_countries`
+and `aggregate_pel_countries_all_iq_micro` before enabling aggregate PEL.
+Neither list in the [production configuration](https://itk3-prod.firebaseio.com/app_config.json)
+included Australia. These lists can change. Country eligibility alone does
+not establish gateway compatibility or permission.
+
+The [Activation transport](https://activations-ui.enphaseenergy.com/static/js/669.061e147a.chunk.js)
+uses `PUT /api/v4/systems/<site_id>/site_pel_settings` for the
+[aggregate export editor](https://activations-ui.enphaseenergy.com/static/js/744.049efd0a.chunk.js).
+It configures gateway-specific PCS settings including hard and soft limits,
+response timing and optional locking. The [summary report](https://activations-ui.enphaseenergy.com/static/js/548.a17c4b7e.chunk.js)
+reads those settings separately from the dynamic gateway target at
+`pel_settings_config.data`. The reviewed client provided no corresponding
+v5 write for that target. Do not use the aggregate PUT as a fallback for
+an unconfirmed installer form request. No aggregate write was attempted.
+
 #### 2.30.3 PEL Settings Form
 
 ```http
@@ -6257,11 +6276,14 @@ before sharing form captures.
 #### 2.30.4 Update PEL Settings
 
 ```http
-PUT /site_pel_settings/<site_id>
+POST /site_pel_settings/<site_id>
 Headers:
+  Origin: https://enlighten.enphaseenergy.com
+  Referer: https://enlighten.enphaseenergy.com/site_pel_settings/<site_id>/edit?settings_view=true
   Content-Type: application/x-www-form-urlencoded
   Cookie: <authenticated_installer_session_cookies>
 Body (form, retaining other live form fields):
+  _method=put
   authenticity_token=<authenticity_token>
   commit=Save
   info_pel_settings_info[enable_dynamic_limiting]=false
@@ -6274,8 +6296,13 @@ Body (form, retaining other live form fields):
 Auth: the same authenticated Enlighten session and live form authenticity token
 are required. An Activation JWT-only PEL contract
 has not been established.
-The native form alternative is `POST /site_pel_settings/<site_id>` with
-`_method=put`; direct PUT omits `_method`. The minimum standalone body is unknown.
+The integration uses the native installer POST with one `_method=put` and
+one `commit=Save`. It sends the live form token and session cookies without
+the dashboard AJAX or token headers. A native POST on 21 December 2026
+returned HTTP 302 and subsequent Activation v5 feedback confirmed zero
+export. A direct PUT had previously worked for disablement. The cause of
+later unconfirmed PUTs remains unknown. Never submit both methods for a
+single request. The minimum standalone body is unknown.
 
 Observed UI validation: absolute export limits allow **0–100,000 W**, in
 **1 W** steps. Detached validation rejects negative values, fractions, and
@@ -6315,7 +6342,7 @@ Observed write sequence:
    Unchecked radios, disabled controls, and ordinary submit buttons are excluded;
    explicitly add `commit=Save`. URL-encoded values are strings, including
    `"false"`, `"true"`, `"3"`, and watt values.
-4. For direct PUT, remove `_method` and set `commit=Save`.
+4. For native POST, set `_method=put` and `commit=Save` once each.
 5. Apply only the intended enable/target or disable overrides.
 6. Send once with `redirect: 'manual'`, then verify through gateway settings (2.30.2).
 
@@ -6350,7 +6377,14 @@ validation contracts.
 
 Response and verification:
 
-No JSON success body or exact redirect status/location was retained.
+On 29 December 2026, a native installer submission of an absolute 0 W
+export limit with a 6,980 W/s rate landed on
+`/systems/<site_id>/details?dpelSaved=true`. The page said the settings
+were sent to the gateway and asked the operator to wait. A subsequent
+gateway report and a fresh v5 read more than five minutes after submission
+still showed limiting disabled. The redirect marker is diagnostic only.
+Debug logs record whether the expected site-specific marker was present
+on a 302 or 303 without including the location or form contents.
 Manual browser redirect handling can return `opaqueredirect` with status zero. Automatic redirect following can produce a downstream error even when the gateway write succeeds. Neither an opaque redirect nor an HTTP redirect proves application. Inspect
 `Location`: a redirect to `/login` is an authentication failure, not success.
 An empty 401 must not become a JSON parsing error classified as pending.

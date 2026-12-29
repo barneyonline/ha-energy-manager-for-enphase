@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Confirm this change"
     },
+    "export_limit_cooldown": {
+      "message": "Wait until the time shown in retry_not_before on the Export Limit sensor before submitting another change."
+    },
     "export_limit_invalid_slew": {
       "message": "Enter a positive number with up to two decimal places."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Awaiting configuration confirmation. Refresh status before submitting another change.",
       "export_limit_disabled": "Enable Export Limit controls (Features → Advanced Features).",
       "export_limit_confirmation": "Confirm this change",
+      "export_limit_cooldown": "Wait until the time shown in retry_not_before on the Export Limit sensor before submitting another change.",
       "export_limit_invalid_slew": "Enter a positive number with up to two decimal places.",
       "grid_profile_session_expired": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again.",
       "export_limit_session_expired": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Export Limit update unconfirmed",
-      "description": "The export limit change has not been confirmed after {pending_timeout_minutes} minutes. Checks continue. Verify the gateway configuration. The write will not be repeated automatically."
+      "description": "The export limit change has not been confirmed after {pending_timeout_minutes} minutes. Checks continue. Verify the gateway configuration. The write will not be repeated automatically. Requested {requested}, reported {reported}. (— = Disabled, ? = Unknown) Refresh, retry or use “Clear unconfirmed export limit request”. Only local tracking is cleared. Enphase may still apply the change later."
     },
     "evse_status_unavailable": {
       "title": "Charger status unavailable",
@@ -3360,6 +3364,32 @@
           "description": "Optional site identifier; detected automatically when a site device is selected."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Only local tracking is cleared. Enphase may still apply the change later.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase config entry",
+          "name": "Enphase config entry"
+        },
+        "confirm": {
+          "description": "Only local tracking is cleared. Enphase may still apply the change later.",
+          "name": "Confirm"
+        },
+        "device_id": {
+          "description": "Devices",
+          "name": "Devices"
+        },
+        "pending_requested_at": {
+          "description": "Copy pending_requested_at from the Export Limit sensor.",
+          "name": "Request timestamp"
+        },
+        "site_id": {
+          "description": "Optional site identifier; detected automatically when a site device is selected.",
+          "name": "Site ID"
+        }
+      },
+      "name": "Clear unconfirmed export limit request"
     },
     "try_reauth_now": {
       "name": "Try Reauth Now",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Retry request timestamp",
-          "description": "Copy the latest pending_requested_at from the Export Limit sensor to retry the same request at least 10 minutes after the last attempt."
+          "description": "Copy the latest pending_requested_at from the Export Limit sensor. Wait at least 10 minutes after the first attempt and 30 minutes after each retry of the same request."
         },
         "slew_rate": {
           "name": "Slew rate (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Retry request timestamp",
-          "description": "Copy the latest pending_requested_at from the Export Limit sensor to retry the same request at least 10 minutes after the last attempt."
+          "description": "Copy the latest pending_requested_at from the Export Limit sensor. Wait at least 10 minutes after the first attempt and 30 minutes after each retry of the same request."
         },
         "slew_rate": {
           "name": "Slew rate (W/sec)",

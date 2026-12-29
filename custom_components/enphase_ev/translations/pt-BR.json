@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Confirmar esta alteração"
     },
+    "export_limit_cooldown": {
+      "message": "Antes de enviar outra alteração, aguarde até o horário indicado em retry_not_before no sensor de limite de exportação."
+    },
     "export_limit_invalid_slew": {
       "message": "Insira um número positivo com até duas casas decimais."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Aguardando confirmação da configuração. Atualize o estado antes de outra alteração.",
       "export_limit_disabled": "Ativar controles do limite de injeção (Recursos → Recursos avançados).",
       "export_limit_confirmation": "Confirmar esta alteração",
+      "export_limit_cooldown": "Antes de enviar outra alteração, aguarde até o horário indicado em retry_not_before no sensor de limite de exportação.",
       "export_limit_invalid_slew": "Insira um número positivo com até duas casas decimais.",
       "grid_profile_session_expired": "A sessão do Enlighten expirou ou foi rejeitada. Abra Autenticação, autentique-se novamente e tente outra vez.",
       "export_limit_session_expired": "A sessão do Enlighten expirou ou foi rejeitada. Abra Autenticação, autentique-se novamente e tente outra vez."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Alteração do limite de injeção não confirmada",
-      "description": "A alteração não foi confirmada após {pending_timeout_minutes} minutos. As verificações continuam. Verifique a configuração do gateway. A gravação não será repetida automaticamente."
+      "description": "A alteração não foi confirmada após {pending_timeout_minutes} minutos. As verificações continuam. Verifique a configuração do gateway. A gravação não será repetida automaticamente. Solicitado {requested}, informado {reported}. (— = Desativado, ? = Desconhecido) Atualize, tente novamente ou use “Limpar solicitação de limite de exportação não confirmada”. Apenas o acompanhamento local é removido. A Enphase ainda pode aplicar a alteração mais tarde."
     },
     "evse_status_unavailable": {
       "title": "Status do carregador indisponível",
@@ -3360,6 +3364,32 @@
           "description": "Identificador de site opcional; detectado automaticamente quando um dispositivo de site é selecionado."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Apenas o acompanhamento local é removido. A Enphase ainda pode aplicar a alteração mais tarde.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase entrada de configuração",
+          "name": "Enphase entrada de configuração"
+        },
+        "confirm": {
+          "description": "Apenas o acompanhamento local é removido. A Enphase ainda pode aplicar a alteração mais tarde.",
+          "name": "Confirmar"
+        },
+        "device_id": {
+          "description": "Dispositivos",
+          "name": "Dispositivos"
+        },
+        "pending_requested_at": {
+          "description": "Copie pending_requested_at do sensor de limite de exportação.",
+          "name": "Horário da solicitação"
+        },
+        "site_id": {
+          "description": "Identificador de site opcional; detectado automaticamente quando um dispositivo de site é selecionado.",
+          "name": "ID do site"
+        }
+      },
+      "name": "Limpar solicitação de limite de exportação não confirmada"
     },
     "start_live_stream": {
       "name": "Iniciar transmissão ao vivo",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Data e hora da solicitação a repetir",
-          "description": "Copie o valor mais recente de pending_requested_at do sensor de limite de exportação. Aguarde pelo menos 10 minutos após a última tentativa antes de repetir a mesma solicitação."
+          "description": "Copie o valor mais recente de pending_requested_at do sensor de limite de exportação. Para a mesma solicitação, aguarde pelo menos 10 minutos após a primeira tentativa e 30 minutos após cada nova tentativa."
         },
         "slew_rate": {
           "name": "Taxa de variação (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Data e hora da solicitação a repetir",
-          "description": "Copie o valor mais recente de pending_requested_at do sensor de limite de exportação. Aguarde pelo menos 10 minutos após a última tentativa antes de repetir a mesma solicitação."
+          "description": "Copie o valor mais recente de pending_requested_at do sensor de limite de exportação. Para a mesma solicitação, aguarde pelo menos 10 minutos após a primeira tentativa e 30 minutos após cada nova tentativa."
         },
         "slew_rate": {
           "name": "Taxa de variação (W/sec)",

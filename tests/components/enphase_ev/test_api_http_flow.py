@@ -219,7 +219,7 @@ def test_export_limit_form_read_shares_the_enlighten_read_budget() -> None:
         "GET", f"{origin}/site_pel_settings/123/edit?settings_view=true"
     )
     assert not api._should_limit_enlighten_read_request(
-        "PUT", f"{origin}/site_pel_settings/123"
+        "POST", f"{origin}/site_pel_settings/123"
     )
 
 
@@ -1071,7 +1071,8 @@ async def test_feature_transport_recognizes_login_pages_without_retrying_early(
 
     assert retry_after_delay(error.value) == 600
     reauth.assert_not_awaited()
-    assert received == ["PUT" if operation.endswith("-write") else "GET"]
+    methods = {"export-write": "POST", "grid-write": "PUT"}
+    assert received == [methods.get(operation, "GET")]
 
 
 @pytest.mark.parametrize("operation", ["catalog", "device-status", "settings"])

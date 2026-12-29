@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Potwierdź tę zmianę"
     },
+    "export_limit_cooldown": {
+      "message": "Przed kolejną zmianą poczekaj do godziny wskazanej w polu retry_not_before czujnika limitu eksportu."
+    },
     "export_limit_invalid_slew": {
       "message": "Wprowadź liczbę dodatnią z maksymalnie dwoma miejscami po przecinku."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Oczekiwanie na potwierdzenie konfiguracji. Odśwież stan przed kolejną zmianą.",
       "export_limit_disabled": "Włącz sterowanie limitem oddawania energii (Funkcje → Funkcje zaawansowane).",
       "export_limit_confirmation": "Potwierdź tę zmianę",
+      "export_limit_cooldown": "Przed kolejną zmianą poczekaj do godziny wskazanej w polu retry_not_before czujnika limitu eksportu.",
       "export_limit_invalid_slew": "Wprowadź liczbę dodatnią z maksymalnie dwoma miejscami po przecinku.",
       "grid_profile_session_expired": "Sesja Enlighten wygasła lub została odrzucona. Otwórz Uwierzytelnianie, uwierzytelnij się ponownie i spróbuj jeszcze raz.",
       "export_limit_session_expired": "Sesja Enlighten wygasła lub została odrzucona. Otwórz Uwierzytelnianie, uwierzytelnij się ponownie i spróbuj jeszcze raz."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Zmiana limitu oddawania energii niepotwierdzona",
-      "description": "Zmiana nie została potwierdzona po {pending_timeout_minutes} minutach. Sprawdzanie trwa. Sprawdź konfigurację bramy. Zapis nie będzie automatycznie ponawiany."
+      "description": "Zmiana nie została potwierdzona po {pending_timeout_minutes} minutach. Sprawdzanie trwa. Sprawdź konfigurację bramy. Zapis nie będzie automatycznie ponawiany. Żądano {requested}, zgłoszono {reported}. (— = Wyłączony, ? = Nieznany) Odśwież, ponów próbę lub wybierz “Wyczyść niepotwierdzone żądanie limitu eksportu”. Usuwane jest tylko lokalne śledzenie. Enphase może wprowadzić zmianę później."
     },
     "evse_status_unavailable": {
       "title": "Stan ładowarki niedostępny",
@@ -3360,6 +3364,32 @@
           "description": "Opcjonalny identyfikator lokalizacji; wykrywany automatycznie po wybraniu urządzenia lokalizacji."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Usuwane jest tylko lokalne śledzenie. Enphase może wprowadzić zmianę później.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Wpis konfiguracji Enphase",
+          "name": "Wpis konfiguracji Enphase"
+        },
+        "confirm": {
+          "description": "Usuwane jest tylko lokalne śledzenie. Enphase może wprowadzić zmianę później.",
+          "name": "Potwierdź"
+        },
+        "device_id": {
+          "description": "Urządzenia",
+          "name": "Urządzenia"
+        },
+        "pending_requested_at": {
+          "description": "Skopiuj pending_requested_at z czujnika limitu eksportu.",
+          "name": "Czas żądania"
+        },
+        "site_id": {
+          "description": "Opcjonalny identyfikator lokalizacji; wykrywany automatycznie po wybraniu urządzenia lokalizacji.",
+          "name": "ID lokalizacji"
+        }
+      },
+      "name": "Wyczyść niepotwierdzone żądanie limitu eksportu"
     },
     "start_live_stream": {
       "name": "Rozpocznij strumień na żywo",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Znacznik czasu żądania do ponowienia",
-          "description": "Skopiuj najnowszą wartość pending_requested_at z czujnika limitu eksportu. Ponów to samo żądanie najwcześniej 10 minut po ostatniej próbie."
+          "description": "Skopiuj najnowszą wartość pending_requested_at z czujnika limitu eksportu. Przed ponowieniem tego samego żądania odczekaj co najmniej 10 minut po pierwszej próbie i 30 minut po każdej kolejnej."
         },
         "slew_rate": {
           "name": "Szybkość zmiany (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Znacznik czasu żądania do ponowienia",
-          "description": "Skopiuj najnowszą wartość pending_requested_at z czujnika limitu eksportu. Ponów to samo żądanie najwcześniej 10 minut po ostatniej próbie."
+          "description": "Skopiuj najnowszą wartość pending_requested_at z czujnika limitu eksportu. Przed ponowieniem tego samego żądania odczekaj co najmniej 10 minut po pierwszej próbie i 30 minut po każdej kolejnej."
         },
         "slew_rate": {
           "name": "Szybkość zmiany (W/sec)",

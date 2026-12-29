@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Vahvista tämä muutos"
     },
+    "export_limit_cooldown": {
+      "message": "Odota ennen seuraavaa muutosta vientiraja-anturin retry_not_before-kentässä ilmoitettuun aikaan asti."
+    },
     "export_limit_invalid_slew": {
       "message": "Anna positiivinen luku enintään kahdella desimaalilla."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Odotetaan asetusten vahvistusta. Päivitä tila ennen uutta muutosta.",
       "export_limit_disabled": "Ota syöttörajan ohjaus käyttöön (Ominaisuudet → Lisäominaisuudet).",
       "export_limit_confirmation": "Vahvista tämä muutos",
+      "export_limit_cooldown": "Odota ennen seuraavaa muutosta vientiraja-anturin retry_not_before-kentässä ilmoitettuun aikaan asti.",
       "export_limit_invalid_slew": "Anna positiivinen luku enintään kahdella desimaalilla.",
       "grid_profile_session_expired": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen.",
       "export_limit_session_expired": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Syöttörajan muutos vahvistamatta",
-      "description": "Muutosta ei ole vahvistettu {pending_timeout_minutes} minuutissa. Tarkistukset jatkuvat. Tarkista yhdyskäytävän asetukset. Kirjoitusta ei toisteta automaattisesti."
+      "description": "Muutosta ei ole vahvistettu {pending_timeout_minutes} minuutissa. Tarkistukset jatkuvat. Tarkista yhdyskäytävän asetukset. Kirjoitusta ei toisteta automaattisesti. Pyydetty {requested}, ilmoitettu {reported}. (— = Ei käytössä, ? = Tuntematon) Päivitä, yritä uudelleen tai käytä toimintoa “Tyhjennä vahvistamaton vientirajapyyntö”. Vain paikallinen seuranta päättyy. Enphase voi toteuttaa muutoksen myöhemmin."
     },
     "evse_status_unavailable": {
       "title": "Laturin tila ei ole saatavilla",
@@ -3360,6 +3364,32 @@
           "description": "Valinnainen kohteen tunniste; havaitaan automaattisesti, kun kohteen laite valitaan."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Vain paikallinen seuranta päättyy. Enphase voi toteuttaa muutoksen myöhemmin.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase-asetusten syöttö",
+          "name": "Enphase-asetusten syöttö"
+        },
+        "confirm": {
+          "description": "Vain paikallinen seuranta päättyy. Enphase voi toteuttaa muutoksen myöhemmin.",
+          "name": "Vahvista"
+        },
+        "device_id": {
+          "description": "Laitteet",
+          "name": "Laitteet"
+        },
+        "pending_requested_at": {
+          "description": "Kopioi pending_requested_at vientiraja-anturista.",
+          "name": "Pyynnön aika"
+        },
+        "site_id": {
+          "description": "Valinnainen kohteen tunniste; havaitaan automaattisesti, kun kohteen laite valitaan.",
+          "name": "Kohteen tunnus"
+        }
+      },
+      "name": "Tyhjennä vahvistamaton vientirajapyyntö"
     },
     "start_live_stream": {
       "name": "Aloita suoratoisto",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Uudelleen lähetettävän pyynnön aikaleima",
-          "description": "Kopioi vientirajan anturin pending_requested_at-kentän uusin arvo. Lähetä sama pyyntö uudelleen aikaisintaan 10 minuutin kuluttua edellisestä yrityksestä."
+          "description": "Kopioi vientirajan anturin pending_requested_at-kentän uusin arvo. Odota ennen saman pyynnön uusimista vähintään 10 minuuttia ensimmäisen yrityksen ja 30 minuuttia jokaisen uusintayrityksen jälkeen."
         },
         "slew_rate": {
           "name": "Muutosnopeus (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Uudelleen lähetettävän pyynnön aikaleima",
-          "description": "Kopioi vientirajan anturin pending_requested_at-kentän uusin arvo. Lähetä sama pyyntö uudelleen aikaisintaan 10 minuutin kuluttua edellisestä yrityksestä."
+          "description": "Kopioi vientirajan anturin pending_requested_at-kentän uusin arvo. Odota ennen saman pyynnön uusimista vähintään 10 minuuttia ensimmäisen yrityksen ja 30 minuuttia jokaisen uusintayrityksen jälkeen."
         },
         "slew_rate": {
           "name": "Muutosnopeus (W/sec)",
