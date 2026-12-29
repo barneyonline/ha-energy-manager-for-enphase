@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v6.1.2 - 2026-12-29
+
+### ✨ New features
+
+- Try Live Power on sites with one IQ EV Charger and no gateway. The existing switch and card can show live grid and charger power, including per-phase readings where available. Thanks to @oseufer for this experimental support. (#1196)
+- Administrators can clear an unconfirmed Export Limit request after ten minutes. The action checks for late confirmation first. Clearing the local request preserves the actual limit and retry cooldown. Enphase may still apply the request later. (#1204)
+
+### 🔧 Improvements
+
+- Distinguish an Export Limit submission acknowledgement from gateway confirmation. Update Status shows when you can retry, and Repairs explain any mismatch in the limit or slew rate. (#1204)
+- In AI Optimisation, switch Charge Battery From Grid and Discharge To Grid Schedule independently when Enphase explicitly unlocks each control in both the system profile and battery settings. (#1198)
+- Include redacted IQ EV Charger configuration readings in diagnostics to help troubleshoot settings. (#1197)
+
+### 🐛 Bug fixes
+
+- Allow 75 minutes between idle IQ EV Charger reports before Enphase Cloud Service Status shows Degraded. The limit remains 30 minutes for chargers that are active or whose charging state is unknown. (#1206)
+- Outside AI Optimisation, you can turn Charge Battery From Grid off while an On request awaits confirmation. The switch shows Unknown when the previous reading may be stale. (#1199)
+- Keep Backup History and firmware updates available while scheduled refreshes are due. A failed read ends the grace period immediately. (#1192)
+- Preserve existing access tokens when an automatic credential refresh returns incomplete details. (#1202)
+- Recover rejected heat pump inventory, status and energy readings using the existing Enlighten session. Respect Enphase retry delays across reloads and reconfiguration. (#1201, #1203)
+
+### 📚 Documentation and maintenance
+
+- Shorten the README by removing the detailed feature list. The supported device categories and Wiki link remain available.
+
 ## v6.1.1 - 2026-12-28
 
 ### ✨ New features
