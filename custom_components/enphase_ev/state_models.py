@@ -538,6 +538,7 @@ class BatteryState:
     _battery_locale: str | None = None
     _battery_timezone: str | None = None
     _battery_feature_details: PayloadMap = field(default_factory=dict)
+    user_is_host: bool | None = field(default=None, metadata={"project": False})
     _battery_user_is_owner: bool | None = None
     _battery_user_is_installer: bool | None = None
     _battery_site_status_code: str | None = None

@@ -1744,7 +1744,7 @@ async def battery_settings_details(self: EnphaseEVClient) -> JsonDict:
     data = _battery_config_payload_data(result)
     user = data.get("userDetails") if data is not None else None
     if isinstance(user, dict):
-        for field in ("isOwner", "isInstaller"):
+        for field in ("isOwner", "isInstaller", "isHost"):
             value = coerce_optional_bool(user.get(field))
             previous, _ = self.battery_settings_role_evidence.get(field, (-1.0, None))
             if value is not None and started >= previous:

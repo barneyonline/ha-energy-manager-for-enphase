@@ -4494,6 +4494,7 @@ class EnphaseSystemProfileStatusSensor(_SiteBaseEntity):
         attrs["site_region"] = getattr(self._coord, "battery_region", None)
         attrs["site_locale"] = getattr(self._coord, "battery_locale", None)
         attrs["site_timezone"] = getattr(self._coord, "battery_timezone", None)
+        attrs["site_user_is_host"] = getattr(self._coord, "battery_user_is_host", None)
         attrs["site_user_is_owner"] = getattr(
             self._coord, "battery_user_is_owner", None
         )

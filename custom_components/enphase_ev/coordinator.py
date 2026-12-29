@@ -277,6 +277,7 @@ from .parsing_helpers import (
     parse_inverter_last_report,
 )
 from .runtime_helpers import (
+    coordinator_battery_role_access,
     current_local_time,
     coerce_int as helper_coerce_int,
     coerce_optional_int as helper_coerce_optional_int,
@@ -8323,10 +8324,17 @@ class EnphaseCoordinator(
         return getattr(self, "_battery_user_is_installer", None)
 
     @property
+    def battery_user_is_host(self) -> bool | None:
+        state: BatteryState | None = self.__dict__.get("battery_state")
+        return state.user_is_host if state is not None else None
+
+    @property
+    def battery_write_access(self) -> bool | None:
+        return coordinator_battery_role_access(self)
+
+    @property
     def battery_write_access_confirmed(self) -> bool:
-        owner = self.battery_user_is_owner
-        installer = self.battery_user_is_installer
-        return owner is True or installer is True
+        return self.battery_write_access is True
 
     @staticmethod
     def _battery_control_to_dict(
@@ -8499,9 +8507,7 @@ class EnphaseCoordinator(
             return False
         if self.battery_system_task is True:
             return False
-        owner = self.battery_user_is_owner
-        installer = self.battery_user_is_installer
-        return not (owner is False and installer is False)
+        return self.battery_write_access is not False
 
     @property
     def savings_use_battery_after_peak(self) -> bool | None:
@@ -8675,9 +8681,7 @@ class EnphaseCoordinator(
                 return False
         if self.battery_cfg_control_locked is True:
             return False
-        owner = self.battery_user_is_owner
-        installer = self.battery_user_is_installer
-        if owner is False and installer is False:
+        if self.battery_write_access is False:
             return False
         if getattr(self, "_battery_charge_from_grid", None) is not None:
             return True
@@ -8707,9 +8711,7 @@ class EnphaseCoordinator(
             return False
         if control.locked is True:
             return False
-        owner = self.battery_user_is_owner
-        installer = self.battery_user_is_installer
-        return not (owner is False and installer is False)
+        return self.battery_write_access is not False
 
     @property
     def battery_charge_from_grid_enabled(self) -> bool | None:
@@ -8770,9 +8772,7 @@ class EnphaseCoordinator(
             return False
         if self._battery_control_field(control, "locked") is True:
             return False
-        owner = self.battery_user_is_owner
-        installer = self.battery_user_is_installer
-        if owner is False and installer is False:
+        if self.battery_write_access is False:
             return False
         return True
 

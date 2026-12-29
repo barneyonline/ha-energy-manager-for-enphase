@@ -77,8 +77,16 @@ async def ai_reserve(coordinator_factory, monkeypatch, request):
     return coord, BatteryReserveNumber(coord), profile, read, write
 
 
-async def test_ai_reserve_is_editable_with_locked_discharge_schedule(ai_reserve):
+@pytest.mark.parametrize("host", [False, True])
+async def test_ai_reserve_is_editable_with_locked_discharge_schedule(
+    ai_reserve, host, battery_host_roles
+):
     coord, number, profile, read, write = ai_reserve
+    if host:
+        coord.client.battery_site_settings.return_value["data"][
+            "userDetails"
+        ] = battery_host_roles
+        await coord.battery_runtime.async_refresh_battery_site_settings(force=True)
     assert coord.battery_profile == "ai_optimisation"
     assert coord.battery_write_access_confirmed
     assert coord.battery_system_task is False

@@ -3808,3 +3808,104 @@ async def test_savings_partial_edit_rechecks_reserve(coordinator_factory, live):
             with pytest.raises(ServiceValidationError):
                 await coord.async_set_savings_use_battery_after_peak(True)
             coord.client.set_battery_profile.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start", "option", "target", "forbidden"),
+    [
+        ("self-consumption", "Full Backup", "backup_only", False),
+        ("backup_only", "Self-Consumption", "self-consumption", False),
+        ("self-consumption", "Full Backup", "backup_only", True),
+    ],
+)
+async def test_host_system_profile_write(
+    coordinator_factory, battery_host_roles, start, option, target, forbidden
+) -> None:
+    from custom_components.enphase_ev.sensor import EnphaseSystemProfileStatusSensor
+
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    runtime.parse_battery_profile_payload(
+        _profile_payload(profile=start, reserve=100 if start == "backup_only" else 20)
+    )
+    coord.client.battery_site_settings = AsyncMock(
+        return_value={
+            "data": {
+                "hasEncharge": True,
+                "showChargeFromGrid": True,
+                "showFullBackup": True,
+                "userDetails": battery_host_roles,
+            }
+        }
+    )
+    await runtime.async_refresh_battery_site_settings(force=True)
+    select = SystemProfileSelect(coord)
+    assert select.available
+    attrs = EnphaseSystemProfileStatusSensor(coord).extra_state_attributes
+    assert attrs["site_user_is_host"] is True
+    assert attrs["site_user_is_owner"] is False
+    metrics = coord.collect_site_metrics()
+    assert metrics["battery_user_is_owner"] is False
+    assert metrics["battery_user_is_installer"] is False
+    assert metrics["battery_user_is_host"] is True
+    assert metrics["battery_write_access_confirmed"] is True
+    coord.async_request_refresh = AsyncMock()
+    coord.kick_fast = MagicMock()
+    write = coord.client.set_battery_profile = AsyncMock(
+        side_effect=_accept_profile_write
+    )
+    if forbidden:
+        write.side_effect = aiohttp.ClientResponseError(None, (), status=403)
+        with pytest.raises(ServiceValidationError, match="HTTP 403 Forbidden"):
+            await select.async_select_option(option)
+    else:
+        await select.async_select_option(option)
+    write.assert_awaited_once()
+    assert write.await_args.kwargs["profile"] == target
+    if target == "backup_only":
+        assert write.await_args.kwargs["battery_backup_percentage"] == 100
+
+
+@pytest.mark.asyncio
+async def test_host_access_respects_latest_role_read(
+    coordinator_factory, battery_host_roles
+) -> None:
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    runtime._apply_battery_user_details(battery_host_roles, read_started=1)
+    assert coord.battery_write_access_confirmed
+    assert not hasattr(type(coord), "user_is_host")
+    before = coord._build_integration_snapshot({})
+    coord.client._battery_config_request = AsyncMock(
+        return_value={"data": {"userDetails": {"isHost": False}}}
+    )
+    await coord.client.battery_settings_details()
+    assert runtime._locked_ai_reserve_write_access() is False
+    runtime._apply_battery_user_details({"isHost": False}, read_started=3)
+    runtime._apply_battery_user_details(battery_host_roles, read_started=2)
+    after = coord._build_integration_snapshot({})
+    assert before.features.battery["user_is_host"] is True
+    assert after.features.battery["user_is_host"] is False
+    assert before != after
+    assert not coord.battery_write_access_confirmed
+    with pytest.raises(ServiceValidationError, match="not permitted"):
+        await runtime.async_ensure_battery_write_access_confirmed()
+
+
+@pytest.mark.asyncio
+async def test_host_storm_guard_write_after_permission_refresh(
+    coordinator_factory, battery_host_roles
+):
+    coord = coordinator_factory()
+    coord._battery_user_is_owner = None
+    coord._battery_user_is_installer = None
+    coord.client.battery_site_settings = AsyncMock(
+        return_value={"data": {"userDetails": battery_host_roles}}
+    )
+    coord.client.storm_guard_profile = AsyncMock(return_value=_profile_payload())
+    coord.client.set_storm_guard = AsyncMock(return_value={})
+    await coord.battery_runtime.async_set_storm_guard_enabled(True)
+    coord.client.set_storm_guard.assert_awaited_once_with(
+        enabled=True, evse_enabled=False
+    )
