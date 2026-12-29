@@ -7,6 +7,7 @@ from copy import copy
 import time
 from dataclasses import replace
 from datetime import datetime
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
@@ -238,6 +239,43 @@ async def test_export_limit_does_not_submit_an_inactive_form(runtime, html):
     client.async_set_export_limit.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("status", "location", "acknowledged"),
+    [
+        (302, "/systems/123/details?dpelSaved=true", True),
+        (
+            303,
+            "https://enlighten.enphaseenergy.com/systems/123/details?dpelSaved=true",
+            True,
+        ),
+        (200, "/systems/123/details?dpelSaved=true", False),
+        (302, "/systems/456/details?dpelSaved=true", False),
+        (302, "https://other.example/systems/123/details?dpelSaved=true", False),
+        (302, "/systems/123/details?dpelSaved=false&token=private", False),
+    ],
+)
+async def test_export_task_acknowledgement_is_diagnostic_only(
+    status, location, acknowledged, caplog
+):
+    from custom_components.enphase_ev.api_client import export_limit_surface
+
+    client = SimpleNamespace(
+        _site="123",
+        _text_response=AsyncMock(
+            return_value=SimpleNamespace(status=status, location=location)
+        ),
+    )
+    with caplog.at_level("DEBUG", logger=export_limit_surface.__name__):
+        assert (
+            await write_settings(client, parse_form(form(), "123"), 0, 6980)
+            is acknowledged
+        )
+    client._text_response.assert_awaited_once()
+    assert f"gateway task acknowledged: {acknowledged}" in caplog.text
+    assert location not in caplog.text
+    assert "secret" not in caplog.text
+
+
 async def test_api_surface_and_facade():
     client = EnphaseEVClient(
         SimpleNamespace(cookie_jar=SimpleNamespace(filter_cookies=lambda _: {})),
@@ -258,7 +296,7 @@ async def test_api_surface_and_facade():
         fields + [("_method", "put"), ("dup", "a"), ("dup", "b")], 0, 6000
     )
     call = client._text_response.call_args
-    assert call.args[0] == "PUT"
+    assert call.args[0] == "POST"
     assert call.kwargs["allow_replay"] is False
     assert call.kwargs["allow_reauth"] is False
     assert call.kwargs["allow_redirects"] is False
@@ -266,10 +304,14 @@ async def test_api_surface_and_facade():
     assert call.kwargs["headers"] == {
         "Accept": "text/html,application/xhtml+xml",
         "X-Requested-With": None,
+        "Origin": "https://enlighten.enphaseenergy.com",
+        "Referer": "https://enlighten.enphaseenergy.com/site_pel_settings/123/edit?settings_view=true",
+        "e-auth-token": None,
+        "X-CSRF-Token": None,
         "Content-Type": "application/x-www-form-urlencoded",
     }
     assert "dup=a&dup=b" in call.kwargs["data"]
-    assert "_method" not in call.kwargs["data"]
+    assert call.kwargs["data"].count("_method=put") == 1
     assert "free_limit_value%5D=0" in call.kwargs["data"]
     await write_settings(client, fields, None, 6000)
     assert "disable_settings" in client._text_response.call_args.kwargs["data"]
@@ -2318,7 +2360,11 @@ async def test_readback_window_intervals_and_repairs(runtime, hass):
         assert runtime.request_status == "unconfirmed"
         issue = registry.async_get_issue(DOMAIN, issue_id)
         assert issue.severity == ir.IssueSeverity.WARNING
-        assert issue.translation_placeholders == {"pending_timeout_minutes": "10"}
+        assert issue.translation_placeholders == {
+            "pending_timeout_minutes": "10",
+            "requested": "0 W",
+            "reported": "5000 W",
+        }
         # Even a failed read keeps the warning and slower cadence.
         runtime.coordinator.client.async_get_export_limit_settings.side_effect = (
             TimeoutError
@@ -3719,12 +3765,12 @@ async def test_service_zero_slew_reconciliation_serializes_one_safe_write(
     api._text_response.assert_awaited_once()
     call = api._text_response.await_args
     assert call.args == (
-        "PUT",
+        "POST",
         "https://enlighten.enphaseenergy.com/site_pel_settings/123",
     )
     body = parse_qs(call.kwargs["data"])
     assert body["authenticity_token"] == ["fresh-token"]
-    assert body["info_pel_settings_info[slew_rate]"] == ["6980.0"]
+    assert body["info_pel_settings_info[slew_rate]"] == ["6980"]
     assert body["info_pel_settings_info[enable_dynamic_limiting]"] == [
         "disable_settings" if watts is None else "false"
     ]
@@ -3854,7 +3900,7 @@ async def test_export_limit_transport_guard_runs_after_connection(
     async def respond(reader, writer):
         data = await reader.read(8192)
         if data:
-            assert data.startswith(b"PUT /site_pel_settings/123 ")
+            assert data.startswith(b"POST /site_pel_settings/123 ")
             received.set()
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -3914,12 +3960,12 @@ async def test_ordinary_export_limit_write_rechecks_retirement_after_connecting(
 
     received = asyncio.Event()
 
-    async def put(_request):
+    async def submit(_request):
         received.set()
         return web.Response()
 
     app = web.Application()
-    app.router.add_put("/site_pel_settings/123", put)
+    app.router.add_post("/site_pel_settings/123", submit)
     connector = _HeldExportLimitConnector()
     client = runtime.coordinator.client
     async with (
@@ -4374,7 +4420,6 @@ async def test_operator_can_retire_only_expired_intent_for_a_verified_replaced_g
             settings = payload(enable_dynamic_limiting=case == "unsupported")
             settings["data"]["gateway_settings"][0]["device_id"] = "300"
             client.async_get_export_limit_settings.return_value = settings
-    from hashlib import sha256
 
     replacement = sha256(b"300").hexdigest()
     if case == "same_gateway":
@@ -4424,7 +4469,7 @@ async def test_export_write_classifies_rejection_without_waiting_for_body(
     release_body = asyncio.Event()
     headers_sent = asyncio.Event()
 
-    async def put(request):
+    async def submit(request):
         headers = {"Location": "/login"} if status == 302 else {}
         response = web.StreamResponse(status=status, headers=headers)
         await response.prepare(request)
@@ -4433,7 +4478,7 @@ async def test_export_write_classifies_rejection_without_waiting_for_body(
         return response
 
     app = web.Application()
-    app.router.add_put("/site_pel_settings/123", put)
+    app.router.add_post("/site_pel_settings/123", submit)
     async with TestServer(app) as server:
         monkeypatch.setattr(
             "custom_components.enphase_ev.api_client.export_limit_surface.BASE_URL",
@@ -4725,7 +4770,14 @@ async def test_failing_listener_does_not_strand_export_intent(runtime, caplog):
 
     observed = []
     runtime.async_add_listener(check_pending)
-    runtime.async_add_listener(lambda: observed.append(runtime.request_status))
+    runtime.async_add_listener(
+        lambda: observed.append(
+            (
+                runtime.request_status,
+                runtime.attributes()["awaiting_gateway_confirmation"],
+            )
+        )
+    )
 
     async def apply(*_args, before_write):
         before_write()
@@ -4737,7 +4789,7 @@ async def test_failing_listener_does_not_strand_export_intent(runtime, caplog):
     result = await runtime.async_apply(0, confirm=True)
 
     client.async_set_export_limit.assert_awaited_once()
-    assert observed == ["pending", "confirmed"]
+    assert observed == [("pending", False), ("pending", True), ("confirmed", False)]
     assert result["request_status"] == "confirmed"
     runtime._store.async_save.assert_awaited_with({"pending": None})
     assert "subscriber failure" in caplog.text
@@ -4856,7 +4908,13 @@ async def test_rate_limited_write_defers_readback_without_replay(runtime, monkey
     assert result["last_successful_readback"] == 1000.0
     assert runtime._poll_delay() == 600
     client.async_get_export_limit_settings.assert_awaited_once()
-    pending = {"gateway": "200", "watts": 0, "slew": 6000, "started": 1000.0}
+    pending = {
+        "gateway": "200",
+        "serial_digest": sha256(b"test-envoy").hexdigest(),
+        "watts": 0,
+        "slew": 6000,
+        "started": 1000.0,
+    }
     assert runtime._store.async_save.await_args_list == [
         call({"pending": pending}),
         call({"pending": {**pending, "retry_at_utc": 1600.0}}),
@@ -4888,7 +4946,9 @@ async def test_rate_limited_write_defers_readback_without_replay(runtime, monkey
     assert result["pending"] is False
     assert result["last_successful_readback"] == 1600.0
     assert client.async_get_export_limit_settings.await_count == 2
-    runtime._store.async_save.assert_awaited_with({"pending": None})
+    runtime._store.async_save.assert_awaited_with(
+        {"pending": None, "late_match_at": "1970-01-01T00:26:40+00:00"}
+    )
     client.async_set_export_limit.assert_awaited_once()
 
 
@@ -4950,7 +5010,10 @@ async def test_export_limit_restores_dispatched_retry_deadline(
             await restored.async_refresh(background=True)
         client.async_get_export_limit_settings.assert_awaited_with()
     assert restored.request_status == "confirmed"
-    assert await restored._store.async_load() == {"pending": None}
+    assert await restored._store.async_load() == {
+        "pending": None,
+        "late_match_at": "1970-01-01T00:26:40+00:00",
+    }
     client.async_set_export_limit.assert_awaited_once()
 
 
@@ -4985,7 +5048,7 @@ async def test_export_limit_http_retry_after_does_not_wait_for_response_body(
         return response
 
     app = web.Application()
-    app.router.add_put("/site_pel_settings/123", reply)
+    app.router.add_post("/site_pel_settings/123", reply)
     async with (
         TestServer(app) as server,
         aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
@@ -5052,7 +5115,7 @@ async def test_export_limit_keeps_retry_after_interrupted_html_probe(
         return response
 
     app = web.Application()
-    app.router.add_put("/site_pel_settings/123", reply)
+    app.router.add_post("/site_pel_settings/123", reply)
     async with (
         TestServer(app) as server,
         aiohttp.ClientSession(
@@ -5303,7 +5366,13 @@ async def test_export_limit_proxy_rejection_before_dispatch_preserves_http_retry
         saved.args[0].get("pending")
         for saved in runtime._store.async_save.await_args_list
     ] == [
-        {"gateway": "200", "watts": 0, "slew": 6000, "started": 1000.0},
+        {
+            "gateway": "200",
+            "serial_digest": sha256(b"test-envoy").hexdigest(),
+            "watts": 0,
+            "slew": 6000,
+            "started": 1000.0,
+        },
         None,
     ]
     client.async_set_export_limit.assert_awaited_once()
@@ -5779,6 +5848,9 @@ async def test_explicit_retry_through_admin_action(
             await retry(timestamp)
         assert stale.value.translation_key == "export_limit_changed"
         timestamp = response["pending_requested_at"]
+        with pytest.raises(ServiceValidationError):
+            await retry(timestamp)
+        enphase_retry_clock.now += 1200
 
     client.async_get_export_limit_settings.return_value = _confirmed_export_settings(
         watts
@@ -5902,6 +5974,9 @@ async def test_rejected_retry_preserves_uncertain_original_across_reload(
         with pytest.raises(ServiceValidationError):
             await restored.async_apply(None, confirm=True)
         assert client.async_set_export_limit.await_count == 2
+        with pytest.raises(ServiceValidationError):
+            await restored.async_apply(0, confirm=True, retry_pending_at=timestamp)
+        enphase_retry_clock.now += 600 if headers else 1200
         retried = await restored.async_apply(
             0, confirm=True, retry_pending_at=timestamp
         )
@@ -6185,7 +6260,9 @@ async def test_confirmed_retry_cannot_replay_after_interrupted_clear(
             await retry()
         assert changed.value.translation_key == "export_limit_changed"
         assert current.pending is None
-        assert await current._store.async_load() == {"pending": None}
+        saved = await current._store.async_load()
+        assert saved["pending"] is None
+        assert saved["late_match_at"] == current.attributes()["late_match_at"]
         current.stop()
     coord.client.async_set_export_limit.assert_awaited_once()
 
@@ -6649,10 +6726,17 @@ async def test_export_limit_cycle_uses_only_site_config_for_settings(
     calls = []
     exchange = "/api/v4/oauth2_token"
     config = "/api/v5/systems/123/system_config"
+    form_path = "/site_pel_settings/123"
+    submissions = []
     enabled = False
 
     async def reply(request):
         calls.append((request.method, request.path))
+        if request.path == form_path:
+            submissions.append((request.headers, await request.post()))
+            return web.Response(
+                status=302, headers={"Location": "/systems/123/details?dpelSaved=true"}
+            )
         if request.path == exchange:
             return web.Response(text="one.two.three")
         assert request.path == config
@@ -6665,7 +6749,10 @@ async def test_export_limit_cycle_uses_only_site_config_for_settings(
     app.router.add_route("*", "/{tail:.*}", reply)
     async with (
         TestServer(app) as server,
-        aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session,
+        aiohttp.ClientSession(
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=[export_limit_write_trace()],
+        ) as session,
     ):
         origin = str(server.make_url("/")).rstrip("/")
         monkeypatch.setattr(surface, "BASE_URL", origin)
@@ -6679,8 +6766,11 @@ async def test_export_limit_cycle_uses_only_site_config_for_settings(
         client.async_get_export_limit_settings.side_effect = (
             http.async_get_export_limit_settings
         )
+        http._h.update({"X-CSRF-Token": "ajax", "e-auth-token": "dashboard"})
+        client.async_set_export_limit = http.async_set_export_limit
         for target in (0, None):
-            _zero_slew_form(runtime, enabled=enabled)
+            _, fields = _zero_slew_form(runtime, enabled=enabled)
+            fields.extend([("_method", "put"), ("commit", "old")])
             client.devices_details.return_value["envoys"][0][
                 "serial_number"
             ] = "test-envoy"
@@ -6694,10 +6784,23 @@ async def test_export_limit_cycle_uses_only_site_config_for_settings(
             assert confirmed["slew_rate_verified"] is False
             assert runtime.snapshot.enabled is enabled
 
-    assert calls == [("GET", exchange), ("GET", config)] * 6
-    assert [
-        args.args[1:] for args in client.async_set_export_limit.await_args_list
-    ] == [(0, 6980), (None, 6980)]
+    read = [("GET", exchange), ("GET", config)]
+    assert calls == (read + [("POST", form_path)] + read * 2) * 2
+    for (headers, body), mode in zip(
+        submissions, ("false", "disable_settings"), strict=True
+    ):
+        assert headers["Origin"] == origin
+        assert headers["Referer"] == f"{origin}{form_path}/edit?settings_view=true"
+        assert not {"X-CSRF-Token", "e-auth-token", "X-Requested-With"} & set(headers)
+        assert body.getall("_method") == ["put"]
+        assert body.getall("commit") == ["Save"]
+        assert body["authenticity_token"] == "secret"
+        assert body["info_pel_settings_info[settings_view]"] == "true"
+        assert body["info_pel_settings_info[enable_dynamic_limiting]"] == mode
+        assert body["info_pel_settings_info[export_limit]"] == "true"
+        assert body["info_pel_settings_info[reference_value]"] == "3"
+        assert body["info_pel_settings_info[free_limit_value]"] == "0"
+        assert body["info_pel_settings_info[slew_rate]"] == "6980"
 
 
 @pytest.fixture
@@ -7651,3 +7754,396 @@ async def test_export_limit_service_status_and_recovery(
         runtime.coordinator.client.async_set_export_limit.assert_not_awaited()
     finally:
         await sensor.async_internal_will_remove_from_hass()
+
+
+async def _accept_export_request(*args, before_write):
+    before_write()
+    return True
+
+
+async def test_clear_export_intent_watches_late_match_across_reload(
+    runtime, enphase_retry_clock
+):
+    coord = runtime.coordinator
+    client = coord.client
+
+    client.async_set_export_limit.side_effect = _accept_export_request
+    with patch.object(ExportLimitRuntime, "_schedule"):
+        first = ExportLimitRuntime(coord)
+        result = await first.async_apply(0, confirm=True)
+        timestamp = result["pending_requested_at"]
+        assert result["submission_acknowledged_at"]
+        assert result["awaiting_gateway_confirmation"]
+        first.stop()
+        enphase_retry_clock.now += 600
+        second = ExportLimitRuntime(coord)
+        assert (await second.async_refresh())["submission_acknowledged_at"] == result[
+            "submission_acknowledged_at"
+        ]
+        cleared = await second.async_clear_unconfirmed(timestamp)
+        assert cleared["cleared_requested_at"] == timestamp
+        assert cleared["confirmed_watts"] == 5000
+        assert not cleared["pending"]
+        assert not cleared["awaiting_gateway_confirmation"]
+        assert cleared["request_status"] == "idle"
+        second.stop()
+        restored = ExportLimitRuntime(coord)
+        assert (await restored.async_refresh())["late_match_at"] is None
+        client.async_get_export_limit_settings.return_value = payload(
+            free_limit_value=0
+        )
+        late = await restored.async_refresh()
+        assert late["late_match_at"]
+        assert late["confirmed_watts"] == 0
+        assert not late["pending"]
+        restored.stop()
+        final = ExportLimitRuntime(coord)
+        assert (await final.async_refresh())["late_match_at"] == late["late_match_at"]
+        final.stop()
+        client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_clear_export_intent_guards(runtime, enphase_retry_clock):
+    client = runtime.coordinator.client
+    clear = runtime.async_clear_unconfirmed
+    with pytest.raises(ServiceValidationError):
+        await clear("missing")
+    result = await runtime.async_apply(None, confirm=True)
+    stamp = result["pending_requested_at"]
+    with pytest.raises(ServiceValidationError):
+        await clear(stamp)
+    enphase_retry_clock.now += 600
+    with pytest.raises(ServiceValidationError):
+        await clear("stale")
+    runtime._write_retry_at = enphase_retry_clock.now + 10
+    with pytest.raises(ServiceValidationError):
+        await clear(stamp)
+    enphase_retry_clock.now += 10
+    with (
+        patch.object(runtime, "_refresh_locked", return_value=True),
+        patch.object(runtime, "snapshot", None),
+    ):
+        with pytest.raises(ServiceValidationError):
+            await clear(stamp)
+    runtime._store.async_save.side_effect = OSError
+    with pytest.raises(ServiceValidationError):
+        await clear(stamp)
+    assert runtime.pending_requested_at == stamp
+    client.async_get_export_limit_settings.return_value = payload(
+        enable=False, export_limit=False
+    )
+    runtime._store.async_save.side_effect = None
+    result = await clear(stamp)
+    assert result["request_status"] == "confirmed"
+    assert result["late_match_at"]
+    assert result["cleared_requested_at"] is None
+    client.async_set_export_limit.assert_awaited_once()
+
+
+async def _cleared_zero_export(runtime, enphase_retry_clock):
+    original = await _expired_zero_export(runtime, enphase_retry_clock)
+    await runtime.async_clear_unconfirmed(original["pending_requested_at"])
+    return original
+
+
+async def test_clearing_does_not_bypass_export_retry_cooldown(
+    runtime, enphase_retry_clock
+):
+    initial = await _expired_zero_export(runtime, enphase_retry_clock)
+    retry = await runtime.async_apply(
+        0, confirm=True, retry_pending_at=initial["pending_requested_at"]
+    )
+    enphase_retry_clock.now += 600
+    await runtime.async_clear_unconfirmed(retry["pending_requested_at"])
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True)
+    enphase_retry_clock.now += 1200
+    assert (await runtime.async_apply(0, confirm=True))["cleared_requested_at"] is None
+
+
+async def test_export_late_match_storage_failure_keeps_feedback(
+    runtime, enphase_retry_clock, caplog
+):
+    await _cleared_zero_export(runtime, enphase_retry_clock)
+    runtime.coordinator.client.async_get_export_limit_settings.return_value = payload(
+        free_limit_value=0
+    )
+    runtime._store.async_save.side_effect = OSError
+    late = await runtime.async_refresh()
+    assert late["late_match_at"]
+    assert late["confirmed_watts"] == 0
+    assert late["cleared_requested_watts"] == 0
+    assert "Could not save the late Export Limit match" in caplog.text
+
+
+@pytest.mark.parametrize("error", [OSError(), RuntimeError()])
+async def test_acknowledgement_storage_failure_does_not_reject(runtime, caplog, error):
+    runtime.coordinator.client.async_set_export_limit.side_effect = (
+        _accept_export_request
+    )
+    runtime._store.async_save.side_effect = [None, error]
+    result = await runtime.async_apply(0, confirm=True)
+    assert result["awaiting_gateway_confirmation"]
+    assert result["submission_acknowledged_at"]
+    assert "Could not save the Export Limit acknowledgement" in caplog.text
+    assert (
+        "acknowledged_at"
+        not in runtime._store.async_save.await_args_list[0].args[0]["pending"]
+    )
+
+
+async def test_acknowledged_request_and_late_confirmation_survive_reload(
+    runtime, enphase_retry_clock
+):
+    coord = runtime.coordinator
+
+    coord.client.async_set_export_limit.side_effect = _accept_export_request
+    with patch.object(ExportLimitRuntime, "_schedule"):
+        first = ExportLimitRuntime(coord)
+        original = await first.async_apply(0, confirm=True)
+        first.stop()
+        enphase_retry_clock.now += 60
+        second = ExportLimitRuntime(coord)
+        assert (await second.async_refresh())["awaiting_gateway_confirmation"]
+        enphase_retry_clock.now += 600
+        coord.client.async_get_export_limit_settings.return_value = payload(
+            free_limit_value=0
+        )
+        late = await second.async_refresh()
+        assert late["request_status"] == "confirmed"
+        second.stop()
+        restored = ExportLimitRuntime(coord)
+        result = await restored.async_refresh()
+        assert not result["pending"]
+        assert (
+            result["late_match_at"] == late["late_match_at"] and result["late_match_at"]
+        )
+        assert (
+            result["submission_acknowledged_at"]
+            == original["submission_acknowledged_at"]
+        )
+        restored.stop()
+    coord.client.async_set_export_limit.assert_awaited_once()
+
+
+async def test_repeated_clear_cannot_reset_export_cooldown(
+    runtime, enphase_retry_clock
+):
+    for _ in range(2):
+        await _cleared_zero_export(runtime, enphase_retry_clock)
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True)
+    assert runtime.coordinator.client.async_set_export_limit.await_count == 2
+
+
+async def test_export_repair_explains_mismatched_rate(
+    runtime, enphase_retry_clock, hass
+):
+    from homeassistant.helpers import issue_registry as ir
+
+    await runtime.async_apply(5000, confirm=True, slew_rate=10000.01)
+    runtime.coordinator.client.async_get_export_limit_settings.return_value = payload(
+        slew_rate=10000.02
+    )
+    enphase_retry_clock.now += 600
+    await runtime.async_refresh()
+    issue = ir.async_get(hass).async_get_issue(
+        DOMAIN, f"export_limit_pending_{runtime.coordinator.config_entry.entry_id}"
+    )
+    assert issue.translation_placeholders["requested"] == "5000 W (10000.01 W/s)"
+    assert issue.translation_placeholders["reported"] == "5000 W (10000.02 W/s)"
+    runtime.coordinator.client.async_get_export_limit_settings.side_effect = (
+        TimeoutError
+    )
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh()
+    stale = ir.async_get(hass).async_get_issue(DOMAIN, issue.issue_id)
+    assert stale.translation_placeholders["requested"] == "5000 W (10000.01 W/s)"
+    assert stale.translation_placeholders["reported"] == "?"
+
+
+async def test_rejected_repeat_preserves_cooldown_across_reload(
+    runtime, enphase_retry_clock
+):
+    coord = runtime.coordinator
+    client = coord.client
+    with patch.object(ExportLimitRuntime, "_schedule"):
+        first = ExportLimitRuntime(coord)
+        result = await _cleared_zero_export(first, enphase_retry_clock)
+        client.async_set_export_limit.side_effect = _export_write_failure(
+            aiohttp.ClientResponseError(None, (), status=422)
+        )
+        with pytest.raises(ServiceValidationError):
+            await first.async_apply(0, confirm=True)
+        assert first.pending is None
+        assert first.request_status == "rejected"
+        first.stop()
+        restored = ExportLimitRuntime(coord)
+        enphase_retry_clock.now += 1799
+        attrs = await restored.async_refresh()
+        assert attrs["last_successful_readback"] == enphase_retry_clock.now
+        assert (
+            datetime.fromisoformat(attrs["retry_not_before"]).timestamp()
+            == enphase_retry_clock.now + 1
+        )
+        with pytest.raises(ServiceValidationError) as exc:
+            await restored.async_apply(0, confirm=True)
+        assert exc.value.translation_key == "export_limit_cooldown"
+        assert client.async_set_export_limit.await_count == 2
+        enphase_retry_clock.now += 1
+        with pytest.raises(ServiceValidationError):
+            await restored.async_apply(0, confirm=True)
+        assert client.async_set_export_limit.await_count == 3
+        restored.stop()
+        again = ExportLimitRuntime(coord)
+        client.async_set_export_limit.side_effect = _accept_export_request
+        with pytest.raises(ServiceValidationError) as blocked:
+            await again.async_apply(0, confirm=True)
+        assert blocked.value.translation_key == "export_limit_cooldown"
+        assert (
+            again.attributes()["cleared_requested_at"] == result["pending_requested_at"]
+        )
+        enphase_retry_clock.now += 1800
+        assert (await again.async_apply(0, confirm=True))["pending"]
+        again.stop()
+
+
+async def test_unsupported_disable_read_does_not_confirm_on_clear(
+    runtime, enphase_retry_clock
+):
+    original = await runtime.async_apply(None, confirm=True)
+    enphase_retry_clock.now += 600
+    runtime.coordinator.client.async_get_export_limit_settings.return_value = payload(
+        enable=False, enable_dynamic_limiting=True
+    )
+    with pytest.raises(ServiceValidationError) as exc:
+        await runtime.async_clear_unconfirmed(original["pending_requested_at"])
+    assert exc.value.translation_key == "export_limit_changed"
+    assert runtime.pending_requested_at == original["pending_requested_at"]
+    assert runtime.attributes()["late_match_at"] is None
+
+
+async def test_export_wait_flag_requires_submission(runtime):
+    client = runtime.coordinator.client
+    observed = []
+    runtime.async_add_listener(lambda: observed.append(runtime.attributes()))
+    client.devices_details.side_effect = [
+        {"envoys": [{"id": 200, "serial_number": "test-envoy"}]},
+        {"envoys": [{"id": 201, "serial_number": "replacement"}]},
+    ]
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True)
+    assert any(item["pending"] for item in observed)
+    assert not any(item["awaiting_gateway_confirmation"] for item in observed)
+    client.async_set_export_limit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fail_cleanup", [False, True])
+async def test_failed_reservation_keeps_cleared_export_observation(
+    runtime, enphase_retry_clock, fail_cleanup
+):
+    coord = runtime.coordinator
+    client = coord.client
+    client.async_set_export_limit.side_effect = _accept_export_request
+    with patch.object(ExportLimitRuntime, "_schedule"):
+        first = ExportLimitRuntime(coord)
+        original = await _cleared_zero_export(first, enphase_retry_clock)
+        save = first._store.async_save
+
+        async def fail_reservation(data):
+            if data["pending"] or fail_cleanup:
+                raise OSError()
+            await save(data)
+
+        with patch.object(first._store, "async_save", side_effect=fail_reservation):
+            with pytest.raises(ServiceValidationError):
+                await first.async_apply(0, confirm=True)
+        first.stop()
+        second = ExportLimitRuntime(coord)
+        client.async_get_export_limit_settings.return_value = payload(
+            free_limit_value=0
+        )
+        result = await second.async_refresh()
+        assert result["late_match_at"]
+        assert result["cleared_requested_at"] == original["pending_requested_at"]
+        assert (
+            result["submission_acknowledged_at"]
+            == original["submission_acknowledged_at"]
+        )
+        assert not result["pending"]
+        client.async_set_export_limit.assert_awaited_once()
+        second.stop()
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+async def test_replacement_serial_cannot_settle_export_intent(
+    runtime, enphase_retry_clock, cleared
+):
+    coord = runtime.coordinator
+    client = coord.client
+    with patch.object(ExportLimitRuntime, "_schedule"):
+        first = ExportLimitRuntime(coord)
+        original = await first.async_apply(0, confirm=True)
+        stamp = original["pending_requested_at"]
+        enphase_retry_clock.now += 600
+        if cleared:
+            await first.async_clear_unconfirmed(stamp)
+        first.stop()
+        client.devices_details.return_value = {
+            "envoys": [{"id": 200, "serial_number": "replacement"}]
+        }
+        client.async_get_export_limit_settings.return_value = payload(
+            free_limit_value=0
+        )
+        restored = ExportLimitRuntime(coord)
+        result = await restored.async_refresh()
+        assert result["confirmed_watts"] == 0
+        assert result["late_match_at"] is None
+        assert result["pending"] is not cleared
+        assert "serial_digest" not in result
+        if not cleared:
+            with pytest.raises(ServiceValidationError):
+                await restored.async_clear_unconfirmed(stamp)
+            with pytest.raises(ServiceValidationError):
+                await restored.async_apply(0, confirm=True, retry_pending_at=stamp)
+            assert restored.pending_requested_at == stamp
+            assert await restored.async_retire_replaced_intent(
+                result["gateway_identity"],
+                original_gateway=original["gateway_identity"],
+            )
+            assert restored.request_status == "unconfirmed"
+            assert restored.pending is None
+            assert restored.attributes()["late_match_at"] is None
+        client.async_set_export_limit.assert_awaited_once()
+        restored.stop()
+
+
+@pytest.mark.parametrize("reload_entry", [False, True])
+async def test_export_acknowledgement_outlasts_initial_read_error(
+    runtime, enphase_retry_clock, reload_entry
+):
+    coord = runtime.coordinator
+    client = coord.client
+    client.async_set_export_limit.side_effect = _accept_export_request
+    client.async_get_export_limit_settings.side_effect = [payload(), TimeoutError()]
+    with patch.object(ExportLimitRuntime, "_schedule"):
+        current = ExportLimitRuntime(coord)
+        first = await current.async_apply(0, confirm=True)
+        assert first["submission_acknowledged_at"]
+        assert first["read_error"]["reason"] == "TimeoutError"
+        assert first["awaiting_gateway_confirmation"]
+        if reload_entry:
+            current.stop()
+            current = ExportLimitRuntime(coord)
+        client.async_get_export_limit_settings.side_effect = None
+        enphase_retry_clock.now += 599
+        waiting = await current.async_refresh()
+        assert waiting["awaiting_gateway_confirmation"]
+        assert waiting["request_status"] == "pending"
+        assert "read_error" not in waiting
+        enphase_retry_clock.now += 1
+        expired = await current.async_refresh()
+        assert not expired["awaiting_gateway_confirmation"]
+        assert expired["request_status"] == "unconfirmed"
+        client.async_set_export_limit.assert_awaited_once()
+        current.stop()

@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import json
+import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlencode, urljoin
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from ..api import EnphaseEVClient
 
 
+_LOGGER = logging.getLogger(__name__)
 _RETRY_RESPONSE_STATUSES = (429, *range(500, 600))
 
 authorize_export_limit_headers = authorize_write_headers
@@ -632,15 +634,19 @@ async def write_settings(
     slew_rate: float,
     *,
     before_write: Callable[[], None] | None = None,
-) -> None:
+) -> bool:
     """Submit once; only subsequent settings readback establishes success."""
     _required_fields(fields)
+    # Match the native installer submission. Never try a second transport
+    # after dispatch, even if the portal returns an unexpected redirect.
+    action = f"{BASE_URL}/site_pel_settings/{client._site}"
     overrides = {
+        "_method": "put",
         "commit": "Save",
         "info_pel_settings_info[enable_dynamic_limiting]": (
             "disable_settings" if watts is None else "false"
         ),
-        "info_pel_settings_info[slew_rate]": str(slew_rate),
+        "info_pel_settings_info[slew_rate]": str(slew_rate).removesuffix(".0"),
     }
     if watts is not None:
         overrides.update(
@@ -650,18 +656,22 @@ async def write_settings(
                 "info_pel_settings_info[free_limit_value]": str(watts),
             }
         )
-    body = [(k, v) for k, v in fields if k not in overrides and k != "_method"]
+    body = [(k, v) for k, v in fields if k not in overrides]
     body.extend(overrides.items())
     request_options: dict[str, Any] = (
         {"trace_request_ctx": before_write} if before_write is not None else {}
     )
     try:
         response = await client._text_response(
-            "PUT",
-            f"{BASE_URL}/site_pel_settings/{client._site}",
+            "POST",
+            action,
             data=urlencode(body),
             headers={
                 "Accept": "text/html,application/xhtml+xml",
+                "Origin": BASE_URL,
+                "Referer": f"{action}/edit?settings_view=true",
+                "e-auth-token": None,
+                "X-CSRF-Token": None,
                 "X-Requested-With": None,
                 "Content-Type": "application/x-www-form-urlencoded",
             },
@@ -680,3 +690,18 @@ async def write_settings(
 
     if is_login_redirect(response.status, response.location, BASE_URL):
         raise ActivationSessionExpired("PEL form redirected to login")
+    # Enlighten shows "sent to Gateway" on this redirect. It does not mean
+    # the task completed. Never log the location, which can contain secrets.
+    sent = f"/systems/{client._site}/details?dpelSaved=true"
+    acknowledged = response.status in (302, 303) and response.location in (
+        sent,
+        f"{BASE_URL}{sent}",
+    )
+    _LOGGER.debug(
+        "Export Limit form returned HTTP %s (gateway task acknowledged: %s, "
+        "redirect to not-found page: %s); awaiting readback",
+        response.status,
+        acknowledged,
+        response.location in ("/public/not_found", f"{BASE_URL}/public/not_found"),
+    )
+    return acknowledged

@@ -883,6 +883,12 @@ def async_setup_services(
             },
         )
 
+    async def _svc_clear_export_limit(call: ServiceCall) -> dict[str, object]:
+        coord = await _resolve_single_site_coordinator(call)
+        return await cast(
+            ExportLimitRuntime, coord.export_limit_runtime
+        ).async_clear_unconfirmed(call.data["pending_requested_at"])
+
     async def _svc_refresh_export_limit(call: ServiceCall) -> dict[str, object]:
         coord = await _resolve_single_site_coordinator(call)
         return await cast(
@@ -1536,6 +1542,14 @@ def async_setup_services(
             {vol.Required("limit_watts"): validate_watts, **export_write_fields},
         ),
         ("disable_export_limit", _svc_apply_export_limit, export_write_fields),
+        (
+            "clear_unconfirmed_export_limit",
+            _svc_clear_export_limit,
+            {
+                vol.Required("pending_requested_at"): str,
+                vol.Required("confirm"): vol.All(bool, True),
+            },
+        ),
         ("refresh_export_limit", _svc_refresh_export_limit, {}),
     ):
         async_register_admin_service(

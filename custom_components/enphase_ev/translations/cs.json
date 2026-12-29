@@ -561,6 +561,9 @@
     "export_limit_confirmation": {
       "message": "Potvrdit tuto změnu"
     },
+    "export_limit_cooldown": {
+      "message": "Před další změnou vyčkejte do času uvedeného v retry_not_before u senzoru omezení přetoků."
+    },
     "export_limit_invalid_slew": {
       "message": "Zadejte kladné číslo s nejvýše dvěma desetinnými místy."
     },
@@ -1010,6 +1013,7 @@
       "export_limit_pending": "Čeká se na potvrzení konfigurace. Před další změnou obnovte stav.",
       "export_limit_disabled": "Povolit ovládání limitu přetoků (Funkce → Pokročilé funkce).",
       "export_limit_confirmation": "Potvrdit tuto změnu",
+      "export_limit_cooldown": "Před další změnou vyčkejte do času uvedeného v retry_not_before u senzoru omezení přetoků.",
       "export_limit_invalid_slew": "Zadejte kladné číslo s nejvýše dvěma desetinnými místy.",
       "grid_profile_session_expired": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu.",
       "export_limit_session_expired": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu."
@@ -3165,7 +3169,7 @@
     },
     "export_limit_pending": {
       "title": "Změna limitu přetoků nepotvrzena",
-      "description": "Změna nebyla potvrzena po {pending_timeout_minutes} minutách. Kontroly pokračují. Ověřte nastavení brány. Zápis se automaticky neopakuje."
+      "description": "Změna nebyla potvrzena po {pending_timeout_minutes} minutách. Kontroly pokračují. Ověřte nastavení brány. Zápis se automaticky neopakuje. Požadováno {requested}, hlášeno {reported}. (— = Deaktivováno, ? = Neznámé) Obnovte údaje, opakujte požadavek nebo použijte “Vymazat nepotvrzený požadavek na omezení přetoků”. Ukončí se jen místní sledování. Enphase může změnu provést později."
     },
     "evse_status_unavailable": {
       "title": "Stav nabíječky není dostupný",
@@ -3360,6 +3364,32 @@
           "description": "Volitelný identifikátor lokality; automaticky detekován při výběru zařízení lokality."
         }
       }
+    },
+    "clear_unconfirmed_export_limit": {
+      "description": "Ukončí se jen místní sledování. Enphase může změnu provést později.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigurační záznam",
+          "name": "Enphase konfigurační záznam"
+        },
+        "confirm": {
+          "description": "Ukončí se jen místní sledování. Enphase může změnu provést později.",
+          "name": "Potvrdit"
+        },
+        "device_id": {
+          "description": "Zařízení",
+          "name": "Zařízení"
+        },
+        "pending_requested_at": {
+          "description": "Zkopírujte pending_requested_at ze senzoru omezení přetoků.",
+          "name": "Čas požadavku"
+        },
+        "site_id": {
+          "description": "Volitelný identifikátor lokality; automaticky detekován při výběru zařízení lokality.",
+          "name": "ID lokality"
+        }
+      },
+      "name": "Vymazat nepotvrzený požadavek na omezení přetoků"
     },
     "start_live_stream": {
       "name": "Spustit živý stream",
@@ -3968,7 +3998,7 @@
         },
         "retry_pending_at": {
           "name": "Čas požadavku k opakování",
-          "description": "Zkopírujte nejnovější hodnotu pending_requested_at ze senzoru limitu přetoků. Stejný požadavek zopakujte nejdříve 10 minut po posledním pokusu."
+          "description": "Zkopírujte nejnovější hodnotu pending_requested_at ze senzoru limitu přetoků. U stejného požadavku počkejte alespoň 10 minut po prvním pokusu a 30 minut po každém dalším."
         },
         "slew_rate": {
           "name": "Rychlost změny (W/sec)",
@@ -3998,7 +4028,7 @@
         },
         "retry_pending_at": {
           "name": "Čas požadavku k opakování",
-          "description": "Zkopírujte nejnovější hodnotu pending_requested_at ze senzoru limitu přetoků. Stejný požadavek zopakujte nejdříve 10 minut po posledním pokusu."
+          "description": "Zkopírujte nejnovější hodnotu pending_requested_at ze senzoru limitu přetoků. U stejného požadavku počkejte alespoň 10 minut po prvním pokusu a 30 minut po každém dalším."
         },
         "slew_rate": {
           "name": "Rychlost změny (W/sec)",

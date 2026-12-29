@@ -80,6 +80,9 @@
     },
     "refresh_export_limit": {
       "service": "mdi:refresh"
+    },
+    "clear_unconfirmed_export_limit": {
+      "service": "mdi:clipboard-remove-outline"
     }
   },
   "entity": {
