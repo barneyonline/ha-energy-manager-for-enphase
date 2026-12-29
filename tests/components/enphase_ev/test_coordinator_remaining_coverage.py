@@ -37,6 +37,7 @@ from custom_components.enphase_ev.api import (
     InvalidPayloadError,
     OptionalEndpointUnavailable,
 )
+from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
 pytest.importorskip("homeassistant")
@@ -348,6 +349,33 @@ def test_grid_profile_failure_does_not_degrade_service(
     assert metrics["degraded_endpoint_families"] == []
     assert family not in metrics["degraded_services"]
     assert family not in metrics["endpoint_failure_details"]
+
+
+def test_dry_contact_failure_is_diagnostic_only(coordinator_factory) -> None:
+    coord = coordinator_factory()
+    family = "dry_contact_settings"
+    error = aiohttp.ClientResponseError(
+        _request_info(), (), status=500, message="Internal Server Error"
+    )
+    assert coord.note_endpoint_family_failure(family, error)
+
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    attrs = sensor.extra_state_attributes
+    assert attrs["degraded_services"] == []
+    assert attrs["degraded_endpoint_families"] == []
+    assert sensor.native_value == "ok"
+    detail = attrs["endpoint_failure_details"][family]
+    assert "Internal Server Error" in detail["reason"]
+    assert detail["retry_utc"] is not None
+
+    assert coord.note_endpoint_family_failure("battery_status", error)
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    assert sensor.native_value == "degraded"
+    assert sensor.extra_state_attributes["degraded_services"] == ["battery_status"]
+    assert sensor.extra_state_attributes["endpoint_failure_details"][family] == detail
+
+    coord.note_endpoint_family_success(family)
+    assert family not in coord.collect_site_metrics()["endpoint_failure_details"]
 
 
 def test_grid_mode_status_uses_fresh_cache_before_reporting_degraded(

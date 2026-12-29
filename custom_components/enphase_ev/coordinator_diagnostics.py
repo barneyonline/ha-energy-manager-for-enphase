@@ -56,7 +56,9 @@ _DEGRADED_SERVICE_REPAIR_ISSUES: tuple[tuple[str, str], ...] = (
 _DEGRADED_SERVICE_REPAIR_ISSUE_IDS = frozenset(
     issue_id for _flag_attr, issue_id in _DEGRADED_SERVICE_REPAIR_ISSUES
 )
-_NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES = frozenset(GRID_PROFILE_STATUS_FAMILIES)
+_NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES = frozenset(
+    (*GRID_PROFILE_STATUS_FAMILIES, "dry_contact_settings")
+)
 _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES = frozenset(
     {"inverter_parameter_telemetry"}
 )
@@ -85,9 +87,9 @@ def affects_service_status(
 
 
 def is_visible_endpoint_failure(family: str, error: object) -> bool:
-    """Identify endpoint failure details shown by Service Status."""
+    """Keep dry-contact failures visible even when Service Status is OK."""
     return (
-        family not in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
+        family not in GRID_PROFILE_STATUS_FAMILIES
         and isinstance(error, str)
         and bool(error)
     )
