@@ -354,3 +354,25 @@ async def test_duplicate_report_still_requires_valid_power(
     iq_gateway_power_reports[READINGS][index]["activePower"] = None
     with pytest.raises(ValueError):
         await reader.sample(read, BATTERY_SITE)
+
+
+async def test_inventory_latency_does_not_shift_energy_poll(
+    iq_gateway_power_reports, monkeypatch
+):
+    """Both caches use scheduled starts even if gateway latency varies."""
+    reader = PowerReader()
+    reports = iq_gateway_power_reports
+    reports[AGGREGATE].update(Max_energy=10000, ENC_agg_avail_energy=2550)
+    read = AsyncMock(side_effect=reports.__getitem__)
+    refresh = AsyncMock()
+    for start, latency, count in ((100, 0.5, 1), (105, 0.25, 1), (130, 0.1, 2)):
+        _advance_meter_timestamp(reports)
+        monkeypatch.setattr(
+            "custom_components.enphase_ev.api_client.local_power.time",
+            Mock(monotonic=lambda: start + latency, time=time.time),
+        )
+        await reader.sample(
+            read, BATTERY_SITE, started=start, refresh_inventory=refresh
+        )
+        assert refresh.await_count == count
+        assert sum(c.args == (AGGREGATE,) for c in read.await_args_list) == count

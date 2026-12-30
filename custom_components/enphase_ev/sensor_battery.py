@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 import math
@@ -13,7 +14,9 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.helpers.entity import EntityCategory
 
-from .availability import battery_deadline, family_deadline
+from .api_models import LiveStatusFrame
+from .availability import battery_deadline, deadline, expired, family_deadline
+from .local_battery_telemetry import BatteryReading, GatewayBatteries
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
 from .sensor_base import EnphaseSiteSensorEntity
@@ -124,7 +127,80 @@ class BatterySensorModel:
         return _type_device_info(self.coordinator, "encharge")
 
 
-class _EnphaseBatteryStorageBaseSensor(EnphaseSiteSensorEntity):
+class LocalBatterySensor(EnphaseSiteSensorEntity):
+    """Display fresh gateway measurements without changing control inputs."""
+
+    _live_measurement = True
+    _gateway_sample: GatewayBatteries | None = None
+    _local_battery_serial: str | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        runtime = getattr(self._coord, "live_status_runtime", None)
+        if self._live_measurement and runtime is not None:
+            self.async_on_remove(
+                runtime.subscribe_local_energy(self._on_gateway_sample)
+            )
+
+    def _on_gateway_sample(self, frame: LiveStatusFrame | None, interval: int) -> None:
+        sample = frame.gateway_batteries if frame else None
+        if self._gateway_sample == sample:
+            return
+        self._gateway_sample = sample
+        self._schedule_freshness_expiry()
+        self.async_write_ha_state()
+
+    def _selected_members(
+        self, sample: GatewayBatteries
+    ) -> Iterator[tuple[str, BatteryReading]]:
+        for serial, member in sample.members.items():
+            if (
+                self._local_battery_serial is None
+                or serial == self._local_battery_serial
+            ):
+                yield serial, member
+
+    def _gateway_deadline(self) -> datetime | None:
+        if self._gateway_sample is None:
+            return None
+        return deadline(
+            *(
+                member.reported_at
+                for _, member in self._selected_members(self._gateway_sample)
+            )
+        )
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        until = self._gateway_deadline()
+        cloud, key = super()._freshness_schedule()
+        if (
+            until
+            and not expired(until)
+            and (cloud is None or expired(cloud) or until < cloud)
+        ):
+            return until, until
+        return cloud, key
+
+    def _local_site(self) -> GatewayBatteries | None:
+        sample = self._gateway_sample
+        if (
+            sample is None
+            or expired(self._gateway_deadline())
+            or not _type_available(self._coord, "encharge")
+            or sample.members.keys() != set(self._coord.iter_battery_serials())
+        ):
+            return None
+        for serial, member in self._selected_members(sample):
+            snapshot = self._coord.battery_storage(serial) or {}
+            reported = _battery_snapshot_last_reported(snapshot)
+            if snapshot.get("excluded") is True or (
+                reported and reported > member.reported_at
+            ):
+                return None
+        return sample
+
+
+class _EnphaseBatteryStorageBaseSensor(LocalBatterySensor):
     _attr_has_entity_name = True
     _live_measurement = False
     _unrecorded_attributes = frozenset(
@@ -139,10 +215,15 @@ class _EnphaseBatteryStorageBaseSensor(EnphaseSiteSensorEntity):
         )
         self._coord = coord
         self._sn = str(serial)
+        self._local_battery_serial = self._sn
         self._model = BatterySensorModel(coord, self._sn)
         self._attr_unique_id = (
             f"{DOMAIN}_site_{coord.site_id}_battery_{self._sn}{unique_suffix}"
         )
+
+    def _local_member(self) -> BatteryReading | None:
+        sample = self._local_site()
+        return sample.members.get(self._sn) if sample else None
 
     def _snapshot(self) -> BatteryStorageSnapshot | None:
         return self._model.snapshot()
@@ -228,8 +309,18 @@ class EnphaseBatteryStorageChargeSensor(_EnphaseBatteryStorageBaseSensor):
     def name(self) -> str:
         return self._battery_label
 
+    def _local_charge(self) -> BatteryReading | None:
+        member = self._local_member()
+        return member if member and member.charge_pct is not None else None
+
+    @property
+    def available(self) -> bool:
+        return self._local_charge() is not None or super().available
+
     @property
     def native_value(self) -> Any:
+        if member := self._local_charge():
+            return member.charge_pct
         snapshot = self._snapshot() or {}
         value = snapshot.get("current_charge_pct")
         if value is None or isinstance(value, bool):
@@ -243,14 +334,68 @@ class EnphaseBatteryStorageChargeSensor(_EnphaseBatteryStorageBaseSensor):
     @property
     def extra_state_attributes(self) -> Any:
         snapshot = self._snapshot() or {}
-        sampled_at = self._model.reported_at
+        member = self._local_charge()
+        sampled_at = member.reported_at if member else self._model.reported_at
         return {
+            **({"source": "local_gateway"} if member else {}),
             "serial_number": snapshot.get("serial_number") or self._sn,
             "status": snapshot.get("status"),
             "sampled_at_utc": (
                 sampled_at.isoformat() if sampled_at is not None else None
             ),
         }
+
+
+def _led_status_value(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    try:
+        text = str(value).strip()
+    except Exception:  # noqa: BLE001
+        return None
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except Exception:  # noqa: BLE001
+        return None
+    if not math.isfinite(parsed) or not parsed.is_integer():
+        return None
+    return int(parsed)
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryDisplayStatus:
+    value: str
+    led: int | None
+    local_report: datetime | None = None
+
+
+def battery_display_status(
+    coord: EnphaseCoordinator,
+    member: BatteryReading | None,
+    snapshot: Mapping[str, object],
+) -> BatteryDisplayStatus:
+    """Keep device status and last-report diagnostics on the same evidence."""
+    led = _led_status_value(snapshot.get("led_status"))
+    cloud_fault = led == 7 or snapshot.get("status_normalized") == "error"
+    if cloud_fault and (member is None or not expired(battery_fault_deadline(coord))):
+        return BatteryDisplayStatus("error", led)
+    if member and member.led is not None and member.led in BATTERY_LED_STATUS_STATE_MAP:
+        value = BATTERY_LED_STATUS_STATE_MAP[member.led]
+        if member.led != 7 and member.watts:
+            value = "charging" if member.watts < 0 else "discharging"
+        return BatteryDisplayStatus(value, member.led, member.reported_at)
+    value = (
+        BATTERY_LED_STATUS_STATE_MAP.get(led, "unknown")
+        if led is not None
+        else "unknown"
+    )
+    return BatteryDisplayStatus(value, led)
 
 
 class EnphaseBatteryStorageStatusSensor(_EnphaseBatteryStorageBaseSensor):
@@ -266,41 +411,31 @@ class EnphaseBatteryStorageStatusSensor(_EnphaseBatteryStorageBaseSensor):
         super().__init__(coord, serial, "_status")
         self._attr_translation_placeholders = {"serial": self._sn}
 
-    @staticmethod
-    def _led_status_value(value: object) -> int | None:
-        if value is None or isinstance(value, bool):
-            return None
-        if isinstance(value, int):
-            return value
-        if isinstance(value, float):
-            return int(value) if value.is_integer() else None
-        try:
-            text = str(value).strip()
-        except Exception:  # noqa: BLE001
-            return None
-        if not text:
-            return None
-        try:
-            parsed = float(text)
-        except Exception:  # noqa: BLE001
-            return None
-        if not math.isfinite(parsed) or not parsed.is_integer():
-            return None
-        return int(parsed)
+    def _display_status(self) -> BatteryDisplayStatus:
+        return battery_display_status(
+            self._coord,
+            self._local_member(),
+            self._snapshot() or {},
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._display_status().local_report is not None or super().available
 
     @property
     def native_value(self) -> Any:
-        snapshot = self._snapshot() or {}
-        led_status = self._led_status_value(snapshot.get("led_status"))
-        return BATTERY_LED_STATUS_STATE_MAP.get(led_status, "unknown")  # type: ignore[arg-type]
+        return self._display_status().value
 
     @property
     def extra_state_attributes(self) -> Any:
-        snapshot = self._snapshot() or {}
-        attrs: dict[str, object] = {}
-        led_status = self._led_status_value(snapshot.get("led_status"))
-        if led_status is not None:
-            attrs["state"] = led_status
+        status = self._display_status()
+        attrs: dict[str, object] = (
+            {"state": status.led} if status.led is not None else {}
+        )
+        if status.local_report is not None:
+            attrs.update(
+                source="local_gateway", sampled_at_utc=status.local_report.isoformat()
+            )
         return attrs
 
 

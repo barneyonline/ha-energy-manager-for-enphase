@@ -12,6 +12,12 @@ import time
 from typing import Any
 
 from ..api_models import GatewayEnergy, LiveStatusFrame
+from ..local_battery_telemetry import (
+    BATTERY_CACHE_SECONDS,
+    BatteryInventory,
+    BatteryPower,
+    available_kwh,
+)
 from ..power_validation import valid_meter_number
 
 METERS = "/ivp/meters"
@@ -65,15 +71,17 @@ def _meter_ids(payload: Any, grid: bool) -> dict[str, int]:
     return ids
 
 
-def _battery_watts(payload: Any, expected: frozenset[str]) -> float:
+def _battery_power(payload: Any, expected: frozenset[str]) -> dict[str, BatteryPower]:
     devices = payload["devices:"]
-    if (
-        not expected
-        or len(devices) != len(expected)
-        or {d["serial_num"] for d in devices} != expected
-    ):
+    readings = {
+        device["serial_num"]: BatteryPower(
+            _number(device["real_power_mw"]), device.get("soc")
+        )
+        for device in devices
+    }
+    if not expected or len(devices) != len(expected) or readings.keys() != expected:
         raise ValueError
-    return math.fsum(_number(d["real_power_mw"]) for d in devices) / 1000
+    return readings
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -87,6 +95,8 @@ class PowerInventory:
 @dataclass(frozen=True, slots=True)
 class _CachedCharge:
     percent: int
+    energy_kwh: float | None
+    received_at: datetime
     expires_at: float
     roster: frozenset[str] = field(repr=False)
 
@@ -97,6 +107,7 @@ class PowerReader:
 
     meter_ids: dict[str, int] = field(default_factory=dict)
     rediscover_at: float = 0
+    battery_inventory: BatteryInventory = field(default_factory=BatteryInventory)
     charge: _CachedCharge | None = None
     last_timestamp: float = 0
     # Shared by consecutive samples from the same meter and battery roster.
@@ -113,11 +124,14 @@ class PowerReader:
         self,
         read: Callable[[str], Awaitable[Any]],
         inventory: PowerInventory,
+        *,
+        started: float | None = None,
+        refresh_inventory: Callable[[], Awaitable[None]] | None = None,
     ) -> LiveStatusFrame | None:
         fields, batteries = inventory.fields, inventory.batteries
         if batteries and "home_w" in fields and "battery_w" not in fields:
             raise ValueError
-        now = time.monotonic()
+        now = time.monotonic() if started is None else started
         needs_grid = bool(fields & {"grid_w", "home_w"})
         if now >= self.rediscover_at or needs_grid != (
             "net-consumption" in self.meter_ids
@@ -132,6 +146,7 @@ class PowerReader:
         roster_changed = self.charge is not None and batteries != self.charge.roster
         if roster_changed:
             self.epoch = object()
+        telemetry = None
         battery = charge = None
         if "battery_w" in fields:
             if self.charge is None or now >= self.charge.expires_at or roster_changed:
@@ -140,11 +155,20 @@ class PowerReader:
                     soc = _number(aggregate["agg_soc"])
                 if not 0 <= soc <= 100:
                     raise ValueError
-                self.charge = _CachedCharge(round(soc), now + 30, batteries)
+                self.charge = _CachedCharge(
+                    round(soc),
+                    available_kwh(aggregate),
+                    datetime.now(UTC),
+                    now + BATTERY_CACHE_SECONDS,
+                    batteries,
+                )
             charge = self.charge.percent
             devices = await read(BATTERIES)
             with _gateway_payload():
-                battery = _battery_watts(devices, batteries)
+                power_by_serial = _battery_power(devices, batteries)
+                battery = (
+                    math.fsum(row.milliwatts for row in power_by_serial.values()) / 1000
+                )
         payload = await read(READINGS)
         with _gateway_payload():
             readings = [
@@ -181,20 +205,31 @@ class PowerReader:
                 home = max(0.0, home)
             # Match a restored meter without storing the gateway serial or EIDs.
             identity = (self.gateway, production["eid"], net.get("eid"))
-            self.last_timestamp = stamp
-            return LiveStatusFrame(
-                solar,
-                home,
-                grid,
-                battery,
-                charge,
-                datetime.now(UTC),
-                gateway_energy=GatewayEnergy(
-                    stamp,
-                    self.epoch,
-                    _counter(production, "actEnergyDlvd"),
-                    _counter(net, "actEnergyDlvd"),
-                    _counter(net, "actEnergyRcvd"),
-                    hashlib.sha256(repr(identity).encode()).hexdigest(),
-                ),
+        received_at = datetime.now(UTC)
+        if battery is not None:
+            assert self.charge is not None
+            if refresh_inventory is not None and self.battery_inventory.begin_refresh(
+                batteries, now
+            ):
+                await refresh_inventory()
+            telemetry = self.battery_inventory.sample(
+                power_by_serial, self.charge.energy_kwh, self.charge.received_at
             )
+        self.last_timestamp = stamp
+        return LiveStatusFrame(
+            solar,
+            home,
+            grid,
+            battery,
+            charge,
+            received_at,
+            gateway_batteries=telemetry,
+            gateway_energy=GatewayEnergy(
+                stamp,
+                self.epoch,
+                _counter(production, "actEnergyDlvd"),
+                _counter(net, "actEnergyDlvd"),
+                _counter(net, "actEnergyRcvd"),
+                hashlib.sha256(repr(identity).encode()).hexdigest(),
+            ),
+        )

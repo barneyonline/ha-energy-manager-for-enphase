@@ -37,6 +37,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import DistanceConverter
 
 from .availability import battery_deadline, deadline
+from .local_battery_telemetry import GatewayBatteries
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
     battery_schedule_inventory,
@@ -97,6 +98,8 @@ from .sensor_base import EnphaseLiveStatusSensor
 from .live_status import PollingComparison
 from .sensor_inverter_array import setup_array_sensors
 from .sensor_battery import (
+    LocalBatterySensor,
+    battery_display_status,
     battery_fault_deadline,
     BATTERY_LED_STATUS_STATE_MAP as BATTERY_LED_STATUS_STATE_MAP,
     EnphaseBatteryStorageChargeSensor,
@@ -3991,7 +3994,7 @@ class EnphaseBatteryScheduleModeSensor(_BaseBatteryScheduleInventorySensor):
         return attrs
 
 
-class EnphaseBatteryAvailableEnergySensor(_SiteBaseEntity):
+class EnphaseBatteryAvailableEnergySensor(LocalBatterySensor):
     _uses_battery_reports = True
     _attr_translation_key = "battery_available_energy"
     _attr_device_class = SensorDeviceClass.ENERGY_STORAGE
@@ -4006,14 +4009,22 @@ class EnphaseBatteryAvailableEnergySensor(_SiteBaseEntity):
             type_key="encharge",
         )
 
+    def _local_energy_sample(self) -> GatewayBatteries | None:
+        sample = self._local_site()
+        return sample if sample and sample.energy_kwh is not None else None
+
     @property
     def available(self) -> bool:
+        if self._local_energy_sample():
+            return True
         if not super().available:
             return False
         return self.native_value is not None
 
     @property
     def native_value(self) -> Any:
+        if sample := self._local_energy_sample():
+            return sample.energy_kwh
         summary = self._coord.battery_status_summary
         value = summary.get("site_available_energy_kwh")
         if value is None:
@@ -4025,6 +4036,11 @@ class EnphaseBatteryAvailableEnergySensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> Any:
+        if sample := self._local_energy_sample():
+            return {
+                "source": "local_gateway",
+                "sampled_at_utc": sample.energy_received_at.isoformat(),
+            }
         sampled_at = self._coord.battery_charge_poll_received_at
         return {
             "sampled_at_utc": (
@@ -4076,8 +4092,19 @@ class EnphaseBatteryAvailablePowerSensor(_SiteBaseEntity):
         }
 
 
-class EnphaseBatteryLastReportedSensor(ReportDiagnostic):
+class EnphaseBatteryLastReportedSensor(LocalBatterySensor, ReportDiagnostic):
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        """Recheck cloud fault precedence independently of report validity."""
+        until, key = super()._freshness_schedule()
+        if until and self._local_site():
+            fault_until = battery_fault_deadline(self._coord)
+            if dt_util.utcnow() < fault_until < until:
+                return fault_until, fault_until
+        return until, key
+
     def _report_deadline(self) -> datetime | None:
+        if self._local_site():
+            return self._gateway_deadline()
         return battery_deadline(self._coord)
 
     _attr_translation_key = "battery_last_reported"
@@ -4098,6 +4125,8 @@ class EnphaseBatteryLastReportedSensor(ReportDiagnostic):
 
     @property
     def available(self) -> bool:
+        if self._local_site():
+            return True
         if not super().available:
             return False
         snapshot = _battery_last_reported_snapshot(self._coord)
@@ -4105,10 +4134,28 @@ class EnphaseBatteryLastReportedSensor(ReportDiagnostic):
 
     @property
     def native_value(self) -> Any:
+        if sample := self._local_site():
+            return sample.members[sample.latest_serial].reported_at
         return _battery_last_reported_snapshot(self._coord).get("latest_reported")
 
     @property
     def extra_state_attributes(self) -> Any:
+        if sample := self._local_site():
+            serial = sample.latest_serial
+            storage = self._coord.battery_storage(serial) or {}
+            return {
+                **self.report_attributes(),
+                "source": "local_gateway",
+                "latest_reported_device": {
+                    "serial_number": serial,
+                    "name": storage.get("name"),
+                    "status": battery_display_status(
+                        self._coord, sample.members[serial], storage
+                    ).value,
+                },
+                "without_last_report_count": 0,
+                "total_batteries": len(sample.members),
+            }
         snapshot = _battery_last_reported_snapshot(self._coord)
         return {
             **self.report_attributes(),
