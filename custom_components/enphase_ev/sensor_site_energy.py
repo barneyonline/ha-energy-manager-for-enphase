@@ -25,6 +25,7 @@ from homeassistant.util.unit_conversion import PowerConverter
 from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.util import dt as dt_util
 
+from .api_models import LiveStatusFrame
 from .availability import (
     deadline,
     expired,
@@ -54,6 +55,7 @@ from .energy import (
     LIFETIME_RESET_RATIO,
     SiteEnergyFlow,
 )
+from .local_energy import CHANNELS, LocalEnergy
 from .power_validation import (
     EXTREME_SITE_POWER_W,
     ExtremePowerValidator,
@@ -122,11 +124,17 @@ class _SiteEnergyRestoreData(SensorExtraStoredData):  # type: ignore[misc]
     composition_source_start_date: str | None
     composition_migration_checked: bool
     daily: DailyCheckpoint | None = None
+    local_energy: dict[str, Any] | None = None
     last_verified_utc: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
             **super().as_dict(),
+            **(
+                {"local_energy": self.local_energy}
+                if self.local_energy is not None
+                else {}
+            ),
             **({"daily": asdict(self.daily)} if self.daily else {}),
             "last_verified_utc": self.last_verified_utc,
             "composition_offset_kwh": self.composition_offset_kwh,
@@ -157,6 +165,7 @@ class _SiteEnergyRestoreData(SensorExtraStoredData):  # type: ignore[misc]
                 if sensor_restore is not None
                 else None
             ),
+            local_energy=data.get("local_energy"),
             last_verified_utc=data.get("last_verified_utc"),
             composition_offset_kwh=offset,
             composition_offset_reset_at=(
@@ -392,6 +401,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         self._composition_offset_kwh = 0.0
         self._composition_offset_reset_at: str | None = None
         self._composition_source_start_date: str | None = None
+        self._local_energy = LocalEnergy()
         self._continuity = DailyContinuity()
         self._daily_active = False
         self._restore_complete = False
@@ -428,6 +438,10 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
             self._verified_at = restored_data.get(
                 "last_verified_utc", self._verified_at
             )
+            if self._flow_key in CHANNELS:
+                self._local_energy.restore(
+                    restored_data.get("local_energy"), self._restored_value
+                )
             self._continuity.checkpoint = DailyCheckpoint.restore(
                 restored_data.get("daily"), self._restored_value
             )
@@ -456,6 +470,8 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         energy = getattr(self._coord, "energy", None)
         verified = self._valid_report(parse_gateway_timestamp(self._verified_at))
         self._verified_at = verified.isoformat() if verified is not None else None
+        if verified is not None and self._restored_value is not None:
+            self._local_energy.reconcile(self._restored_value, verified.timestamp())
         if isinstance(energy, EnergyManager) and self._last_source_value is not None:
             energy.restore_guard_report(
                 self._flow_key, verified, self._last_source_value
@@ -469,7 +485,23 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
         self._restore_complete = True
         self._process_energy_report()
+        display = getattr(self._coord, "live_status_runtime", None)
+        if display is not None and self._flow_key in CHANNELS:
+            self.async_on_remove(
+                display.subscribe_local_energy(self._handle_local_energy)
+            )
         self._schedule_freshness_expiry()
+
+    @callback
+    def _handle_local_energy(
+        self, frame: LiveStatusFrame | None, interval: int
+    ) -> None:
+        active = self._local_energy.active_timestamp is not None
+        self._local_energy.observe(
+            self._flow_key, frame, interval, self._restored_value
+        )
+        if active or self._local_energy.active_timestamp is not None:
+            self.async_write_ha_state()
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -671,6 +703,8 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
     @property
     def available(self) -> bool:
+        if self._local_energy.active_timestamp is not None:
+            return True
         if self._coord.last_success_utc is None and not bool(
             getattr(self._coord, "last_update_success", False)
         ):
@@ -700,6 +734,8 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
 
     @property
     def native_value(self) -> Any:
+        if self._local_energy.projected_kwh is not None:
+            return round(self._local_energy.projected_kwh, 6)
         return self._restored_value
 
     def _update_lifetime_total(self) -> None:
@@ -745,6 +781,7 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 assert previous is not None
                 value = round(previous, self._value_precision)
             elif decreased or new_reset:
+                self._local_energy = LocalEnergy()
                 self._continuity = DailyContinuity()
             if self._daily_active:
                 value = self._continuity.apply(
@@ -757,6 +794,10 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
                 checkpoint is not None and checkpoint.timestamp == report.timestamp()
             ):
                 self._verified_at = report.isoformat()
+                if self._flow_key in CHANNELS and (
+                    value != previous or report != verified
+                ):
+                    self._local_energy.reconcile(value, report.timestamp())
             self._restored_value = value
             # Keep the corresponding raw baseline independently for resets.
             self._last_source_value = self._raw_baseline_kwh(value)
@@ -769,7 +810,8 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
     def extra_restore_state_data(self) -> ExtraStoredData | None:
         sensor_restore = super().extra_restore_state_data
         return _SiteEnergyRestoreData(
-            native_value=sensor_restore.native_value,
+            native_value=self._restored_value,
+            local_energy=self._local_energy.checkpoint(),
             native_unit_of_measurement=sensor_restore.native_unit_of_measurement,
             composition_offset_kwh=self._composition_offset_kwh,
             composition_offset_reset_at=self._composition_offset_reset_at,
@@ -792,11 +834,6 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         parsed_sample_ts = _EnphaseSiteLifetimePowerSensor._parse_sample_timestamp(
             last_report_raw
         )
-        if parsed_sample_ts is not None:
-            attrs["sampled_at_utc"] = datetime.fromtimestamp(
-                parsed_sample_ts, tz=timezone.utc
-            ).isoformat()
-
         if (
             self._flow_key != "heat_pump"
             and parsed_sample_ts is not None
@@ -809,6 +846,20 @@ class EnphaseSiteEnergySensor(_SiteBaseEntity, RestoreSensor):  # type: ignore[m
         reset_at = data.get("last_reset_at") or self._restored_reset_at
         if reset_at:
             attrs["last_reset_at"] = reset_at
+
+        if (stamp := self._local_energy.active_timestamp) is not None:
+            attrs.pop("using_stale", None)
+            attrs["source"] = "local_gateway"
+            attrs["local_energy_estimated"] = CHANNELS[self._flow_key].estimated
+            attrs["last_verified_utc"] = self._verified_at
+            parsed_sample_ts = stamp
+        elif self._local_energy.projected_kwh is not None:
+            attrs["source"] = "held_local_total"
+            attrs["using_stale"] = True
+        if parsed_sample_ts is not None:
+            attrs["sampled_at_utc"] = datetime.fromtimestamp(
+                parsed_sample_ts, tz=timezone.utc
+            ).isoformat()
 
         if self._flow_key != "heat_pump":
             return attrs

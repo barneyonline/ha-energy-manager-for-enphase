@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 import math
+from typing import TypeGuard
 
 SITE_POWER_OUTLIER_MIN_W = 100_000
 SITE_POWER_OUTLIER_MIN_KWH = 5.0
@@ -12,6 +13,15 @@ SITE_POWER_OUTLIER_FLOW_RATIO = 0.15
 EXTREME_SITE_POWER_W = 1_000_000.0
 EXTREME_CONFIRM_MIN_RATIO = 0.5
 EXTREME_CONFIRM_MAX_RATIO = 2.0
+
+
+def valid_meter_number(value: object) -> TypeGuard[int | float]:
+    """Accept nonnegative JSON meter numbers within the exact integer range."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and 0 <= value < 2**53
+    )
 
 
 def _energy_delta_to_power_w(

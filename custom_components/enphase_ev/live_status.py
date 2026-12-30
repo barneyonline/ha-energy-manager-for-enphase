@@ -77,6 +77,9 @@ class LiveStatusRuntime:
     def __init__(self) -> None:
         self._required_fields = ALL_LIVE_FIELDS
         self._snapshot: LiveStatusFrame | None = None
+        self._energy_listeners: set[Callable[[LiveStatusFrame | None, int], None]] = (
+            set()
+        )
         self._local_power: LiveStatusFrame | None = None
         self.local_relay: LocalRelay | None = None
         self._relay_received_at = 0.0
@@ -223,6 +226,13 @@ class LiveStatusRuntime:
             if publish:
                 self._publish_relay_change()
 
+    def subscribe_local_energy(
+        self, listener: Callable[[LiveStatusFrame | None, int], None]
+    ) -> Callable[[], None]:
+        """Forward local samples and withdrawals independently of MQTT display."""
+        self._energy_listeners.add(listener)
+        return lambda: self._energy_listeners.discard(listener)
+
     def clear_local_power(self, *, publish: bool = True) -> None:
         """Release the local overlay and restore the next available source."""
         self._local_gateway = None
@@ -241,6 +251,8 @@ class LiveStatusRuntime:
         self._local_power = frame
         self._local_received_at = asyncio.get_running_loop().time()
         self._schedule_local_expiry()
+        for listener in tuple(self._energy_listeners):
+            listener(frame, self.local_power_interval)
         if not publish or self._diagnostic_display_active:
             return
         if self._unloading_platforms:

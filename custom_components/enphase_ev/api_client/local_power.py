@@ -6,11 +6,13 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+import hashlib
 import math
 import time
 from typing import Any
 
-from ..api_models import LiveStatusFrame
+from ..api_models import GatewayEnergy, LiveStatusFrame
+from ..power_validation import valid_meter_number
 
 METERS = "/ivp/meters"
 READINGS = "/ivp/meters/readings"
@@ -31,6 +33,12 @@ def _number(value: Any) -> float:
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError
     return float(value)
+
+
+def _counter(row: dict[str, Any], key: str) -> float | None:
+    """An unsupported direction must not invalidate other readings."""
+    value = row.get(key)
+    return float(value) if valid_meter_number(value) else None
 
 
 def _meter_ids(payload: Any, grid: bool) -> dict[str, int]:
@@ -91,11 +99,15 @@ class PowerReader:
     rediscover_at: float = 0
     charge: _CachedCharge | None = None
     last_timestamp: float = 0
+    # Shared by consecutive samples from the same meter and battery roster.
+    epoch: object = field(default_factory=object)
+    gateway: str = field(default="", repr=False)
 
     def invalidate(self) -> None:
         """Rediscover after errors without allowing a repeated meter timestamp."""
         self.rediscover_at = 0
         self.charge = None
+        self.epoch = object()
 
     async def sample(
         self,
@@ -112,9 +124,14 @@ class PowerReader:
         ):
             meters = await read(METERS)
             with _gateway_payload():
-                self.meter_ids = _meter_ids(meters, needs_grid)
+                ids = _meter_ids(meters, needs_grid)
+                if ids != self.meter_ids:
+                    self.epoch = object()
+                self.meter_ids = ids
             self.rediscover_at = now + 300
         roster_changed = self.charge is not None and batteries != self.charge.roster
+        if roster_changed:
+            self.epoch = object()
         battery = charge = None
         if "battery_w" in fields:
             if self.charge is None or now >= self.charge.expires_at or roster_changed:
@@ -136,13 +153,17 @@ class PowerReader:
                 if type(r["eid"]) is int and r["eid"] in self.meter_ids.values()
             ]
             stamps = {_number(r["timestamp"]) for r in readings}
-            values = {r["eid"]: _number(r["activePower"]) for r in readings}
+            rows = {r["eid"]: r for r in readings}
             if (
                 len(stamps) != 1
                 or len(readings) != len(self.meter_ids)
-                or len(values) != len(self.meter_ids)
+                or len(rows) != len(self.meter_ids)
             ):
                 raise ValueError
+            production = rows[self.meter_ids["production"]]
+            net = rows[self.meter_ids["net-consumption"]] if needs_grid else {}
+            solar = _number(production["activePower"])
+            grid = _number(net["activePower"]) if needs_grid else None
             stamp = stamps.pop()
             # Gateway clocks may lag HA. Require recent AND advancing measurements.
             if stamp < self.last_timestamp or not -5 <= time.time() - stamp <= 60:
@@ -151,8 +172,6 @@ class PowerReader:
                 if roster_changed:
                     raise ValueError
                 return None
-            solar = values[self.meter_ids["production"]]
-            grid = values[self.meter_ids["net-consumption"]] if needs_grid else None
             home = None
             if "home_w" in fields:
                 assert grid is not None
@@ -160,7 +179,22 @@ class PowerReader:
                 if home < -50:
                     raise ValueError
                 home = max(0.0, home)
+            # Match a restored meter without storing the gateway serial or EIDs.
+            identity = (self.gateway, production["eid"], net.get("eid"))
             self.last_timestamp = stamp
             return LiveStatusFrame(
-                solar, home, grid, battery, charge, datetime.now(UTC)
+                solar,
+                home,
+                grid,
+                battery,
+                charge,
+                datetime.now(UTC),
+                gateway_energy=GatewayEnergy(
+                    stamp,
+                    self.epoch,
+                    _counter(production, "actEnergyDlvd"),
+                    _counter(net, "actEnergyDlvd"),
+                    _counter(net, "actEnergyRcvd"),
+                    hashlib.sha256(repr(identity).encode()).hexdigest(),
+                ),
             )
