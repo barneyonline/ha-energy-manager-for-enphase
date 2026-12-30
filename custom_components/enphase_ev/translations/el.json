@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Απόθεμα μπαταρίας",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Εφεδρεία στο Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Ρυθμισμένη εφεδρεία"
+          },
           "control_update_status": {
             "name": "Κατάσταση αιτήματος",
             "state": {
-              "enphase_reported_success": "Η Enphase ανέφερε επιτυχή ολοκλήρωση"
+              "enphase_reported_success": "Η Enphase ανέφερε επιτυχή ολοκλήρωση",
+              "locally_confirmed": "Επιβεβαιώθηκε τοπικά"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Τοπική επιβεβαίωση"
+          },
+          "reserve_source": {
+            "name": "Πηγή τιμής εφεδρείας",
+            "state": {
+              "battery_config": "Ρυθμίσεις Enphase",
+              "local_gateway": "Τοπική πύλη"
             }
           }
         }

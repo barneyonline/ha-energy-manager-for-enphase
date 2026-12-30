@@ -75,6 +75,10 @@ class ControlUpdates:
         self.held_by: dict[tuple[str, str | None], ControlUpdate] = {}
         self._grid_enable_unconfirmed = False
 
+    def owner_for(self, key: tuple[str, str | None]) -> ControlUpdate | None:
+        """A related control can own the current request and its readback."""
+        return self.held_by.get(key) or self.updates.get(key)
+
     @property
     def pending_controls(self) -> set[str]:
         """Identify controls still awaiting cloud confirmation."""
@@ -137,7 +141,7 @@ class ControlUpdates:
                 disabling_grid_charge=_disabling_grid_charge(control, requested),
             )
         key = (control, serial)
-        previous = self.held_by.get(key) or self.updates.get(key)
+        previous = self.owner_for(key)
         for other_key, older in self.updates.items():
             if (
                 other_key != key
@@ -275,7 +279,7 @@ class ControlUpdates:
         require_submission_complete: bool = False,
     ) -> bool:
         """Reject reads predating the current request or its acknowledgement."""
-        owner = self.held_by.get(key) or self.updates.get(key)
+        owner = self.owner_for(key)
         if require_submission_complete and owner and owner.submitting:
             return False
         return (owner.read_token if owner else None) is tokens.get(key)
@@ -299,7 +303,7 @@ class ControlUpdates:
         """Return whether publication is warranted. Batch reads defer it to the caller."""
         key = (control, serial)
         update = self.updates.get(key)
-        owner = self.held_by.get(key) or update
+        owner = self.owner_for(key)
         if not self.read_is_current(key, tokens):
             return False
         self.record_confirmed_values(key, values)
@@ -328,7 +332,7 @@ class ControlUpdates:
         self, control: str, field: str, fallback: Any, serial: str | None = None
     ) -> Any:
         key = (control, serial)
-        update = self.held_by.get(key) or self.updates.get(key)
+        update = self.owner_for(key)
         if update is None or (update.status == "confirmed" and key not in self.held_by):
             return fallback
         return self.values.get((control, serial), {}).get(field, fallback)
@@ -341,7 +345,7 @@ class ControlUpdates:
         confirmed: dict[str, object],
     ) -> None:
         key = (control, serial)
-        previous = self.held_by.get(key) or self.updates.get(key)
+        previous = self.owner_for(key)
         if previous is None or (
             previous.status == "confirmed" and key not in self.held_by
         ):

@@ -752,3 +752,70 @@ async def test_reserve_ack_rechecks_only_healthy_profile_sources(coordinator_fac
     coord.client.storm_guard_profile.assert_awaited_once()
     assert coord._battery_backup_percentage == 30
     assert not runtime.storm_guard_refresh_due()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mqtt", [True, False])
+async def test_local_reserve_confirmed_while_cloud_waits(coordinator_factory, mqtt):
+    """Only reads begun after submission can confirm the pending cloud write."""
+    from custom_components.enphase_ev.local_reserve import LocalReserve, ReserveReading
+
+    coord = coordinator_factory()
+    _prime_reserve_writer(coord)
+    coord._battery_supports_mqtt = mqtt
+    coord._battery_show_battery_backup_percentage = True
+    gateway = SimpleNamespace(
+        reserve_scope=lambda _: ("gateway", 0),
+        read_reserve=AsyncMock(return_value=ReserveReading(21, 21)),
+    )
+    number = BatteryReserveNumber(coord)
+    number._local = local = LocalReserve(coord, gateway)
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    submit = asyncio.Event()
+
+    async def write(*args, **kwargs):
+        entered.set()
+        await submit.wait()
+        if mqtt:
+            kwargs["on_submitted"]()
+            await release.wait()
+            return BatteryReserveWriteOutcome.NEEDS_READBACK
+        return {}
+
+    if mqtt:
+        coord.client.set_battery_reserve_confirmed = AsyncMock(side_effect=write)
+    else:
+        coord.client.set_battery_settings_compat.side_effect = write
+        coord.async_request_refresh.side_effect = release.wait
+    task = asyncio.create_task(number.async_set_native_value(21))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        start = time.monotonic()
+        await local.poll(start, MagicMock())
+        assert not number.extra_state_attributes["locally_confirmed"]
+        submit.set()
+        async with asyncio.timeout(3):
+            while not coord.battery_profile_pending:
+                await asyncio.sleep(0)
+        assert not number.extra_state_attributes["locally_confirmed"]
+        await local.poll(start + 5, MagicMock())
+        assert not task.done()
+        assert (
+            number.extra_state_attributes["control_update_status"]
+            == "locally_confirmed"
+        )
+        assert number.extra_state_attributes["pending"]
+        assert number.native_value == 21
+        update = coord.control_updates.updates[("battery_reserve", None)]
+        update.status = "unconfirmed"
+        await local.poll(start + 10, MagicMock())
+        assert gateway.read_reserve.await_count == 2
+        await local.poll(start + 35, MagicMock())
+        assert gateway.read_reserve.await_count == 3
+        assert number.extra_state_attributes["locally_confirmed"]
+        assert number.extra_state_attributes["control_update_status"] == "unconfirmed"
+    finally:
+        submit.set()
+        release.set()
+        await task

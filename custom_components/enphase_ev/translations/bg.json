@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Резервна батерия",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Резерв в Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Зададен резерв"
+          },
           "control_update_status": {
             "name": "Състояние на заявката",
             "state": {
-              "enphase_reported_success": "Enphase съобщи за успешно изпълнение"
+              "enphase_reported_success": "Enphase съобщи за успешно изпълнение",
+              "locally_confirmed": "Потвърдено локално"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Локално потвърждение"
+          },
+          "reserve_source": {
+            "name": "Източник на резерва",
+            "state": {
+              "battery_config": "Настройки на Enphase",
+              "local_gateway": "Локален шлюз"
             }
           }
         }

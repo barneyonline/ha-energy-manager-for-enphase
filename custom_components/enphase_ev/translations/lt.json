@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Baterijos rezervas",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Rezervas „Enphase“ sistemoje"
+          },
+          "configured_reserve_percentage": {
+            "name": "Nustatytas rezervas"
+          },
           "control_update_status": {
             "name": "Užklausos būsena",
             "state": {
-              "enphase_reported_success": "„Enphase“ pranešė, kad pakeitimas pavyko"
+              "enphase_reported_success": "„Enphase“ pranešė, kad pakeitimas pavyko",
+              "locally_confirmed": "Patvirtinta vietoje"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Vietinis patvirtinimas"
+          },
+          "reserve_source": {
+            "name": "Rezervo šaltinis",
+            "state": {
+              "battery_config": "„Enphase“ nustatymai",
+              "local_gateway": "Vietinis šliuzas"
             }
           }
         }

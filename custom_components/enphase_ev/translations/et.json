@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Aku reserv",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Reserv Enphase’is"
+          },
+          "configured_reserve_percentage": {
+            "name": "Seadistatud reserv"
+          },
           "control_update_status": {
             "name": "Taotluse olek",
             "state": {
-              "enphase_reported_success": "Enphase teatas õnnestumisest"
+              "enphase_reported_success": "Enphase teatas õnnestumisest",
+              "locally_confirmed": "Kohapeal kinnitatud"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Kohalik kinnitus"
+          },
+          "reserve_source": {
+            "name": "Reservi allikas",
+            "state": {
+              "battery_config": "Enphase’i seaded",
+              "local_gateway": "Kohalik lüüs"
             }
           }
         }

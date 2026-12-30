@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Rezerva baterie",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Rezerva v Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Nastavená rezerva"
+          },
           "control_update_status": {
             "name": "Stav požadavku",
             "state": {
-              "enphase_reported_success": "Enphase oznámil úspěšné provedení"
+              "enphase_reported_success": "Enphase oznámil úspěšné provedení",
+              "locally_confirmed": "Potvrzeno místně"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Místní potvrzení"
+          },
+          "reserve_source": {
+            "name": "Zdroj rezervy",
+            "state": {
+              "battery_config": "Nastavení Enphase",
+              "local_gateway": "Místní brána"
             }
           }
         }

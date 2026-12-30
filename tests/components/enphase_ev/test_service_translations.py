@@ -1166,6 +1166,21 @@ def test_battery_profile_strings_localized_for_non_english_locales() -> None:
         assert _at_path(data, acknowledgement_path) != _at_path(
             en_data, acknowledgement_path
         )
+        prefix = "entity.number.battery_reserve.state_attributes."
+        for suffix in (
+            "control_update_status.state.locally_confirmed",
+            "configured_reserve_percentage.name",
+            "cloud_reserve_percentage.name",
+            "locally_confirmed.name",
+            "reserve_source.name",
+            "reserve_source.state.local_gateway",
+            "reserve_source.state.battery_config",
+        ):
+            label = _at_path(data, prefix + suffix)
+            assert label.strip() and label != _at_path(en_data, prefix + suffix), (
+                name,
+                suffix,
+            )
         rejection_path = (
             "issues.battery_profile_pending.fix_flow.step.rejected.description"
         )

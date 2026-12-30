@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Reserva de batería",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Reserva en Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Reserva configurada"
+          },
           "control_update_status": {
             "name": "Estado de la solicitud",
             "state": {
-              "enphase_reported_success": "Enphase informó de que el cambio se realizó correctamente"
+              "enphase_reported_success": "Enphase informó de que el cambio se realizó correctamente",
+              "locally_confirmed": "Confirmado localmente"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Confirmación local"
+          },
+          "reserve_source": {
+            "name": "Origen de la reserva",
+            "state": {
+              "battery_config": "Configuración de Enphase",
+              "local_gateway": "Puerta de enlace local"
             }
           }
         }

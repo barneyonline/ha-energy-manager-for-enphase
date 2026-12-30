@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 from enum import StrEnum
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 import re
 import time
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -16,7 +17,8 @@ from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
 from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
 from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
-from .api_client.local_power import PowerInventory, PowerReader
+from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
+from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime
 from homeassistant.helpers.storage import Store
 from .const import BatteryOverride, OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
@@ -78,6 +80,7 @@ class LocalGateway:
         self._meter_gateway: str | None = None
         self._meter_timestamp = 0.0
         self._power_retry = 0.0
+        self._reserve_retry = 0.0
         self._owner = surface.OwnerCredential()
         self._scope: GatewayScope | None = None
         self._next = 0.0
@@ -130,6 +133,7 @@ class LocalGateway:
 
             self._mint_after = restored_deadline("owner", self._mint_after)
             self._power_retry = restored_deadline("power", self._power_retry)
+            self._reserve_retry = restored_deadline("reserve", self._reserve_retry)
             self._device_after = restored_deadline("device", self._device_after)
             if type(saved.get("failures")) is int and valid_deadline(saved.get("next")):
                 self._failures = max(0, int(saved["failures"]))
@@ -146,6 +150,7 @@ class LocalGateway:
                         "owner": self._mint_after + offset,
                         "device": self._device_after + offset,
                         "power": self._power_retry + offset,
+                        "reserve": self._reserve_retry + offset,
                     }
                 )
             except OSError:
@@ -262,14 +267,14 @@ class LocalGateway:
         if self._next > time.monotonic():
             await self._save_deadlines()
 
-    def _retire(self, task: asyncio.Task[None]) -> None:
+    def retire_observation(self, task: asyncio.Task[None]) -> None:
         self._retiring.add(task)
         task.add_done_callback(self._retiring.discard)
         task.cancel()
 
     def clear(self, *, preserve_schedule: bool = False) -> None:
         if self._power_task is not None:
-            self._retire(self._power_task)
+            self.retire_observation(self._power_task)
             self._power_task = None
             assert self._display is not None
             self._display.clear_local_power()
@@ -277,7 +282,7 @@ class LocalGateway:
             self._power_status = "waiting"
             self._power_success = None
         if self._task is not None:
-            self._retire(self._task)
+            self.retire_observation(self._task)
             self._task = None
         self._owner = surface.OwnerCredential()
         self._renewal = "idle"
@@ -410,12 +415,62 @@ class LocalGateway:
             self._display.clear_local_power()
             self._power_status = "unavailable"
 
-    async def _power_response(
-        self, response: surface.GatewayResponse, owner: surface.OwnerCredential
+    @asynccontextmanager
+    async def _optional_reader(
+        self,
+        client: EnphaseEVClient,
+        owner: surface.OwnerCredential,
+        authorize: Callable[[], None],
+        *,
+        power_display: LiveStatusRuntime | None = None,
+    ) -> AsyncIterator[Callable[[str], Awaitable[object]]]:
+        """Share the pinned transport and validate identity around every sample."""
+        rejection: surface.GatewayResponse | None = None
+
+        async def check(response: surface.GatewayResponse) -> None:
+            nonlocal rejection
+            if response.denied or response.retry_after:
+                rejection = response
+                raise ValueError
+
+        try:
+            authorize()
+            assert self._fingerprint
+            pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
+            async with asyncio.timeout(4), client.gateway_session(
+                guarded=True
+            ) as session:
+                gateway = surface.PinnedGateway(session, pin, check)
+                yield lambda path: gateway.read_json(path, owner.token, authorize)
+            authorize()
+        except (OSError, aiohttp.ClientError, ValueError):
+            if power_display is not None:
+                power_display.clear_local_power()
+                self._power_status = "unavailable"
+            raise
+        finally:
+            # Release the response and withdraw failed power before storage I/O.
+            if rejection is not None:
+                await self._optional_response(
+                    rejection,
+                    owner,
+                    resource="power" if power_display is not None else "reserve",
+                )
+
+    async def _optional_response(
+        self,
+        response: surface.GatewayResponse,
+        owner: surface.OwnerCredential,
+        *,
+        resource: Literal["power", "reserve"],
     ) -> None:
-        """A forbidden optional meter does not revoke access to export settings."""
+        """Keep access denials scoped to the optional reader that received them."""
         if response.status == 403:
-            self._power_retry = time.monotonic() + max(300, response.retry_after or 0)
+            retry = time.monotonic() + max(300, response.retry_after or 0)
+            if resource == "power":
+                self._power_retry = retry
+            else:
+                self._reserve_retry = retry
             await self._save_deadlines()
             return
         await self._device_response(response, current_owner=owner is self._owner)
@@ -448,9 +503,6 @@ class LocalGateway:
                 )
             )
 
-        assert self._fingerprint is not None
-        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
-
         def power_inventory() -> PowerInventory:
             return PowerInventory(
                 fields=display.local_power_fields,
@@ -466,15 +518,6 @@ class LocalGateway:
             inventory = power_inventory()
             owner = self._owner
 
-            rejection: surface.GatewayResponse | None = None
-
-            async def check_response(response: surface.GatewayResponse) -> None:
-                # Persist cooldowns only after leaving the network timeout.
-                nonlocal rejection
-                if response.denied or response.retry_after:
-                    rejection = response
-                    raise ValueError
-
             def authorize() -> None:
                 if (
                     not current()
@@ -487,29 +530,15 @@ class LocalGateway:
                     raise ValueError
 
             try:
-                authorize()
-                async with asyncio.timeout(4), client.gateway_session(
-                    guarded=True
-                ) as session:
-                    gateway = surface.PinnedGateway(
-                        session,
-                        pin,
-                        check_response,
-                    )
-                    frame = await reader.sample(
-                        lambda path: gateway.read_json(path, owner.token, authorize),
-                        inventory,
-                    )
-                authorize()
+                async with self._optional_reader(
+                    client, owner, authorize, power_display=display
+                ) as read:
+                    frame = await reader.sample(read, inventory)
             except (
                 OSError,
                 aiohttp.ClientError,
                 ValueError,
             ):
-                display.clear_local_power()
-                self._power_status = "unavailable"
-                if rejection is not None:
-                    await self._power_response(rejection, owner)
                 # Invalidated credentials are renewed by the existing gateway cycle.
                 if not self._owner.usable:
                     return
@@ -776,6 +805,46 @@ class LocalGateway:
             return LocalWriteResult.MISMATCH
         self._write_outcome = "confirmed"
         return LocalWriteResult.CONFIRMED
+
+    def reserve_scope(self, coord: EnphaseCoordinator) -> GatewayScope | None:
+        """Bind local reserve to the paired, unambiguous IQ Gateway."""
+        scope = self._scope
+        entry = coord.config_entry
+        if (
+            scope
+            and coord.runtime_active
+            and entry
+            and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+            and entry.options.get(OPT_LOCAL_GATEWAY_PIN) == self._fingerprint
+            and self._fingerprint
+            and coord.client.credential_revision == scope.revision
+            and self._owner.serial == scope.serial
+            and self._owner.usable
+            and coord.inventory_view.verified_primary_gateway_identity(
+                require_single=True
+            )
+            == (scope.serial, False)
+        ):
+            return scope
+        return None
+
+    async def read_reserve(
+        self, coord: EnphaseCoordinator, scope: GatewayScope
+    ) -> ReserveReading:
+        """Read only SecCtrl, reusing the pinned session and owner renewal cycle."""
+        owner = self._owner
+
+        def guard() -> None:
+            if (
+                self.reserve_scope(coord) != scope
+                or self._owner is not owner
+                or time.monotonic() < max(self._device_after, self._reserve_retry)
+            ):
+                raise ValueError
+
+        async with self._optional_reader(coord.client, owner, guard) as read:
+            controller = await read(AGGREGATE)
+        return ReserveReading.parse(controller)
 
     async def battery_scheduler(
         self,

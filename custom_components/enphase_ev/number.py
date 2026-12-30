@@ -39,6 +39,7 @@ from .runtime_helpers import (
     inventory_type_available as _type_available,
     inventory_type_device_info as _type_device_info,
 )
+from .local_reserve import LocalReserve, ReserveReading, reserve_update
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
 from .serial_entity_metadata import CHARGER_NUMBER_UNIQUE_SUFFIXES
 from .tariff import tariff_rate_sensor_specs
@@ -349,6 +350,14 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
         super().__init__(coord)
         self._coord = coord
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_battery_reserve"
+        self._local: LocalReserve | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        runtime = getattr(self._coord, "export_limit_runtime", None)
+        self._local = getattr(runtime, "local_reserve", None)
+        if self._local:
+            self.async_on_remove(self._local.subscribe(self.async_write_ha_state))
 
     @property
     def available(self) -> bool:
@@ -362,7 +371,16 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
         )
 
     @property
+    def _local_reading(self) -> ReserveReading | None:
+        return self._local.reading if self._local else None
+
+    @property
     def native_value(self) -> float | None:
+        if reading := self._local_reading:
+            return reading.adjusted
+        return self._cloud_reserve()
+
+    def _cloud_reserve(self) -> float | None:
         value = current_control_value(
             self._coord,
             "battery_reserve",
@@ -387,26 +405,37 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
 
     async def async_set_native_value(self, value: float) -> None:
         reserve = int(value)
-        if self.native_value == reserve:
+        reading = self._local_reading
+        if self._cloud_reserve() == reserve and (
+            not reading or reading.configured == reserve
+        ):
             return
         await self._coord.async_set_battery_reserve(reserve)
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         """Keep cloud configuration and outstanding intent distinguishable."""
-        runtime = getattr(self._coord, "control_updates", None)
-        key = ("battery_reserve", None)
-        update = (
-            runtime.held_by.get(key) or runtime.updates.get(key) if runtime else None
-        )
+        update = reserve_update(self._coord)
         backend_pending = getattr(
             self._coord, "_battery_backend_profile_update_pending", None
         )
         enphase_reported_success = bool(
             update and update.status == "confirmed" and update.enphase_reported_success
         )
+        reading, local_confirmed = (
+            self._local.snapshot(update) if self._local else (None, False)
+        )
         return {
-            "reserve_source": "battery_config",
+            "reserve_source": "local_gateway" if reading else "battery_config",
+            **(
+                {
+                    "configured_reserve_percentage": reading.configured,
+                    "cloud_reserve_percentage": self._cloud_reserve(),
+                    "locally_confirmed": local_confirmed,
+                }
+                if reading
+                else {}
+            ),
             "pending": bool(
                 self._coord.battery_profile_pending
                 or (
@@ -426,9 +455,13 @@ class BatteryReserveNumber(CoordinatorEntity, NumberEntity):  # type: ignore[mis
             "backend_pending": backend_pending,
             "requested_reserve_percentage": self._coord.battery_pending_backup_percentage,
             "control_update_status": (
-                "enphase_reported_success"
-                if enphase_reported_success
-                else update.status if update else "idle"
+                "locally_confirmed"
+                if local_confirmed and update and update.status == "pending"
+                else (
+                    "enphase_reported_success"
+                    if enphase_reported_success
+                    else update.status if update else "idle"
+                )
             ),
         }
 

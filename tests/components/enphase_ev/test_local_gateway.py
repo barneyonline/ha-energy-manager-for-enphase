@@ -723,7 +723,7 @@ async def test_reload_respects_retry_after(hass, http, origin):
         await g.read(SERIAL, http.client)
     saved = store.async_save.call_args.args[0]
     assert saved[origin] > time.time() + 590
-    assert set(saved) == {"owner", "device", "failures", "next", "power"}
+    assert set(saved) == {"owner", "device", "failures", "next", "power", "reserve"}
     store.async_load.return_value = saved
     replacement = LocalGateway(PIN)
     await replacement.restore_deadlines(store)
@@ -2183,6 +2183,7 @@ async def test_iq_gateway_power_denial_recovery(iq_gateway_power_monitor, http):
 
     async def save_after_release():
         failure.__aexit__.assert_awaited_once()
+        assert monitor.gateway._power_status == "unavailable"
 
     monitor.gateway._save_deadlines = AsyncMock(side_effect=save_after_release)
     assert await monitor.advance() > 290
@@ -2203,15 +2204,21 @@ async def test_gateway_power_denial_is_scoped_and_persisted():
     await gateway.restore_deadlines(store)
     previous = gateway._owner
     gateway._owner = parse_owner_token(owner(), SERIAL)
-    await gateway._power_response(GatewayResponse(401, None), previous)
+    await gateway._optional_response(
+        GatewayResponse(401, None), previous, resource="power"
+    )
     assert gateway._owner.usable
-    await gateway._power_response(GatewayResponse(403, 900), gateway._owner)
+    await gateway._optional_response(
+        GatewayResponse(403, 900), gateway._owner, resource="power"
+    )
     store.async_load.return_value = store.async_save.await_args.args[0]
     restored = LocalGateway(PIN)
     await restored.restore_deadlines(store)
     assert restored._power_retry > time.monotonic() + 890
     assert restored._device_after < time.monotonic()
-    await gateway._power_response(GatewayResponse(401, 600), previous)
+    await gateway._optional_response(
+        GatewayResponse(401, 600), previous, resource="power"
+    )
     assert gateway._owner.usable
     assert gateway._device_after > time.monotonic() + 590
     assert store.async_save.await_args.args[0]["device"] > time.time() + 590
@@ -2227,3 +2234,272 @@ def test_iq_gateway_complete_household_balance():
     assert view.supports_local_power(
         SERIAL, frozenset({"home_w", "grid_w", "solar_w", "battery_w"})
     )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {},
+        {"configured_backup_soc": 20, "adjusted_backup_soc": True},
+        {"configured_backup_soc": "20", "adjusted_backup_soc": 20},
+        {"configured_backup_soc": 101, "adjusted_backup_soc": 20},
+        {"configured_backup_soc": 0, "adjusted_backup_soc": float("nan")},
+    ],
+)
+def test_invalid_local_reserve(payload):
+    from custom_components.enphase_ev.local_reserve import ReserveReading
+
+    with pytest.raises(ValueError):
+        ReserveReading.parse(payload)
+
+
+@pytest.fixture
+async def reserve_site(hass, config_entry, coordinator_factory):
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+    from custom_components.enphase_ev.number import BatteryReserveNumber
+
+    device = await _prepared_gateway(hass)
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    coord.client = device.client
+    coord._battery_backup_percentage = 20
+    coord.async_set_battery_reserve = AsyncMock()
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={OPT_LOCAL_GATEWAY_ENABLED: True, OPT_LOCAL_GATEWAY_PIN: PIN},
+    )
+    with patch(
+        "custom_components.enphase_ev.export_limit_runtime.LocalGateway",
+        return_value=device.gateway,
+    ):
+        coord.export_limit_runtime = ExportLimitRuntime(coord)
+    entity = BatteryReserveNumber(coord)
+    entity.hass = hass
+    entity.async_write_ha_state = Mock()
+    get = device.session.get
+    get.reset_mock()
+
+    with patch.object(
+        type(coord.inventory_view),
+        "verified_primary_gateway_identity",
+        return_value=(SERIAL, False),
+    ) as identity:
+        try:
+            yield coord, entity, device, identity
+        finally:
+            entity._call_on_remove_callbacks()
+            await device.gateway.drain()
+
+
+def _reserve_response(configured, adjusted):
+    return response(
+        json.dumps(
+            {
+                "configured_backup_soc": configured,
+                "adjusted_backup_soc": adjusted,
+                "ENC_agg_backup_energy": configured * 100,
+                "Max_energy": 10000,
+            }
+        )
+    )
+
+
+async def _start_reserve_monitor(entity):
+    """Wait for the first read attempt, including a denied response."""
+    await entity.async_added_to_hass()
+    local = entity._local
+    async with asyncio.timeout(3):
+        while local._last_read_started_at == float("-inf"):
+            await asyncio.sleep(0)
+    return local
+
+
+@pytest.mark.parametrize(
+    ("cloud", "configured", "adjusted", "expect_write"),
+    [
+        (20, 20, 20, False),
+        (20, 20, 21, False),
+        (21, 20, 20, True),
+        (20, 21, 20, True),
+        (20, 21, 21, True),
+    ],
+)
+async def test_reserve_noop_requires_both_sources(
+    reserve_site, cloud, configured, adjusted, expect_write
+):
+    coord, entity, device, _ = reserve_site
+    coord._battery_backup_percentage = cloud
+    device.session.get.side_effect = [_reserve_response(configured, adjusted)]
+    await _start_reserve_monitor(entity)
+    assert entity.native_value == adjusted
+    await entity.async_set_native_value(20)
+    if expect_write:
+        coord.async_set_battery_reserve.assert_awaited_once_with(20)
+    else:
+        coord.async_set_battery_reserve.assert_not_awaited()
+    device.session.post.assert_not_called()
+
+
+async def test_reserve_waits_for_configured_and_adjusted_match(reserve_site):
+    from custom_components.enphase_ev.control_updates import ControlUpdate
+
+    coord, entity, device, _ = reserve_site
+    get = device.session.get
+
+    get.side_effect = [
+        _reserve_response(20, 20),
+        _reserve_response(21, 20),
+        _reserve_response(21, 21),
+    ]
+    local = await _start_reserve_monitor(entity)
+    assert local.reading == (20, 20)
+    assert entity.extra_state_attributes["reserve_source"] == "local_gateway"
+    assert get.call_args.args[0].endswith("/ivp/ensemble/secctrl")
+    assert get.call_args.kwargs["allow_redirects"] is False
+    assert isinstance(get.call_args.kwargs["ssl"], aiohttp.Fingerprint)
+    start = local._last_read_started_at
+    publish = entity.async_write_ha_state
+    await local.poll(start + 5, publish)
+    get.assert_called_once()
+    await entity.async_set_native_value(21)
+    coord.async_set_battery_reserve.assert_awaited_once_with(21)
+    key = ("battery_reserve", None)
+    update = ControlUpdate(
+        "battery_profile", {"reserve": 21}, start + 6, submitting=False
+    )
+    coord.control_updates.updates[key] = update
+    await local.poll(start + 10, publish)
+    assert entity.native_value == 20
+    assert not entity.extra_state_attributes["locally_confirmed"]
+    await local.poll(start + 15, publish)
+    assert entity.native_value == 21
+    attrs = entity.extra_state_attributes
+    assert attrs["locally_confirmed"] and attrs["pending"]
+    assert attrs["control_update_status"] == "locally_confirmed"
+    assert attrs["cloud_reserve_percentage"] == 20
+    assert update.status == "pending"
+    update.status = "confirmed"
+    coord._battery_backup_percentage = 21
+    assert entity.extra_state_attributes["control_update_status"] == "confirmed"
+    await local.poll(start + 20, publish)
+    assert get.call_count == 3
+    device.session.post.assert_not_called()
+
+
+async def test_profile_restore_supersedes_previous_reserve_confirmation(reserve_site):
+    from custom_components.enphase_ev.control_updates import ControlUpdate
+
+    coord, entity, device, _ = reserve_site
+    coord._battery_backup_percentage = 21
+    device.session.get.side_effect = [
+        _reserve_response(21, 21),
+        _reserve_response(20, 20),
+    ]
+    key = ("battery_reserve", None)
+    update = ControlUpdate(
+        "battery_profile",
+        {"reserve": 21},
+        time.monotonic(),
+        status="confirmed",
+        submitting=False,
+    )
+    coord.control_updates.updates[key] = update
+    local = await _start_reserve_monitor(entity)
+    assert entity.extra_state_attributes["locally_confirmed"]
+    start = local._last_read_started_at
+    restore = ControlUpdate(
+        "battery_profile", {"reserve": 20}, start + 1, submitting=False
+    )
+    # The profile transaction holds the reserve over the older direct edit.
+    coord.control_updates.updates[("system_profile", None)] = restore
+    coord.control_updates.hold_related(
+        "battery_reserve", None, restore, {"reserve": 21}
+    )
+    assert coord.control_updates.updates[key] is update
+    assert entity.extra_state_attributes["control_update_status"] == "pending"
+    assert not entity.extra_state_attributes["locally_confirmed"]
+    await local.poll(start + 5, entity.async_write_ha_state)
+    assert entity.native_value == 20
+    assert entity.extra_state_attributes["locally_confirmed"]
+    device.session.post.assert_not_called()
+
+
+async def test_reserve_falls_back_on_expiry_and_ambiguous_identity(reserve_site):
+    coord, entity, device, identity = reserve_site
+    coord._battery_backup_percentage = 21
+    device.session.get.side_effect = [_reserve_response(20, 20)]
+    local = await _start_reserve_monitor(entity)
+    assert entity.native_value == 20
+    start = local._last_read_started_at
+    local._last_read_started_at = time.monotonic() - 41
+    assert entity.native_value == 21
+    local._last_read_started_at = start
+    identity.return_value = (None, True)
+    await local.poll(start + 5, entity.async_write_ha_state)
+    assert local.reading is None
+    device.session.post.assert_not_called()
+
+
+async def test_reserve_denial_recovery(reserve_site):
+    coord, entity, device, _ = reserve_site
+    get = device.session.get
+    get.side_effect = [response(status=403), response(status=401)]
+    coord._battery_backup_percentage = 21
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await device.gateway.restore_deadlines(store)
+    local = await _start_reserve_monitor(entity)
+    publish = entity.async_write_ha_state
+    start = local._last_read_started_at
+    assert entity.extra_state_attributes["reserve_source"] == "battery_config"
+    assert device.gateway._owner.usable
+    await local.poll(start + 30, publish)
+    assert get.call_count == 1
+    store.async_load.return_value = store.async_save.await_args.args[0]
+    restored = LocalGateway(PIN)
+    await restored.restore_deadlines(store)
+    assert restored._reserve_retry > time.monotonic() + 290
+    assert restored._power_retry < time.monotonic()
+    device.gateway._reserve_retry = 0
+    await local.poll(start + 60, publish)
+    assert not device.gateway._owner.usable
+    assert entity.native_value == 21
+    device.session.post.assert_not_called()
+    coord.mark_runtime_stopped()
+    await local.monitor(publish)
+
+
+async def test_reserve_retirement_during_read(hass, config_entry, coordinator_factory):
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+    from custom_components.enphase_ev.local_reserve import ReserveReading
+
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_LOCAL_GATEWAY_ENABLED: True}
+    )
+    runtime = ExportLimitRuntime(coord)
+    local = runtime.local_reserve
+    publish = Mock()
+
+    async def retire(*args):
+        coord.mark_runtime_stopped()
+        raise ValueError
+
+    with (
+        patch.object(
+            local.gateway, "reserve_scope", return_value=GatewayScope(SERIAL, 0)
+        ),
+        patch.object(local.gateway, "read_reserve", side_effect=retire),
+    ):
+        remove = local.subscribe(publish)
+        local._reading = ReserveReading(20, 20)
+        await asyncio.sleep(0)
+        publish.assert_not_called()
+        runtime.stop()
+        remove()
+        await local.gateway.drain()
