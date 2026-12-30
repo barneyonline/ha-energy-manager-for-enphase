@@ -4190,3 +4190,1050 @@ async def test_degraded_poll_reconciles_history_without_mutating_published_rows(
     assert outage_readings(coord.data[serial])["phase_mode"] == 3
     assert coord.data[serial][EVSE_SESSION_HISTORY_DAY] == today
     assert coord.data[serial]["energy_today_sessions_kwh"] == 2.0
+
+
+@pytest.fixture
+def power_clock(monkeypatch):
+    """Advance accepted charger reports without sleeping or changing loop time."""
+    start = dt_util.utcnow()
+    now = start
+
+    def advance(seconds):
+        nonlocal now
+        now = start + timedelta(seconds=seconds)
+        return now
+
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    return advance
+
+
+def _publish_charger_report(
+    coord, serial, *, energy=None, charging=True, phases=1, valid_for=50
+):
+    """Publish a fresh status, optionally accompanied by an accepted meter read."""
+    from custom_components.enphase_ev.const import EVSE_STATUS_VALID_UNTIL
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+
+    now = dt_util.utcnow()
+    previous = coord.data[serial]
+    row = {
+        "sn": serial,
+        "charging": charging,
+        "actual_charging": charging,
+        "session_kwh": 0.3 if charging else None,
+        "sampled_at_ts": now.timestamp(),
+        "phase_count": phases,
+        "operating_v": 230,
+        "session_charge_level": 16 if phases == 1 else 6,
+        "wiring_configuration": {
+            **{f"L{i}": f"L{i}" for i in range(1, phases + 1)},
+            "N": "N",
+        },
+        EVSE_STATUS_VALID_UNTIL: coord.evse_runtime.status_read_deadline(now),
+    }
+    lifetime = None
+    if energy is not None:
+        row["lifetime_kwh"] = energy
+        lifetime = EvseLifetimeObservation(now, now + timedelta(seconds=valid_for))
+    elif "lifetime_kwh" in previous:
+        row["lifetime_kwh"] = previous["lifetime_kwh"]
+    coord.evse_runtime.apply_power_observation(
+        serial,
+        row,
+        previous,
+        has_live_charging_state=True,
+        lifetime=lifetime,
+        status_until=row[EVSE_STATUS_VALID_UNTIL],
+    )
+    coord.publish_enrichment({**coord.data, serial: row})
+    return coord.data[serial]
+
+
+async def _add_power_entity(hass, config_entry, coord, serial):
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    power = EnphasePowerSensor(coord, serial)
+    power.entity_id = f"sensor.evse_power_{serial}"
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    await component.async_add_entities([power])
+    return power
+
+
+@pytest.mark.parametrize("charging", [True, False], ids=["active", "idle"])
+async def test_evse_power_first_sample(
+    hass, config_entry, coordinator_factory, power_clock, charging
+):
+    """A cold entity must distinguish a meter baseline from confirmed idle."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    row = _publish_charger_report(coord, serial, energy=40.0, charging=charging)
+    assert row["derived_last_lifetime_kwh"] == 40.0
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        state = hass.states.get(power.entity_id)
+        if charging:
+            assert row["derived_power_method"] == "seeded"
+            assert row["derived_power_window_seconds"] is None
+            assert state.state == "unavailable"
+        else:
+            assert power.available
+            assert float(state.state) == 0
+    finally:
+        await power.async_remove()
+
+
+@pytest.mark.parametrize("phases", [1, 3])
+@pytest.mark.parametrize("route", ["gateway", "standalone_evse"])
+async def test_evse_power_status_cannot_renew_window(
+    coordinator_factory, monkeypatch, power_clock, route, phases
+):
+    from custom_components.enphase_ev.const import (
+        EVSE_POWER_VALID_UNTIL,
+        EVSE_STATUS_VALID_UNTIL,
+    )
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    if route == "standalone_evse":
+        _confirm_standalone(coord)
+    else:
+        monkeypatch.setattr(
+            coord.inventory_view, "primary_gateway_serial", lambda: "gateway"
+        )
+    assert EnphaseRuntimeData(coord).live_power_route()[0] == route
+    _publish_charger_report(coord, serial, energy=40.0, phases=phases)
+    measured = power_clock(300)
+    row = _publish_charger_report(coord, serial, energy=40.3, phases=phases)
+    assert row["derived_power_max_throughput_w"] == (3680 if phases == 1 else 4140)
+    expiry = row[EVSE_POWER_VALID_UNTIL]
+    power_clock(349)
+    status = _publish_charger_report(coord, serial, phases=phases)
+    power = EnphasePowerSensor(coord, serial)
+    assert status[EVSE_POWER_VALID_UNTIL] == expiry
+    assert status["derived_last_energy_ts"] == measured.timestamp()
+    assert power.extra_state_attributes["sampled_at_utc"] == measured.isoformat()
+    assert power.available and power.native_value == 3600
+    assert power_clock(350) == expiry < status[EVSE_STATUS_VALID_UNTIL]
+    at_expiry = power.available
+    power_clock(351)
+    assert coord.evse_core_read_status_available_for(serial)
+    assert (at_expiry, power.available) == (False, False)
+
+
+@pytest.mark.parametrize("reload_entry", [False, True], ids=["normal", "reload"])
+async def test_evse_power_timer_expires_only_due_charger(
+    hass, config_entry, coordinator_factory, monkeypatch, power_clock, reload_entry
+):
+    """Drive the production callback without any further report or sensor read."""
+    from custom_components.enphase_ev import evse_runtime
+    from .random_ids import RANDOM_SERIAL, RANDOM_SERIAL_ALT
+
+    serials = [RANDOM_SERIAL, RANDOM_SERIAL_ALT]
+    coord = coordinator_factory(serials=serials)
+    pending = {}
+
+    def schedule(_hass, delay, callback):
+        assert delay > 0
+        token = object()
+        pending[token] = (dt_util.utcnow() + timedelta(seconds=delay), callback)
+        return lambda: pending.pop(token, None)
+
+    monkeypatch.setattr(evse_runtime, "async_call_later", schedule)
+    for serial in serials:
+        _publish_charger_report(coord, serial, energy=40.0)
+    power_clock(300)
+    for serial, duration in zip(serials, (10, 20), strict=True):
+        _publish_charger_report(coord, serial, energy=40.3, valid_for=duration)
+    if reload_entry:
+        from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
+
+        snapshot = ReloadSnapshot.capture(coord)
+        coord.evse_runtime.cancel_charger_read_expiry()
+        coord = coordinator_factory(serials=serials)
+        snapshot.apply(coord)
+    sensors = [await _add_power_entity(hass, config_entry, coord, sn) for sn in serials]
+    try:
+        assert all(float(hass.states.get(s.entity_id).state) == 3600 for s in sensors)
+        for index, seconds in enumerate((310, 320)):
+            assert len(pending) == 1
+            due, callback = pending.popitem()[1]
+            now = power_clock(seconds)
+            assert due == now
+            callback(now)
+            assert hass.states.get(sensors[index].entity_id).state == "unavailable"
+            if index == 0:
+                assert float(hass.states.get(sensors[1].entity_id).state) == 3600
+        assert all(due > dt_util.utcnow() for due, _ in pending.values())
+    finally:
+        coord.evse_runtime.cancel_charger_read_expiry()
+        for sensor in sensors:
+            await sensor.async_remove()
+    assert not pending
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_evse_power_mqtt_fallback(coordinator_factory, power_clock, expired):
+    from custom_components.enphase_ev.api_models import LiveChargerPower
+    from custom_components.enphase_ev.live_status import LiveStatusRuntime
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    _publish_charger_report(coord, serial, energy=40.0)
+    power_clock(300)
+    _publish_charger_report(coord, serial, energy=40.3)
+    power = EnphasePowerSensor(coord, serial)
+    live = LiveStatusRuntime()
+    power._charger_live_status = live
+    remove = live.subscribe_charger(serial, Mock())
+    live._live_power_active = True
+    try:
+        now = power_clock(349)
+        live.receive_live_charger(LiveChargerPower(serial, 3520, now))
+        if expired:
+            power_clock(351)
+        assert power.available and power.native_value == 3520
+        assert power.extra_state_attributes["method"] == "charger_mqtt"
+        live._end_session("stopped")
+        assert coord.data[serial]["derived_last_lifetime_kwh"] == 40.3
+        assert power.available is not expired
+        if not expired:
+            assert power.native_value == 3600
+    finally:
+        live._end_session("stopped")
+        remove()
+
+
+@pytest.mark.parametrize("interval", [300, 360])
+async def test_evse_power_meter_recovery(
+    hass, config_entry, coordinator_factory, power_clock, interval
+):
+    """Recovery must keep the original meter baseline through status-only polls."""
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+    from custom_components.enphase_ev.sensor import (
+        EnphaseEnergyTodaySensor,
+        EnphaseLifetimeEnergySensor,
+        EnphasePowerSensor,
+    )
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    _publish_charger_report(coord, serial, energy=40.0)
+    measured = power_clock(300)
+    _publish_charger_report(coord, serial, energy=40.3)
+    power = EnphasePowerSensor(coord, serial)
+    lifetime = EnphaseLifetimeEnergySensor(coord, serial)
+    session = EnphaseEnergyTodaySensor(coord, serial)
+    entities = [power, lifetime, session]
+    for index, entity in enumerate(entities):
+        entity.entity_id = f"sensor.evse_recovery_{index}"
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    await component.async_add_entities(entities)
+    try:
+        for seconds in (330, 360):
+            power_clock(seconds)
+            row = _publish_charger_report(coord, serial)
+            assert row["derived_last_energy_ts"] == measured.timestamp()
+            assert lifetime.native_value == 40.3
+            assert session.native_value == 0.3
+        assert row[EVSE_POWER_VALID_UNTIL] < dt_util.utcnow()
+        now = power_clock(300 + interval)
+        _publish_charger_report(coord, serial)
+        total = 40.55 if interval == 300 else 40.6
+        coord.client.summary_v2 = AsyncMock(
+            return_value=[
+                {
+                    "serialNumber": serial,
+                    "lifeTimeConsumption": total,
+                    "lastReportedAt": now.isoformat(),
+                }
+            ]
+        )
+        await coord.refresh_runner.async_refresh_evse_summary_for_warmup()
+        assert coord.data[serial]["derived_power_w"] == 3000
+        assert float(hass.states.get(power.entity_id).state) == 3000
+        assert power.available
+        assert power.native_value == 3000
+        assert power.extra_state_attributes["last_window_seconds"] == interval
+        assert lifetime.native_value == total
+        assert coord.data[serial][EVSE_POWER_VALID_UNTIL] > now
+    finally:
+        for entity in entities:
+            await entity.async_remove()
+
+
+async def test_evse_power_restart_from_idle(
+    hass, config_entry, coordinator_factory, power_clock
+):
+    """The last known idle zero cannot represent the next charging session."""
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    _publish_charger_report(coord, serial, charging=False)
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        assert float(hass.states.get(power.entity_id).state) == 0
+        power_clock(30)
+        row = _publish_charger_report(coord, serial, energy=40.0)
+        assert row["derived_power_method"] == "seeded"
+        assert hass.states.get(power.entity_id).state == "unavailable"
+    finally:
+        await power.async_remove()
+
+
+async def test_polling_power_visible_recovery(
+    hass, config_entry, coordinator_factory, monkeypatch, power_clock
+):
+    """Expire and recover the same HA entity, reusing the charger read timer."""
+    from custom_components.enphase_ev import evse_runtime
+    from custom_components.enphase_ev.const import EVSE_STATUS_VALID_UNTIL
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    cancellations = []
+
+    def schedule(_hass, delay, callback):
+        cancel = Mock()
+        cancellations.append(cancel)
+        return cancel
+
+    timer = Mock(side_effect=schedule)
+    monkeypatch.setattr(evse_runtime, "async_call_later", timer)
+    coord.async_request_refresh = AsyncMock()
+    _publish_charger_report(coord, serial, energy=40.0)
+    power_clock(300)
+    _publish_charger_report(coord, serial, energy=40.3)
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        assert float(hass.states.get(power.entity_id).state) == 3600
+        cancellations[0].assert_called_once_with()
+        delay, expire = timer.call_args.args[1:]
+        assert delay == 50
+        expire(power_clock(350))
+        assert hass.states.get(power.entity_id).state == "unavailable"
+        coord.async_request_refresh.assert_not_called()
+        assert coord.data[serial]["derived_last_lifetime_kwh"] == 40.3
+
+        for second in (400, 500):
+            power_clock(second)
+            _publish_charger_report(coord, serial)
+            assert hass.states.get(power.entity_id).state == "unavailable"
+
+        now = power_clock(600)
+        row = _publish_charger_report(coord, serial, energy=40.55, valid_for=300)
+        assert float(hass.states.get(power.entity_id).state) == 3000
+        assert row["derived_power_window_seconds"] == 300
+        assert row["lifetime_kwh"] == 40.55
+        # The earlier status deadline now wins. A new status moves it past
+        # the meter deadline, which must then become the next notification.
+        status_delay = (row[EVSE_STATUS_VALID_UNTIL] - now).total_seconds()
+        assert timer.call_args.args[1] == status_delay < 300
+        for second in (700, 800):
+            power_clock(second)
+            old_cancel = cancellations[-1]
+            _publish_charger_report(coord, serial)
+            old_cancel.assert_called_once_with()
+        assert timer.call_args.args[1] == 100
+        assert float(hass.states.get(power.entity_id).state) == 3000
+    finally:
+        await power.async_remove()
+        coord.mark_runtime_stopped()
+    cancellations[-1].assert_called_once_with()
+
+
+@pytest.mark.parametrize("deadline", [None, "invalid", datetime(2030, 1, 1)])
+def test_polling_power_invalid_deadline(coordinator_factory, deadline):
+    """A present but unusable deadline cannot certify a meter window."""
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    row = {"derived_power_method": "lifetime_energy_window", "derived_power_w": 3600}
+    coord.publish_enrichment({serial: row})
+    assert coord.evse_power_read_status_available(serial)
+    coord.publish_enrichment({serial: {**row, EVSE_POWER_VALID_UNTIL: deadline}})
+    assert not coord.evse_power_read_status_available(serial)
+
+
+def test_polling_power_reset_and_idle(coordinator_factory, power_clock):
+    """A reset during charging is a baseline, an observed stop is a real zero."""
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    _publish_charger_report(coord, serial, energy=40.0)
+    power_clock(300)
+    reset = _publish_charger_report(coord, serial, energy=0.1)
+    assert reset["derived_power_method"] == "lifetime_reset"
+    assert not EnphasePowerSensor(coord, serial).available
+    power_clock(600)
+    _publish_charger_report(coord, serial, energy=0.4)
+    assert EnphasePowerSensor(coord, serial).native_value == 3600
+    power_clock(660)
+    _publish_charger_report(coord, serial, charging=False)
+    idle = EnphasePowerSensor(coord, serial)
+    assert idle.available and idle.native_value == 0
+
+
+@pytest.mark.parametrize("energy", [None, 40.0])
+def test_polling_power_missing_charging_evidence(coordinator_factory, energy):
+    """A default false during normalization is not an observed idle report."""
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    now = dt_util.utcnow()
+    row = {
+        "actual_charging": False,
+        "sampled_at_ts": now.timestamp(),
+        "lifetime_kwh": energy,
+    }
+    coord.evse_runtime.apply_power_observation(
+        serial,
+        row,
+        None,
+        has_live_charging_state=False,
+        lifetime=(
+            EvseLifetimeObservation(now, now + timedelta(minutes=1))
+            if energy is not None
+            else None
+        ),
+    )
+    coord.publish_enrichment({serial: row})
+    assert not coord.evse_power_read_status_available(serial)
+
+
+async def test_polling_power_live_zero_expires_to_unavailable(
+    hass, config_entry, coordinator_factory, power_clock
+):
+    """A real MQTT zero remains valid even when polling has already expired."""
+    from custom_components.enphase_ev.api_models import LiveChargerPower
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coord)
+    live = config_entry.runtime_data.live_status
+    serial = coord.iter_serials()[0]
+    _publish_charger_report(coord, serial, energy=40.0)
+    power_clock(300)
+    _publish_charger_report(coord, serial, energy=40.3)
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        live._live_power_active = True
+        live.receive_live_charger(LiveChargerPower(serial, 0, power_clock(351)))
+        state = hass.states.get(power.entity_id)
+        assert state.attributes["method"] == "charger_mqtt"
+        assert float(state.state) == 0
+        live._expire_live_charger(serial)
+        assert hass.states.get(power.entity_id).state == "unavailable"
+        assert coord.data[serial]["derived_last_lifetime_kwh"] == 40.3
+    finally:
+        live._end_session("stopped")
+        await power.async_remove()
+
+
+@pytest.fixture
+def charging_polls(coordinator_factory, monkeypatch, power_clock):
+    """Drive real status and Summary acquisition with independent meter reports."""
+    from types import SimpleNamespace
+    from custom_components.enphase_ev import evse_runtime, summary
+
+    coord = coordinator_factory()
+    coord._has_successful_refresh = True
+    coord.energy._async_refresh_site_energy = AsyncMock()
+    serial = coord.iter_serials()[0]
+    start = power_clock(0)
+    monkeypatch.setattr(
+        summary,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: 1000 + (dt_util.utcnow() - start).total_seconds()
+        ),
+    )
+    pending = {}
+    fired = []
+
+    def schedule(_hass, delay, callback):
+        assert delay > 0
+        token = object()
+        pending[token] = ((dt_util.utcnow() - start).total_seconds() + delay, callback)
+        return lambda: pending.pop(token, None)
+
+    def advance(second):
+        while pending:
+            token = min(pending, key=lambda key: pending[key][0])
+            due, callback = pending[token]
+            if due > second:
+                break
+            pending.pop(token)
+            fired.append(due)
+            callback(power_clock(due))
+        power_clock(second)
+
+    monkeypatch.setattr(evse_runtime, "async_call_later", schedule)
+    coord.client.status = AsyncMock()
+    coord.client.summary_v2 = AsyncMock()
+
+    async def poll(second, report, *, interval=300, error=None, charging=True):
+        advance(second)
+        stamp = (start + timedelta(seconds=report)).isoformat()
+        coord.client.status.return_value = {
+            "evChargerData": [
+                {
+                    "sn": serial,
+                    "charging": charging,
+                    "pluggedIn": True,
+                    "connected": True,
+                    "lastReportedAt": stamp,
+                    "session_d": {"chargeLevel": 16},
+                }
+            ]
+        }
+        item = {
+            "serialNumber": serial,
+            "lastReportedAt": stamp,
+            "lifeTimeConsumption": 40 + report / 1000,
+            "operatingVoltage": 230,
+            "phaseMode": 1,
+            "maxCurrent": 16,
+            "chargeLevelDetails": {"min": 6, "max": 16},
+        }
+        if interval is not None:
+            item["reportingInterval"] = interval
+        coord.client.summary_v2.side_effect = error
+        coord.client.summary_v2.return_value = [item]
+        await coord.async_refresh()
+        assert coord.last_update_success
+        return coord.data[serial]
+
+    yield coord, serial, start, poll, advance, fired
+    coord.mark_runtime_stopped()
+
+
+async def test_charger_power_between_meter_reports(hass, config_entry, charging_polls):
+    """Thirty-second successful polls must bridge five-minute meter reports."""
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+    from custom_components.enphase_ev.sensor import EnphaseLifetimeEnergySensor
+
+    coord, serial, start, poll, advance, fired = charging_polls
+    coord.config_entry = config_entry
+    await poll(0, 0)
+    assert coord.update_interval == timedelta(seconds=30)
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    trace = []
+    try:
+        assert coord.live_status_runtime is None
+        assert hass.states.get(power.entity_id).state == "unavailable"
+        for second in range(30, 901, 30):
+            report = second // 300 * 300
+            advance(second)
+            before = hass.states.get(power.entity_id).state
+            row = await poll(second, report)
+            assert row["actual_charging"] and row["reporting_interval"] == 300
+            assert coord.summary.ttl == 30
+            assert coord.summary.read_deadline() == start + timedelta(
+                seconds=second + 30
+            )
+            assert (
+                EnphaseLifetimeEnergySensor(coord, serial).native_value
+                == 40 + report / 1000
+            )
+            state = hass.states.get(power.entity_id).state
+            if report:
+                expiry = (row[EVSE_POWER_VALID_UNTIL] - start).total_seconds()
+                trace.append((second, expiry, before, state))
+            else:
+                assert state == "unavailable"
+        assert (
+            coord.client.status.await_count == coord.client.summary_v2.await_count == 31
+        )
+        assert all(
+            state == "3600" and (t == 300 or before == "3600")
+            for t, _, before, state in trace
+        ), (trace, fired)
+        assert all(expiry == t // 300 * 300 + 345 for t, expiry, _, _ in trace)
+    finally:
+        await power.async_remove()
+
+
+@pytest.mark.parametrize("route,period", [("gateway", 60), ("standalone_evse", 30)])
+async def test_meter_deadline_survives_stale_summary_and_reload(
+    hass, config_entry, coordinator_factory, monkeypatch, charging_polls, route, period
+):
+    from custom_components.enphase_ev.const import (
+        EVSE_POWER_VALID_UNTIL,
+        OPT_FAST_POLL_INTERVAL,
+    )
+    from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord, serial, start, poll, advance, fired = charging_polls
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_FAST_POLL_INTERVAL: period}
+    )
+    coord.config_entry = config_entry
+    if route == "standalone_evse":
+        _confirm_standalone(coord)
+    else:
+        monkeypatch.setattr(
+            coord.inventory_view, "primary_gateway_serial", lambda: "gateway"
+        )
+    runtime = EnphaseRuntimeData(coord)
+    config_entry.runtime_data = runtime
+    await poll(0, 0)
+    row = await poll(300, 300, interval="300")
+    assert runtime.live_power_route()[0] == route
+    assert coord.summary.ttl == period
+    due = 600 + period + 15
+    expiry = start + timedelta(seconds=due)
+    assert row[EVSE_POWER_VALID_UNTIL] == expiry
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        # Keep receiving successful but identical readings beyond two cycles.
+        for second in range(300 + period, 961, period):
+            row = await poll(second, 300)
+            assert row[EVSE_POWER_VALID_UNTIL] == expiry
+            assert hass.states.get(power.entity_id).state == (
+                "3600" if second < due else "unavailable"
+            )
+            if second == 600:
+                restored = coordinator_factory()
+                ReloadSnapshot.capture(coord).apply(restored)
+                try:
+                    assert EnphasePowerSensor(restored, serial).available
+                    assert restored.data[serial][EVSE_POWER_VALID_UNTIL] == expiry
+                finally:
+                    restored.mark_runtime_stopped()
+        assert due in fired
+        assert coord.client.summary_v2.await_count == 2 + 660 // period
+    finally:
+        await power.async_remove()
+
+
+async def test_meter_deadline_after_summary_failure(charging_polls):
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    coord, serial, start, poll, advance, fired = charging_polls
+    await poll(0, 0)
+    await poll(300, 300)
+    await poll(390, 300)
+    await poll(480, 300)
+    await poll(570, 300)
+    row = await poll(600, 300, error=server_error(502))
+    assert coord.summary.publication_health[1]
+    assert coord.evse_power_read_status_available(serial)
+    assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=645)
+    await poll(630, 300)
+    assert coord.client.summary_v2.await_count == 6
+    advance(645)
+    assert 645 in fired
+    assert not coord.evse_power_read_status_available(serial)
+    row = await poll(660, 600)
+    assert coord.evse_power_read_status_available(serial)
+    assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=945)
+    assert coord.client.summary_v2.await_count == 7
+
+
+@pytest.mark.parametrize("interval", [None, "bad", 0, -1, 999999999999999])
+async def test_meter_deadline_without_usable_interval(charging_polls, interval):
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    coord, serial, start, poll, advance, _ = charging_polls
+    await poll(0, 0, interval=interval)
+    row = await poll(300, 300, interval=interval)
+    assert row[EVSE_POWER_VALID_UNTIL] == coord.summary.read_deadline()
+    advance(330)
+    assert not coord.evse_power_read_status_available(serial)
+
+
+async def test_meter_deadline_warmup_and_late_report(charging_polls):
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    coord, serial, start, poll, advance, _ = charging_polls
+    await poll(0, 0)
+    await poll(300, 0)
+    advance(330)
+    coord.client.summary_v2.return_value = [
+        {
+            "serialNumber": serial,
+            "lifeTimeConsumption": 40.3,
+            "reportingInterval": 300,
+            "lastReportedAt": (start + timedelta(seconds=300)).isoformat(),
+        }
+    ]
+    await coord.refresh_runner.async_refresh_evse_summary_for_warmup()
+    assert coord.data[serial][EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=645)
+    # A previously unseen but already obsolete meter point cannot revive power.
+    row = await poll(990, 600)
+    assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=945)
+    assert not coord.evse_power_read_status_available(serial)
+
+
+@pytest.mark.parametrize("warmup", [False, True])
+async def test_meter_first_idle_handoff(charging_polls, coordinator_factory, warmup):
+    from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord, serial, _, poll, advance, _ = charging_polls
+    row = await poll(0, 0, charging=False)
+    assert row["derived_power_method"] == "seeded"
+    if warmup:
+        await coord.refresh_runner.async_refresh_evse_summary_for_warmup()
+    assert EnphasePowerSensor(coord, serial).available
+    restored = coordinator_factory()
+    try:
+        ReloadSnapshot.capture(coord).apply(restored)
+        power = EnphasePowerSensor(restored, serial)
+        assert power.available and power.native_value == 0
+        advance(120)
+        assert not power.available
+    finally:
+        restored.mark_runtime_stopped()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_meter_naive_handoff_deadline(coordinator_factory, restored):
+    from custom_components.enphase_ev.const import (
+        EVSE_LIVE_POWER,
+        EVSE_RESTORED_POWER_UNTIL,
+        EVSE_POWER_VALID_UNTIL,
+    )
+    from custom_components.enphase_ev.evse_power import evse_power_reading_key
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.begin_cached_reload(None)
+    row = {"derived_power_method": "lifetime_energy_window", "derived_power_w": 3600}
+    if restored:
+        row[EVSE_RESTORED_POWER_UNTIL] = datetime(2030, 1, 1)
+    else:
+        row[EVSE_LIVE_POWER] = evse_power_reading_key(row)
+        row[EVSE_POWER_VALID_UNTIL] = datetime(2030, 1, 1)
+    coord.publish_enrichment({serial: row})
+    assert not coord.evse_power_read_status_available(serial)
+
+
+async def test_meter_mqtt_fallback_uses_meter_not_cache_deadline(
+    hass, config_entry, charging_polls
+):
+    from custom_components.enphase_ev.api_models import LiveChargerPower
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    coord, serial, _, poll, advance, _ = charging_polls
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coord)
+    live = config_entry.runtime_data.live_status
+    await poll(0, 0)
+    await poll(300, 300)
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        for second in (390, 480, 570):
+            await poll(second, 300)
+        for second, expected in ((610, "3600"), (645, "unavailable")):
+            advance(second - 1)
+            live._live_power_active = True
+            live.receive_live_charger(LiveChargerPower(serial, 3520, dt_util.utcnow()))
+            advance(second)
+            assert float(hass.states.get(power.entity_id).state) == 3520
+            live._end_session("stopped")
+            assert hass.states.get(power.entity_id).state == expected
+        assert coord.client.summary_v2.await_count == 5
+    finally:
+        live._end_session("stopped")
+        await power.async_remove()
+
+
+@pytest.mark.parametrize(
+    "cadence,report,expected", [(60, 300, 405), (600, 300, 900), (300, 330, 645)]
+)
+async def test_meter_deadline_limits(charging_polls, cadence, report, expected):
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    _, _, start, poll, _, _ = charging_polls
+    await poll(0, 0, interval=cadence)
+    row = await poll(300, report, interval=cadence)
+    assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=expected)
+
+
+async def test_three_phase_power_between_meter_reports(
+    hass, config_entry, charging_polls
+):
+    """Keep 16 A three-phase charging visible across ten Summary polls per sample."""
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    coord, serial, start, _, advance, fired = charging_polls
+    coord.config_entry = config_entry
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        for second in range(0, 901, 30):
+            advance(second)
+            if second > 300:
+                assert hass.states.get(power.entity_id).state == "10800"
+            report = second // 300 * 300
+            stamp = (start + timedelta(seconds=report)).isoformat()
+            coord.client.status.return_value = {
+                "evChargerData": [
+                    {
+                        "sn": serial,
+                        "connected": True,
+                        "pluggedIn": True,
+                        "charging": True,
+                        "session_d": {"chargeLevel": 16},
+                        "lastReportedAt": stamp,
+                    }
+                ]
+            }
+            coord.client.summary_v2.return_value = [
+                {
+                    "serialNumber": serial,
+                    "lastReportedAt": stamp,
+                    "reportingInterval": 300,
+                    "lifeTimeConsumption": 40 + report * 0.003,
+                    "operatingVoltage": 230,
+                    "phaseCount": 3,
+                    "wiringConfiguration": {
+                        "L1": "L1",
+                        "L2": "L2",
+                        "L3": "L3",
+                        "N": "N",
+                    },
+                    "maxCurrent": 16,
+                    "chargeLevelDetails": {"min": 6, "max": 16},
+                }
+            ]
+            await coord.async_refresh()
+            assert coord.last_update_success
+            assert coord.summary.read_deadline() == start + timedelta(
+                seconds=second + 30
+            )
+            row = coord.data[serial]
+            assert row["derived_power_max_throughput_w"] == 11040
+            state = hass.states.get(power.entity_id).state
+            if report:
+                assert state == "10800"
+                assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(
+                    seconds=report + 345
+                )
+            else:
+                assert state == "unavailable"
+        assert not fired
+        assert (
+            coord.client.status.await_count == coord.client.summary_v2.await_count == 31
+        )
+    finally:
+        await power.async_remove()
+
+
+@pytest.fixture
+def meter_polls(charging_polls, config_entry):
+    """Keep the status clock independent of each charger's Summary sample."""
+    coord, serial, start, _, advance, fired = charging_polls
+    coord.config_entry = config_entry
+
+    async def poll(
+        second,
+        energy,
+        *,
+        stamp="missing",
+        phases=1,
+        charging=True,
+        error=None,
+        other=None,
+    ):
+        advance(second)
+        item = {
+            "serialNumber": serial,
+            "lifeTimeConsumption": energy,
+            "reportingInterval": 300,
+            "operatingVoltage": 230,
+            "phaseCount": phases,
+            "wiringConfiguration": {
+                **{f"L{i}": f"L{i}" for i in range(1, phases + 1)},
+                "N": "N",
+            },
+            "maxCurrent": 16,
+            "chargeLevelDetails": {"min": 6, "max": 16},
+        }
+        if stamp != "missing":
+            item["lastReportedAt"] = stamp
+        items = [item]
+        if other:
+            items.append({**item, **other})
+        coord.client.status.return_value = {
+            "evChargerData": [
+                {
+                    "sn": charger["serialNumber"],
+                    "connected": True,
+                    "pluggedIn": True,
+                    "charging": charging,
+                    "lst_rpt_at": dt_util.utcnow().isoformat(),
+                    "session_d": {"chargeLevel": 16},
+                }
+                for charger in items
+            ]
+        }
+        coord.client.summary_v2.side_effect = error
+        coord.client.summary_v2.return_value = items
+        await coord.async_refresh()
+        assert coord.last_update_success
+        return coord.data[serial]
+
+    return coord, serial, start, poll, advance, fired
+
+
+@pytest.mark.parametrize("route,phases", [("gateway", 1), ("standalone_evse", 3)])
+@pytest.mark.parametrize("timestamp", ["missing", "null", "device"])
+async def test_meter_power_across_summary_refreshes(
+    hass, config_entry, monkeypatch, meter_polls, route, phases, timestamp
+):
+    """An accepted increment bridges polls until the next meter report."""
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord, serial, start, poll, advance, _ = meter_polls
+    if route == "gateway":
+        monkeypatch.setattr(
+            coord.inventory_view, "primary_gateway_serial", lambda: "gateway"
+        )
+    else:
+        _confirm_standalone(coord)
+    runtime = EnphaseRuntimeData(coord)
+    config_entry.runtime_data = runtime
+
+    async def read(t):
+        meter = t // 300 * 300
+        stamp = (
+            (start + timedelta(seconds=meter)).isoformat()
+            if timestamp == "device"
+            else None if timestamp == "null" else "missing"
+        )
+        return await poll(t, 40 + meter / 1000, stamp=stamp, phases=phases)
+
+    await read(0)
+    assert runtime.live_power_route()[0] == route
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        assert hass.states.get(power.entity_id).state == "unavailable"
+        for t in range(31, 1211, 31):
+            advance(t)
+            if t > 310:
+                assert float(hass.states.get(power.entity_id).state) > 0
+            row = await read(t)
+            assert coord.summary.read_deadline() == start + timedelta(seconds=t + 30)
+            assert row["derived_last_lifetime_kwh"] == 40 + (t // 300 * 300) / 1000
+            if t < 310:
+                assert hass.states.get(power.entity_id).state == "unavailable"
+                continue
+            meter = t // 300 * 300
+            observed = meter if timestamp == "device" else (meter + 30) // 31 * 31
+            assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(
+                seconds=observed + 345
+            )
+            assert float(hass.states.get(power.entity_id).state) > 0
+        assert coord.client.summary_v2.await_count == 40
+    finally:
+        await power.async_remove()
+
+
+@pytest.mark.parametrize("stamp", ["missing", None])
+async def test_meter_receipt_expiry_and_recovery(
+    hass, config_entry, coordinator_factory, meter_polls, stamp
+):
+    """Cache, failure, reload and MQTT cannot renew a polling window."""
+    from custom_components.enphase_ev.api_models import LiveChargerPower
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+    from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    coord, serial, start, poll, advance, fired = meter_polls
+    runtime = EnphaseRuntimeData(coord)
+    config_entry.runtime_data = runtime
+    live = runtime.live_status
+    await poll(0, 40, stamp=stamp)
+    row = await poll(310, 40.3, stamp=stamp)
+    due = start + timedelta(seconds=655)
+    assert row[EVSE_POWER_VALID_UNTIL] == due
+    power = await _add_power_entity(hass, config_entry, coord, serial)
+    try:
+        await poll(312, 40.3, stamp=stamp)
+        assert coord.client.summary_v2.await_count == 2
+        assert coord.summary.observed_at == start + timedelta(seconds=310)
+        restored = coordinator_factory()
+        try:
+            ReloadSnapshot.capture(coord).apply(restored)
+            assert restored.data[serial][EVSE_POWER_VALID_UNTIL] == due
+        finally:
+            restored.mark_runtime_stopped()
+        for t in range(356, 655, 31):
+            row = await poll(
+                t, 40.3, stamp=stamp, error=server_error(502) if t == 356 else None
+            )
+            assert row[EVSE_POWER_VALID_UNTIL] == due
+            assert hass.states.get(power.entity_id).state == "3484"
+        advance(654)
+        assert hass.states.get(power.entity_id).state == "3484"
+        advance(655)
+        assert 655 in fired
+        assert hass.states.get(power.entity_id).state == "unavailable"
+        live._live_power_active = True
+        live.receive_live_charger(LiveChargerPower(serial, 0, dt_util.utcnow()))
+        assert hass.states.get(power.entity_id).state == "0"
+        live._expire_live_charger(serial)
+        assert hass.states.get(power.entity_id).state == "unavailable"
+        row = await poll(670, 40.6, stamp=stamp)
+        assert row["derived_power_window_seconds"] == 360
+        assert hass.states.get(power.entity_id).state == "3000"
+        await poll(701, 40.6, charging=False, stamp=stamp)
+        assert hass.states.get(power.entity_id).state == "0"
+    finally:
+        live._end_session("stopped")
+        await power.async_remove()
+
+
+async def test_meter_bad_timestamp_does_not_use_receipt(meter_polls):
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+
+    coord, serial, start, poll, advance, _ = meter_polls
+    await poll(0, 40)
+    await poll(310, 40.3)
+    for t in range(341, 655, 31):
+        row = await poll(t, 40.6, stamp="invalid")
+        assert row["derived_last_lifetime_kwh"] == 40.3
+        assert row[EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=655)
+    advance(655)
+    assert not coord.evse_power_read_status_available(serial)
+
+
+async def test_meter_independent_device_and_receipt_deadlines(meter_polls):
+    from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
+    from .random_ids import RANDOM_SERIAL_ALT
+
+    coord, serial, start, poll, advance, _ = meter_polls
+    coord._ensure_serial_tracked(RANDOM_SERIAL_ALT)
+    for t in (0, 310, 341, 372, 403):
+        await poll(
+            t,
+            40.3 if t else 40,
+            other={
+                "serialNumber": RANDOM_SERIAL_ALT,
+                "reportingInterval": 120,
+                "lastReportedAt": (
+                    start + timedelta(seconds=240 if t else 0)
+                ).isoformat(),
+            },
+        )
+    assert coord.data[serial][EVSE_POWER_VALID_UNTIL] == start + timedelta(seconds=655)
+    assert coord.data[RANDOM_SERIAL_ALT][EVSE_POWER_VALID_UNTIL] == start + timedelta(
+        seconds=405
+    )
+    advance(405)
+    assert coord.evse_power_read_status_available(serial)
+    assert not coord.evse_power_read_status_available(RANDOM_SERIAL_ALT)

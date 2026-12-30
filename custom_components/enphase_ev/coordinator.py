@@ -303,6 +303,8 @@ from .coordinator_refresh_metrics import record_refresh_performance_sample
 from .request_metrics import RequestMetrics, request_metrics_scope
 from .summary_fallback import CARRIED_METER, apply_outage_summary
 from .summary import (
+    SUMMARY_IDLE_TTL,
+    SUMMARY_POLL_LATENCY_S,
     SummaryStore,
     apply_summary_amp_bounds,
     apply_summary_read_fields,
@@ -4862,6 +4864,23 @@ class EnphaseCoordinator(
             if reported is None
             else charger_sample_datetime(reported)
         )
+        # Summary caching controls requests, not the charger's meter cadence.
+        # Allow one poll to collect the next report plus transport latency.
+        cadence = _coerce_intish(item.get("reportingInterval"))
+        received = self.summary.observed_at
+        if (
+            observed is not None
+            and received is not None
+            and expires_at is not None
+            and cadence is not None
+            and 0 < cadence <= SUMMARY_IDLE_TTL
+        ):
+            options = self.config_entry.options if self.config_entry else {}
+            fast, _ = normalize_poll_intervals(
+                options.get(OPT_FAST_POLL_INTERVAL), None
+            )
+            lifetime = min(cadence + fast + SUMMARY_POLL_LATENCY_S, SUMMARY_IDLE_TTL)
+            expires_at = min(observed, received) + timedelta(seconds=lifetime)
         return EvseLifetimeObservation(observed, expires_at)
 
     def _record_refresh_pipeline_performance(

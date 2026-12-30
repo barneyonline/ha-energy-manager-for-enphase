@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Bug fixes
+
+- Keep EV charger power readings available between valid meter reports, expire stale charging estimates without additional cloud requests, and preserve confirmed idle readings and Live Power fallback behavior.
+
+
 ## v6.1.2 - 2026-12-29
 
 ### ✨ New features

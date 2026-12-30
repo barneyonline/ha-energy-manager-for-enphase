@@ -578,7 +578,7 @@ class EvseRuntime:
         )
 
     def evse_power_read_status_available(self, serial: str) -> bool:
-        """Honor the original deadline of an unconfirmed restored power sample."""
+        """Require fresh status and independent power evidence outside reload."""
         channel = (self.coordinator.data or {}).get(serial, {})
         if EVSE_RESTORED_POWER_UNTIL in channel:
             return self.coordinator.runtime_active and read_deadline_active(
@@ -588,7 +588,19 @@ class EvseRuntime:
             return self.coordinator.runtime_active and read_deadline_active(
                 channel.get(EVSE_POWER_VALID_UNTIL)
             )
-        return self._normal_status_available(serial)
+        if not self._normal_status_available(serial):
+            return False
+        method = channel.get("derived_power_method")
+        if method in ("seeded", "lifetime_reset", "idle"):
+            # A zero baseline is only publishable with an observed idle state.
+            return (
+                channel.get("actual_charging") is False
+                and channel.get(EVSE_OBSERVED_IDLE) is True
+            )
+        if method == "lifetime_energy_window" and EVSE_POWER_VALID_UNTIL in channel:
+            return read_deadline_active(channel[EVSE_POWER_VALID_UNTIL])
+        # Legacy estimates without a meter deadline follow status freshness.
+        return True
 
     @property
     def evse_control_status_available(self) -> bool:
@@ -689,6 +701,7 @@ class EvseRuntime:
             SUMMARY_UNTIL,
             REPORT_UNTIL,
             EVSE_RESTORED_POWER_UNTIL,
+            EVSE_POWER_VALID_UNTIL,
             EVSE_STATUS_VALID_UNTIL,
             EVSE_AMP_SUMMARY_VALID_UNTIL,
         ]
@@ -698,13 +711,13 @@ class EvseRuntime:
         deadline_fields.extend(
             keys.valid_until for keys in EVSE_SUMMARY_READ_FIELDS.values()
         )
-        if self._reload_needs_fresh_status:
-            deadline_fields.append(EVSE_POWER_VALID_UNTIL)
         deadlines = [
             until
             for payload in chargers.values()
             for field in deadline_fields
-            if isinstance(until := payload.get(field), datetime) and until > now
+            if isinstance(until := payload.get(field), datetime)
+            and until.tzinfo is not None
+            and until > now
         ]
         if (
             self._reload_needs_fresh_status
@@ -4170,11 +4183,20 @@ class EvseRuntime:
             if method == "lifetime_energy_window":
                 for field in ("derived_sampled_at_utc", "derived_last_sample_ts"):
                     snapshot[field] = previous.get(field)
-        live_idle = (
-            method == "idle"
-            and has_live_charging_state
-            and payload.get("actual_charging") is False
+        observed_idle = (
+            has_live_charging_state and payload.get("actual_charging") is False
         )
+        if observed_idle:
+            payload[EVSE_OBSERVED_IDLE] = True
+        elif (
+            method == "idle"
+            and previous.get("derived_power_method") == "seeded"
+            and payload.get(EVSE_OBSERVED_IDLE) is True
+        ):
+            # Warmup can reclassify the first idle meter baseline. Carry the
+            # original status deadline through the subsequent reload handoff.
+            snapshot[EVSE_POWER_VALID_UNTIL] = payload.get(EVSE_STATUS_VALID_UNTIL)
+        live_idle = method == "idle" and observed_idle
         live_lifetime = (
             lifetime is not None
             and method == "lifetime_energy_window"
@@ -4187,8 +4209,6 @@ class EvseRuntime:
                 if live_lifetime and lifetime is not None
                 else status_until
             )
-            if method == "idle":
-                payload[EVSE_OBSERVED_IDLE] = True
             payload.pop(EVSE_RESTORED_POWER_UNTIL, None)
             payload[EVSE_LIVE_POWER] = evse_power_reading_key(snapshot)
         elif restored and method in ("idle", "lifetime_energy_window"):

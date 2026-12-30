@@ -77,7 +77,11 @@ def charger_sample_datetime(value: object) -> datetime | None:
 
 def read_deadline_active(until: object) -> bool:
     """Return whether the original publication deadline is still current."""
-    return isinstance(until, datetime) and until > dt_util.utcnow()
+    return (
+        isinstance(until, datetime)
+        and until.tzinfo is not None
+        and until > dt_util.utcnow()
+    )
 
 
 def summary_charger_rows(
