@@ -1207,3 +1207,22 @@ test("standalone partial frames require a live source and valid timestamp", asyn
   assert.equal(card.footer.hidden, false);
   assert.equal(card.evseReading.querySelector(".value").textContent, "700");
 });
+
+test("local gateway frames remain synchronized during fallback", async () => {
+  const card = createCard();
+  card.setConfig({ entity: "switch.site" });
+  const local = siteStates("site", [900, 850, -100, 50, 90], "local_gateway", true);
+  const grid = "sensor.site_grid_mode";
+  local["switch.site"].attributes.context_entities = { grid_mode: grid };
+  local[grid] = reading("site", "grid_mode", "on_grid", "mqtt_sample", "2026-12-04T00:00:05Z");
+  const hass = makeHass(local);
+  await render(card, hass);
+  assert.equal(card.mode.dataset.grid, "on_grid");
+  assert.equal(card.status.textContent, "Local gateway");
+  assert.equal(card.card.dataset.source, "local_gateway");
+  const polled = siteStates("site", [1, 2, 3, 4, 5]);
+  card.hass = { ...hass, states: { ...polled, "sensor.site_grid_w": local["sensor.site_grid_w"] } };
+  assert.equal(card.card.dataset.source, "local_gateway");
+  card.hass = { ...hass, states: polled };
+  assert.equal(card.card.dataset.source, "polling");
+});

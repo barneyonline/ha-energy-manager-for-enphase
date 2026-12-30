@@ -810,7 +810,7 @@ class EnphaseCoordinator(
         return (
             live_status is not None
             and live_status.sampling_enabled
-            and live_status.snapshot is not None
+            and live_status.mqtt_snapshot is not None
         )
 
     @property

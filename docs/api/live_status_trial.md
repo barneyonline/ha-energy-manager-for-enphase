@@ -1,6 +1,11 @@
 # Live Power and Live Status diagnostics
 
-The **Live Power** switch starts a read-only site stream. One complete frame
+With **Local gateway access** enabled, fresh local readings take priority
+over live and scheduled MQTT for site power and charge. The integration
+samples locally every 30 seconds or every 5 seconds during Live Power.
+A diagnostic display trial takes priority over local readings.
+
+The **Live Power** switch starts a read-only MQTT site stream. One complete frame
 supplies the available power and charge sensors. Sites without batteries
 require production and any discovered consumption and grid channels.
 Battery sites still require all five sensors. The switch shows when the
@@ -20,8 +25,8 @@ A dedicated grid read, Live Power or a combined charger read takes priority.
 A combined read collects a complete site frame and allows time for readings from active
 chargers on the same connection. Changes to the active interval also reschedule
 the next MQTT read. The last sample can supply the site sensors between live
-sessions for up to two polling intervals. The sensors fall back to cloud
-readings after that. Home Assistant reports the source and frame receipt time.
+sessions for up to two polling intervals. Cloud estimates supply the sensors
+when neither local nor MQTT readings are fresh. Home Assistant reports the source and frame receipt time.
 The integration skips a scheduled connection during a live session or grid
 readback and honors longer HTTP retry delays. A usable MQTT frame also defers
 the cloud current-power request used for endpoint diagnostics.
@@ -35,7 +40,8 @@ display temporarily hides these attributes and the shared grid relay so
 trial data cannot be mistaken for an operational reading.
 
 The dashboard card shows PowerMatch and the active and total battery
-microinverter counts when the gateway includes supported PowerMatch data. The
+microinverter counts only when the displayed MQTT frame includes PowerMatch.
+Local power frames omit these readings. The
 Battery Overall Charge entity carries these readings in its `power_match`
 attribute with the same receipt time as the power readings. The card displays
 System Profile, Grid Mode, and each charger’s Vehicle Connection from the
@@ -57,7 +63,7 @@ shared window expire naturally. Automatic charger command cleanup leaves the
 window open while a combined MQTT read starts or uses it. The existing EVSE
 stop action can end it early and clears the saved topic list.
 
-The **Grid Mode** sensor uses the relay state from the same frame during Live
+The **Grid Mode** sensor uses the MQTT relay independently of local watts during Live
 Power sessions and when scheduled MQTT readings are enabled. A routine relay
 read uses a usable shared relay as soon as it arrives. If no shared relay is
 available, it waits until the bounded scheduled read finishes before opening a
@@ -87,7 +93,7 @@ and missing fields without changing the displayed readings.
 ## Capture and compare
 
 1. Choose an Enphase site with an IQ Gateway, site metering, a battery, and the five existing entities enabled. The entities are **Production Power**, **Consumption Power**, **Grid Power**, **Battery Power**, and **Battery Overall Charge**.
-2. Open **Settings → Tools → Actions** (or **Developer Tools → Actions**), select **Live Status Trial**, choose the site, and run it in `capture` mode. The entities continue showing their scheduled MQTT sample or cloud readings while the action collects frames for comparison. Observe a normal household load change and note its time. Take another short capture during normal battery charging or grid import if the first capture misses either direction. Use the corresponding Enlighten view or a gateway reference to label direction without changing battery or grid settings.
+2. Open **Settings → Tools → Actions** (or **Developer Tools → Actions**), select **Live Status Trial**, choose the site, and run it in `capture` mode. The entities continue showing their local, scheduled MQTT or cloud readings while the action collects frames for comparison. Observe a normal household load change and note its time. Take another short capture during normal battery charging or grid import if the first capture misses either direction. Use the corresponding Enlighten view or a gateway reference to label direction without changing battery or grid settings.
 3. Run `status` before the load change, near the change, and again after the new load settles. Save each response for the polling timeline. Each report includes the newest complete frames and the current polling values with their units, availability, and available source times and windows. `polling_state_source` identifies whether `comparison_updated_at_utc` comes from the published Home Assistant state or the separate polling cache used during display. `received_at_utc` is when the trial received each frame. The capture does not establish gateway measurement time. The report retains up to 60 complete frames and 60 rejection summaries, with separate totals. Rejection summaries record the receipt time and any missing field paths. They let you compare field omission with an independently observed zero and distinguish missing fields from silence or malformed data. The report omits auth details, topic names, site and gateway identifiers, and raw payloads.
 4. Compare watts and direction over stable periods or equivalent averaging windows. Positive grid power means import, and positive battery power means discharge. Battery charging and grid export should be negative. Compare charge at the site level. When the latest battery poll matches the comparison percentage, the report includes its cloud receipt time and whether Home Assistant used a capacity-weighted calculation (`computed`) or the Enphase site percentage (`site_current_charge`). During the load change, check how closely home watts match solar plus signed grid and signed battery watts. Compare that residual against a polled baseline only if its home power reading is independent. Use the capture to establish the comparison tolerance and check that the five-second expiry suits the observed cadence.
 
@@ -97,7 +103,7 @@ Display mode requires read-only captures of both battery charging and grid impor
 
 Each display update takes all five readings from one complete frame. `source: live_status` identifies the active override, and `live_status_received_at_utc` lets you check that the updates share the same frame. Home Assistant emits one state event per entity. The trial publishes at most about once per second. `status` still reports the current polling inputs for comparison.
 
-Run the action in `stop` mode to clear the diagnostic display immediately. The entities resume showing an eligible scheduled MQTT sample, or cloud readings when no sample is available. The same fallback occurs on disconnect, at the end of the session, or five seconds after the last valid frame if the connection stays open. A complete fresh frame can restore the display during a gap within the same session. The integration uses its normal polled availability and freshness rules when it falls back to cloud readings. Cumulative energy, integration control inputs, and grid operations continue to use their existing sources.
+Run the action in `stop` mode to clear the diagnostic display immediately. The entities resume showing fresh local readings, an eligible scheduled MQTT sample or cloud estimates, in that order. The same fallback occurs on disconnect, at the end of the session, or five seconds after the last valid frame if the connection stays open. A complete fresh frame can restore the display during a gap within the same session. The integration uses its normal polled availability and freshness rules when it falls back to cloud readings. Cumulative energy, integration control inputs, and grid operations continue to use their existing sources.
 
 Grid Mode readback takes priority and ends an active trial before opening its own subscription. A trial requested during a readback can be retried when the readback finishes.
 

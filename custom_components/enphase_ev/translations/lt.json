@@ -15,6 +15,7 @@
     "live_power_card_idle": "Neaktyvu",
     "live_power_card_importing": "Imama iš tinklo",
     "live_power_card_live_status": "Tiesiogiai",
+    "live_power_card_local_gateway": "Vietinis šliuzas",
     "live_power_card_mqtt_sample": "MQTT rodmenys",
     "live_power_card_not_charging": "Nekraunama",
     "live_power_card_phase_view": "Fazių rodinys",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
               "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
               "local_battery_control": "Naudoja nedokumentuotą API. Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį.",
-              "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą.",
+              "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą. Kai įmanoma, galios rodmenys taip pat gaunami iš šliuzo.",
               "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
           "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
           "local_battery_control": "Naudoja nedokumentuotą API. Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį.",
-          "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą.",
+          "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą. Kai įmanoma, galios rodmenys taip pat gaunami iš šliuzo.",
           "microinverter_lifetime_energy_enabled": "Įjungia visus kiekvieno mikroinverterio viso veikimo energijos jutiklius. Numatytoji reikšmė: Išjungta.",
           "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
           "nominal_voltage": "Tipinė kintamosios srovės maitinimo įtampa galiai įvertinti, kai tiesioginės įtampos nėra. Numatytoji reikšmė: Pagal įkroviklio telemetriją, kai ji pasiekiama; kitu atveju pagal Home Assistant regioną, su atsargine 230 V reikšme.",

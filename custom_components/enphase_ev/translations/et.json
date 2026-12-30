@@ -15,6 +15,7 @@
     "live_power_card_idle": "Jõude",
     "live_power_card_importing": "Võrgust võtmine",
     "live_power_card_live_status": "Reaalajas",
+    "live_power_card_local_gateway": "Kohalik lüüs",
     "live_power_card_mqtt_sample": "MQTT-näidud",
     "live_power_card_not_charging": "Ei lae",
     "live_power_card_phase_view": "Faasivaade",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
               "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
               "local_battery_control": "Kasutab dokumenteerimata API-t. Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava.",
-              "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi.",
+              "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi. Võimaluse korral loetakse lüüsist ka võimsusnäite.",
               "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
           "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
           "local_battery_control": "Kasutab dokumenteerimata API-t. Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava.",
-          "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi.",
+          "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi. Võimaluse korral loetakse lüüsist ka võimsusnäite.",
           "microinverter_lifetime_energy_enabled": "Lubab kõik iga mikroinverteri koguenergia andurid. Vaikimisi: Keelatud.",
           "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
           "nominal_voltage": "Tüüpiline vahelduvvoolu toitepinge võimsuse hindamiseks, kui reaalajas pinge pole saadaval. Vaikimisi: Laadija telemeetria põhjal, kui see on saadaval; muidu Home Assistanti piirkonna järgi, varuväärtusega 230 V.",

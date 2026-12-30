@@ -8,7 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable
 import re
 import time
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import aiohttp
 
@@ -16,6 +16,8 @@ from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
 from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
 from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
+from .api_client.local_power import PowerInventory, PowerReader
+from .live_status import LiveStatusRuntime
 from homeassistant.helpers.storage import Store
 from .const import BatteryOverride, OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
 
@@ -69,6 +71,13 @@ class LocalGateway:
 
     def __init__(self, fingerprint: str | None) -> None:
         self._fingerprint = fingerprint
+        self._power_task: asyncio.Task[None] | None = None
+        self._display: LiveStatusRuntime | None = None
+        self._power_status: Literal["waiting", "unavailable", "active"] = "waiting"
+        self._power_success: int | None = None
+        self._meter_gateway: str | None = None
+        self._meter_timestamp = 0.0
+        self._power_retry = 0.0
         self._owner = surface.OwnerCredential()
         self._scope: GatewayScope | None = None
         self._next = 0.0
@@ -113,10 +122,15 @@ class LocalGateway:
 
         if isinstance(saved, dict):
             offset = time.monotonic() - time.time()
-            if valid_deadline(saved.get("owner")):
-                self._mint_after = max(self._mint_after, saved["owner"] + offset)
-            if valid_deadline(saved.get("device")):
-                self._device_after = max(self._device_after, saved["device"] + offset)
+
+            def restored_deadline(key: str, current: float) -> float:
+                if valid_deadline(saved.get(key)):
+                    return max(current, float(saved[key]) + offset)
+                return current
+
+            self._mint_after = restored_deadline("owner", self._mint_after)
+            self._power_retry = restored_deadline("power", self._power_retry)
+            self._device_after = restored_deadline("device", self._device_after)
             if type(saved.get("failures")) is int and valid_deadline(saved.get("next")):
                 self._failures = max(0, int(saved["failures"]))
                 self._next = max(0.0, saved["next"] + offset)
@@ -131,13 +145,16 @@ class LocalGateway:
                         "next": self._next + offset if self._next else 0.0,
                         "owner": self._mint_after + offset,
                         "device": self._device_after + offset,
+                        "power": self._power_retry + offset,
                     }
                 )
             except OSError:
                 _LOGGER.warning("Could not save local gateway retry deadlines")
 
-    async def _device_response(self, response: surface.GatewayResponse) -> None:
-        if response.denied:
+    async def _device_response(
+        self, response: surface.GatewayResponse, *, current_owner: bool = True
+    ) -> None:
+        if response.denied and current_owner:
             self._owner = surface.OwnerCredential()
             self._renewal = "rejected"
         if delay := response.retry_after:
@@ -169,6 +186,14 @@ class LocalGateway:
             "deadline_restore_failed": self.deadline_restore_failed,
             "status": self.status,
             "last_success": int(self.last_success) or None,
+            "power_status": (
+                "stale"
+                if self._power_status == "active"
+                and self._display is not None
+                and not self._display.has_local_power
+                else self._power_status
+            ),
+            "power_last_success": self._power_success,
             "last_failure": self._last_failure,
             "consecutive_failures": self._failures,
             "next_check_in_seconds": max(0, int(self._next_observation - now)),
@@ -237,11 +262,22 @@ class LocalGateway:
         if self._next > time.monotonic():
             await self._save_deadlines()
 
+    def _retire(self, task: asyncio.Task[None]) -> None:
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
+        task.cancel()
+
     def clear(self, *, preserve_schedule: bool = False) -> None:
+        if self._power_task is not None:
+            self._retire(self._power_task)
+            self._power_task = None
+            assert self._display is not None
+            self._display.clear_local_power()
+            self._display = None
+            self._power_status = "waiting"
+            self._power_success = None
         if self._task is not None:
-            self._retiring.add(self._task)
-            self._task.add_done_callback(self._retiring.discard)
-            self._task.cancel()
+            self._retire(self._task)
             self._task = None
         self._owner = surface.OwnerCredential()
         self._renewal = "idle"
@@ -349,12 +385,145 @@ class LocalGateway:
             if self._scope != scope or cloud is None:
                 return
             self._success(local, cloud)
+            display = coordinator.live_status_runtime
+            if display is not None and (
+                self._power_task is None or self._power_task.done()
+            ):
+                self._display = display
+                self._power_task = coordinator.hass.async_create_background_task(
+                    self._monitor_power(coordinator, scope, display),
+                    "enphase_local_power",
+                    eager_start=False,
+                )
+                self._power_task.add_done_callback(self._power_done)
         if client.credential_revision == scope.revision:
             publish()
             if previous_failures != self._failures:
                 await self._save_deadlines()
         else:
             self.clear()
+
+    def _power_done(self, task: asyncio.Task[None]) -> None:
+        """Only the currently registered reader can withdraw its sample."""
+        if self._power_task is task:
+            assert self._display is not None
+            self._display.clear_local_power()
+            self._power_status = "unavailable"
+
+    async def _power_response(
+        self, response: surface.GatewayResponse, owner: surface.OwnerCredential
+    ) -> None:
+        """A forbidden optional meter does not revoke access to export settings."""
+        if response.status == 403:
+            self._power_retry = time.monotonic() + max(300, response.retry_after or 0)
+            await self._save_deadlines()
+            return
+        await self._device_response(response, current_owner=owner is self._owner)
+
+    async def _monitor_power(
+        self,
+        coordinator: EnphaseCoordinator,
+        scope: GatewayScope,
+        display: LiveStatusRuntime,
+    ) -> None:
+        """Sample independently of control, without minting or replaying requests."""
+        client = coordinator.client
+        # A renewed owner token must not make a frozen meter reading fresh.
+        reader = PowerReader(
+            last_timestamp=(
+                self._meter_timestamp if self._meter_gateway == scope.serial else 0.0
+            )
+        )
+
+        def current() -> bool:
+            entry = coordinator.config_entry
+            return bool(
+                self._scope == scope
+                and coordinator.runtime_active
+                and entry
+                and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+                and client.credential_revision == scope.revision
+                and coordinator.inventory_view.supports_local_power(
+                    scope.serial, display.local_power_fields
+                )
+            )
+
+        assert self._fingerprint is not None
+        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
+
+        def power_inventory() -> PowerInventory:
+            return PowerInventory(
+                fields=display.local_power_fields,
+                batteries=frozenset(coordinator.iter_battery_serials()),
+            )
+
+        while current():
+            delay = max(self._power_retry, self._device_after) - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+                continue
+            started = asyncio.get_running_loop().time()
+            inventory = power_inventory()
+            owner = self._owner
+
+            rejection: surface.GatewayResponse | None = None
+
+            async def check_response(response: surface.GatewayResponse) -> None:
+                # Persist cooldowns only after leaving the network timeout.
+                nonlocal rejection
+                if response.denied or response.retry_after:
+                    rejection = response
+                    raise ValueError
+
+            def authorize() -> None:
+                if (
+                    not current()
+                    or owner is not self._owner
+                    or not owner.usable
+                    or owner.serial != scope.serial
+                    or time.monotonic() < self._device_after
+                    or inventory != power_inventory()
+                ):
+                    raise ValueError
+
+            try:
+                authorize()
+                async with asyncio.timeout(4), client.gateway_session(
+                    guarded=True
+                ) as session:
+                    gateway = surface.PinnedGateway(
+                        session,
+                        pin,
+                        check_response,
+                    )
+                    frame = await reader.sample(
+                        lambda path: gateway.read_json(path, owner.token, authorize),
+                        inventory,
+                    )
+                authorize()
+            except (
+                OSError,
+                aiohttp.ClientError,
+                ValueError,
+            ):
+                display.clear_local_power()
+                self._power_status = "unavailable"
+                if rejection is not None:
+                    await self._power_response(rejection, owner)
+                # Invalidated credentials are renewed by the existing gateway cycle.
+                if not self._owner.usable:
+                    return
+                reader.invalidate()
+                if time.monotonic() < self._power_retry:
+                    continue
+            else:
+                if frame is not None:
+                    self._meter_gateway = scope.serial
+                    self._meter_timestamp = reader.last_timestamp
+                    self._power_status = "active"
+                    self._power_success = int(frame.received_at.timestamp())
+                    display.set_local_power(scope.serial, frame)
+            await display.wait_for_local_poll(started)
 
     async def read(self, serial: str, client: EnphaseEVClient) -> SiteLimit:
         """Verify the pinned gateway identity before acquiring access and reading settings."""

@@ -720,3 +720,15 @@ def freezer():
         "2026-09-05 01:00:00", real_asyncio=True, ignore=["aiohttp.web_log"]
     ) as clock:
         yield clock
+
+
+@pytest.fixture
+def iq_gateway_production_meter():
+    """A healthy IQ Gateway production meter shared by reader and lifecycle tests."""
+    return dict(
+        eid=1,
+        state="enabled",
+        measurementType="production",
+        meteringStatus="normal",
+        statusFlags=[],
+    )

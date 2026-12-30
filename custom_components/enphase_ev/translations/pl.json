@@ -15,6 +15,7 @@
     "live_power_card_idle": "Bezczynny",
     "live_power_card_importing": "Pobór z sieci",
     "live_power_card_live_status": "Na żywo",
+    "live_power_card_local_gateway": "Brama lokalna",
     "live_power_card_mqtt_sample": "Odczyty MQTT",
     "live_power_card_not_charging": "Nie ładuje",
     "live_power_card_phase_view": "Widok faz",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone.",
               "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
               "local_battery_control": "Korzysta z nieudokumentowanego API. Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem.",
-              "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy.",
+              "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy. Jeśli to możliwe, z bramy pobierane są też odczyty mocy.",
               "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone.",
           "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
           "local_battery_control": "Korzysta z nieudokumentowanego API. Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem.",
-          "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy.",
+          "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy. Jeśli to możliwe, z bramy pobierane są też odczyty mocy.",
           "microinverter_lifetime_energy_enabled": "Włącza wszystkie czujniki energii całkowitej poszczególnych mikroinwerterów. Domyślnie: Wyłączone.",
           "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
           "nominal_voltage": "Typowe napięcie zasilania AC używane do szacowania mocy, gdy napięcie bieżące jest niedostępne. Domyślnie: Na podstawie telemetrii ładowarki, jeśli jest dostępna; w przeciwnym razie według regionu Home Assistant, z wartością zastępczą 230 V.",

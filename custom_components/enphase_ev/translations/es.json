@@ -15,6 +15,7 @@
     "live_power_card_idle": "En reposo",
     "live_power_card_importing": "Tomando de la red",
     "live_power_card_live_status": "En directo",
+    "live_power_card_local_gateway": "Puerta de enlace local",
     "live_power_card_mqtt_sample": "Lecturas MQTT",
     "live_power_card_not_charging": "Sin cargar",
     "live_power_card_phase_view": "Vista por fases",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
               "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
               "local_battery_control": "Usa una API no documentada. Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar.",
-              "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace.",
+              "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace. Cuando estén disponibles, también se leerán los datos de potencia de la puerta de enlace.",
               "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
           "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
           "local_battery_control": "Usa una API no documentada. Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar.",
-          "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace.",
+          "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace. Cuando estén disponibles, también se leerán los datos de potencia de la puerta de enlace.",
           "microinverter_lifetime_energy_enabled": "Activa todos los sensores de energía de por vida de cada microinversor. Valor predeterminado: Desactivado.",
           "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
           "nominal_voltage": "Tensión de alimentación de CA típica para estimar la potencia cuando no hay tensión en tiempo real. Valor predeterminado: Obtenido de la telemetría del cargador cuando está disponible; de lo contrario, según la región de Home Assistant, con un valor alternativo de 230 V.",

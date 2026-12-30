@@ -353,6 +353,7 @@ def runtime(hass):
     )
     entry.add_to_hass(hass)
     coord = SimpleNamespace(
+        live_status_runtime=None,
         hass=hass,
         config_entry=entry,
         site_id="123",

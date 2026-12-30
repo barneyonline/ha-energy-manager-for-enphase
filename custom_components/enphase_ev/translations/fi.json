@@ -15,6 +15,7 @@
     "live_power_card_idle": "Lepotila",
     "live_power_card_importing": "Ottaa verkosta",
     "live_power_card_live_status": "Reaaliajassa",
+    "live_power_card_local_gateway": "Paikallinen yhdyskäytävä",
     "live_power_card_mqtt_sample": "MQTT-lukemat",
     "live_power_card_not_charging": "Ei lataa",
     "live_power_card_phase_view": "Vaihenäkymä",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä.",
               "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
               "local_battery_control": "Käyttää dokumentoimatonta rajapintaa. Vaatii paikallisen pääsyn yhdyskäytävään. Tila säilyy sammutuksen jälkeen. Palauta aikataulu ennen käytöstä poistoa.",
-              "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään.",
+              "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään. Myös teholukemat haetaan yhdyskäytävästä, jos ne ovat saatavilla.",
               "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä.",
           "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
           "local_battery_control": "Käyttää dokumentoimatonta rajapintaa. Vaatii paikallisen pääsyn yhdyskäytävään. Tila säilyy sammutuksen jälkeen. Palauta aikataulu ennen käytöstä poistoa.",
-          "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään.",
+          "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään. Myös teholukemat haetaan yhdyskäytävästä, jos ne ovat saatavilla.",
           "microinverter_lifetime_energy_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset elinkaarienergia-anturit. Oletus: Pois käytöstä.",
           "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
           "nominal_voltage": "Tyypillinen vaihtovirtasyöttöjännite tehon arviointiin, kun reaaliaikaista jännitettä ei ole saatavilla. Oletus: Laturin telemetriasta, kun se on saatavilla; muuten Home Assistantin alueen mukaan, varaarvona 230 V.",

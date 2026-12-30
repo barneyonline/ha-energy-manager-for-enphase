@@ -505,6 +505,16 @@ async def test_overnight_power_requires_confirmed_zero(
         ("0", {"using_stale": True}),
         ("0", {"method": "seeded"}),
         ("0", {"source": "mqtt_sample"}),
+        ("0", {"source": "local_gateway"}),
+        (
+            "0",
+            {
+                "source": "local_gateway",
+                "live_status_received_at_utc": (
+                    now - timedelta(minutes=31)
+                ).isoformat(),
+            },
+        ),
         (
             "0",
             {
@@ -527,12 +537,13 @@ async def test_overnight_power_requires_confirmed_zero(
     ]:
         hass.states.async_set(production, value, attrs | extra)
         assert sensor.native_value is None
-    hass.states.async_set(
-        production,
-        0,
-        {"source": "mqtt_sample", "live_status_received_at_utc": now.isoformat()},
-    )
-    assert sensor.native_value == 0
+    for source in ("local_gateway", "mqtt_sample"):
+        hass.states.async_set(
+            production,
+            0,
+            {"source": source, "live_status_received_at_utc": now.isoformat()},
+        )
+        assert sensor.native_value == 0
     coord.last_update_success = False
     assert sensor.native_value is None
     coord.last_update_success = True
