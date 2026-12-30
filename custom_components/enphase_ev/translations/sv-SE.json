@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Autentiseringsinställningar är inte tillgängliga när Enphase-tjänsten är nere."
     },
+    "battery_override_invalid": {
+      "message": "Använd hela minuter och procent. Utelämna målet när urladdning är spärrad."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Kontrollera batteriläge, laddningsnivå och reserv."
+    },
+    "battery_override_unavailable": {
+      "message": "Kontrollera den valda Enphase-konfigurationen och aktivera ”Lokal åtkomst till gateway” och ”Lokal batteristyrning (experimentell)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Läget har inte bekräftats. Kontrollera gatewayen innan du försöker igen."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Lokalt · Ladda från nätet",
+        "discharge_to_load": "Lokalt · Ladda ur för förbrukning",
+        "no_discharge": "Lokalt · Ingen urladdning"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Skrivskyddad registrering",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant avslutar styrningen vid målet eller tidsgränsen. En bruten anslutning kan fördröja detta.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase config-post",
+          "name": "Enphase config-post"
+        },
+        "duration_minutes": {
+          "description": "Längsta tid (1–1440 min)",
+          "name": "Längsta tid"
+        },
+        "mode": {
+          "description": "Lokalt · Ladda från nätet, Lokalt · Ingen urladdning, Lokalt · Ladda ur för förbrukning",
+          "name": "Batteriläge"
+        },
+        "target_soc": {
+          "description": "Endast för laddning eller urladdning (1–100 %)",
+          "name": "Önskad laddningsnivå"
+        }
+      },
+      "name": "Starta tillfällig batteristyrning"
+    },
     "start_charging": {
       "name": "Starta laddning",
       "description": "Starta laddning på den valda Energy Manager for Enphase-laddaren.",

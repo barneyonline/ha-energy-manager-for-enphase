@@ -59,6 +59,7 @@ from .const import (
     OPT_SLOW_POLL_INTERVAL,
 )
 from .control_updates import FAILURE_DISPLAY_S
+from .battery_window import window_store
 from .local_battery import LocalBattery
 from .local_reserve import LocalReserve
 from .local_gateway import (
@@ -103,6 +104,7 @@ async def async_clear_export_limit_entry_access(
 ) -> None:
     """Remove the cached display and remembered submit denial."""
     hass.data.pop(f"{_STORAGE_PREFIX}.{entry_id}.submit_denied", None)
+    await window_store(hass, entry_id).async_remove()
     await Store[dict[str, float]](
         hass, 1, f"{_STORAGE_PREFIX}.{entry_id}.gateway"
     ).async_remove()
@@ -2441,6 +2443,8 @@ class ExportLimitRuntime:
     async def async_start(self) -> None:
         self._stopped = False
         self._sync_pending_issue()
+        if self.local_battery:
+            await self.local_battery.restore()
         if self.enabled:
             try:
                 await self.async_refresh(background=True)
@@ -2462,6 +2466,8 @@ class ExportLimitRuntime:
 
     async def async_wait_for_intent_transactions(self) -> None:
         """Drain shared intent work and a cancelled summary before replacement."""
+        if self.local_battery:
+            await self.local_battery.drain()
         if self._local:
             await self._local.drain()
         if self._stopped and (summary := self._portal_summary_task) is not None:

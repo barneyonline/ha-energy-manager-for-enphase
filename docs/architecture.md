@@ -498,6 +498,85 @@ Assistant.** The integration logs a warning if an override may still be active
 during an orderly shutdown. A crash or connection failure can leave the
 gateway running the last mode. Avoid multiple controllers on the same site.
 
+#### Timed battery overrides and charge targets
+
+The administrator action `enphase_ev.start_battery_override` uses the existing
+**Local gateway access** and **Local battery control (experimental)** options.
+Choose the Enphase config entry in Developer Tools → Actions. A verified
+single IQ Gateway, an on-grid IQ System Controller reading and a released
+scheduler are required. Grid charging also needs the permissions above.
+
+For example, charge from the grid until the battery reaches 80% or 30 minutes
+pass, whichever comes first.
+
+```yaml
+action: enphase_ev.start_battery_override
+data:
+  config_entry_id: "YOUR_ENPHASE_ENTRY_ID"
+  mode: charge_from_grid
+  duration_minutes: 30
+  target_soc: 80
+```
+
+| Mode | Stop condition in addition to the time limit |
+| --- | --- |
+| `charge_from_grid` | Charge reaches or exceeds the target, or 100% if omitted. |
+| `discharge_to_load` | Charge reaches or falls below the target or the gateway reserve. Targets below reserve are rejected. |
+| `no_discharge` | Prevent discharge for the requested time. Omit the target. Solar charging can continue. |
+
+Use a whole number of minutes from 1 to 1440. An optional target is an
+absolute battery percentage from 1 to 100. The target must be above the
+current charge for charging or below it for discharging. The action checks
+the scheduler's aggregate charge and derives reserve from backup energy and
+total capacity. It leaves the saved profile, schedules, reserve and export
+settings alone. Releasing the override returns control to Enphase, which
+may continue charging or discharging.
+
+When available, **System Profile** and **Charge Battery From Grid** show
+`override_mode`,
+`override_expires_at` (UTC), `override_target_soc` and
+`override_release_pending` while managed. These attributes can disappear
+during a connection failure. The charging switch is unavailable for other
+override modes. Choose **Local · Release override**
+to stop early, or turn off **Charge Battery From Grid** for a charging
+override. Release before changing modes. Direct manual overrides remain untimed.
+
+Home Assistant schedules the next check 30 seconds after the previous one
+finishes or at the deadline if it comes first. Each check samples the latest grid indication,
+permissions and required battery readings. A missing on-grid indication,
+lost permission or missing required charge or reserve reading at a check
+triggers release once the scheduler can be read. The target can be crossed
+and brief grid or permission changes can go undetected between checks.
+Home Assistant saves the deadline and intended mode before dispatch. After a restart it
+checks the paired gateway and resumes monitoring without restarting the
+override. If the first read after a dispatched timed start fails or shows
+a released scheduler, Home Assistant checks again after one second.
+A failed read leaves monitoring active. A released scheduler on recheck
+ends tracking with an unconfirmed start. Check the gateway if the mode changes later.
+A different observed override is left alone. The gateway cannot
+distinguish another controller requesting the same mode.
+
+**The timer runs in Home Assistant.** An outage, a disabled integration or
+loss of connectivity can delay release beyond the deadline. After a failed
+release, the integration checks the mode again before retrying. Check the
+gateway directly if control is unavailable. A target is unsuitable as a
+hard battery or grid limit.
+
+After a temporary storage failure, Home Assistant retries on the next check.
+If Core moves a corrupt file aside, check Repairs. A missing file or a null
+record looks like an empty timer to the integration. In that case monitoring
+cannot resume and new commands are not blocked by the timer. Check the
+gateway for an active override before sending another command.
+
+If the log reports “Cannot restore local battery timer”, the integration
+received an invalid record and blocks new overrides. Check the original gateway and release any
+active override through **System Profile** before proceeding. Confirm the
+scheduler reports no override (`acb_debug_mode: -1`). Back up Home Assistant
+and stop Core. Move only the affected entry's
+`.storage/enphase_ev.<entry_id>.battery_window` file outside `.storage` for
+inspection, then start Core. If you cannot verify the gateway or identify
+the affected entry, keep the record and seek support.
+
 ### Local Grid Mode
 
 With **Local gateway access** enabled and a confirmed IQ System Controller,

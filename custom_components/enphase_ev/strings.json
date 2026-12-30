@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Authentication settings are unavailable while the Enphase service is down."
     },
+    "battery_override_invalid": {
+      "message": "Use whole minutes and percentages. Omit the target for No discharge."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Check the battery mode, current charge and reserve."
+    },
+    "battery_override_unavailable": {
+      "message": "Check the selected Enphase entry and enable “Local gateway access” and “Local battery control (experimental)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Battery override unconfirmed. Check the gateway before retrying."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Local · Charge from grid",
+        "discharge_to_load": "Local · Discharge to load",
+        "no_discharge": "Local · No discharge"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Read-only capture",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant releases the override at the target or time limit. An offline gateway can delay release.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase config entry",
+          "name": "Enphase config entry"
+        },
+        "duration_minutes": {
+          "description": "Maximum duration (1–1440 min)",
+          "name": "Maximum duration"
+        },
+        "mode": {
+          "description": "Local · Charge from grid, Local · No discharge, Local · Discharge to load",
+          "name": "Battery operation"
+        },
+        "target_soc": {
+          "description": "Only for charging or discharging (1–100 %)",
+          "name": "Target charge"
+        }
+      },
+      "name": "Start timed battery override"
+    },
     "start_charging": {
       "name": "Start Charging",
       "description": "Start charging on the selected Energy Manager for Enphase charger.",

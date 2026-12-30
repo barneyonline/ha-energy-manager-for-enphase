@@ -951,6 +951,7 @@ class LocalGateway:
         *,
         release_only: int | None = None,
         expected: int | None = None,
+        prepare: SchedulerPreparation | None = None,
     ) -> tuple[BatteryScheduler, bool]:
         """Return verified state and whether a write was confirmed. Never replay a POST."""
         scope, owner = self._scope, self._owner
@@ -971,10 +972,15 @@ class LocalGateway:
         pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
         async with client.gateway_session(guarded=True) as session:
             gateway = surface.PinnedGateway(session, pin, self._device_response)
-            state = BatteryScheduler.parse(
-                await gateway.scheduler_request(owner.token, guard)
-            )
-            guard()
+
+            async def read_scheduler() -> BatteryScheduler:
+                reading = BatteryScheduler.parse(
+                    await gateway.scheduler_request(owner.token, guard)
+                )
+                guard()
+                return reading
+
+            state = await read_scheduler()
             if mode is None or (
                 release_only is not None and state.override != release_only
             ):
@@ -1004,6 +1010,13 @@ class LocalGateway:
                 authorize(mode, True)
                 sent = True
 
+            if prepare is not None:
+                validate = await prepare(state)
+                # A durable save can take time. Never act on a stale preflight.
+                fresh = await read_scheduler()
+                if fresh.override != state.override or mode not in fresh.supported:
+                    raise SchedulerConflict(fresh)
+                validate(fresh)
             authorize(mode, False)
             try:
                 ack = await gateway.scheduler_request(owner.token, before_write, mode)
@@ -1013,18 +1026,35 @@ class LocalGateway:
                 # A lost acknowledgement must never cause another write.
                 ack = {}
             guard()
-            actual = BatteryScheduler.parse(
-                await gateway.scheduler_request(owner.token, guard)
+            actual = await read_scheduler()
+            acknowledged = (
+                type(ack.get("acb_debug_mode")) is int and ack["acb_debug_mode"] == mode
             )
-            guard()
             if (
-                type(ack.get("acb_debug_mode")) is not int
-                or ack["acb_debug_mode"] != mode
+                prepare is not None
+                and sent
+                and actual.override == BatteryOverride.RELEASE
+            ):
+                # The scheduler can lag a dispatched start, even if the response was lost.
+                # Recheck once without ever resending or adopting a different mode.
+                await asyncio.sleep(TIMED_START_RECHECK_SECONDS)
+                guard()
+                actual = await read_scheduler()
+            if (
+                not acknowledged
                 or actual.override != mode
                 or (mode != BatteryOverride.RELEASE and mode not in actual.supported)
             ):
                 raise SchedulerConflict(actual)
             return actual, True
+
+
+TIMED_START_RECHECK_SECONDS = 1
+
+
+type SchedulerPreparation = Callable[
+    [BatteryScheduler], Awaitable[Callable[[BatteryScheduler], None]]
+]
 
 
 class BatteryScheduler(NamedTuple):
@@ -1034,6 +1064,8 @@ class BatteryScheduler(NamedTuple):
     current: int
     supported: tuple[BatteryOverride, ...]
     charge_from_grid_allowed: bool | None
+    soc: int | None = None
+    reserve: float | None = None
 
     @classmethod
     def parse(cls, data: dict[str, object]) -> BatteryScheduler:
@@ -1063,6 +1095,20 @@ class BatteryScheduler(NamedTuple):
             and label.strip().casefold() in (name.casefold(), name[5:].casefold())
         )
         allowed = data.get("Charge From Grid Allowed")
+        soc = data.get("agg_soc")
+        capacity, backup = data.get("max_energy"), data.get("Agg Backup Energy")
         return cls(
-            override, current, supported, allowed if isinstance(allowed, bool) else None
+            override,
+            current,
+            supported,
+            allowed if isinstance(allowed, bool) else None,
+            soc if type(soc) is int and 0 <= soc <= 100 else None,
+            (
+                100 * backup / capacity
+                if type(capacity) is int
+                and type(backup) is int
+                and 0 <= backup <= capacity
+                and capacity > 0
+                else None
+            ),
         )

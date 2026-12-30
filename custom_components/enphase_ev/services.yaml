@@ -1046,3 +1046,37 @@ get_charging_sessions:
       required: true
       selector:
         date:
+
+start_battery_override:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: enphase_ev
+    mode:
+      required: true
+      selector:
+        select:
+          translation_key: battery_override_mode
+          options:
+            - charge_from_grid
+            - no_discharge
+            - discharge_to_load
+    duration_minutes:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 1440
+          step: 1
+          mode: box
+          unit_of_measurement: min
+    target_soc:
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: box
+          unit_of_measurement: "%"

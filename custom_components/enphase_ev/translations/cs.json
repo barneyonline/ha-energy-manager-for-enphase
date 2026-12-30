@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Když je služba Enphase mimo provoz, nastavení ověřování není k dispozici."
     },
+    "battery_override_invalid": {
+      "message": "Zadejte celé minuty a procenta. Bez vybíjení neuvádějte cíl."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Zkontrolujte režim, nabití a rezervu baterie."
+    },
+    "battery_override_unavailable": {
+      "message": "Zkontrolujte vybranou konfiguraci Enphase a povolte „Místní přístup k bráně“ a „Místní řízení baterie (experimentální)“."
+    },
     "battery_override_unconfirmed": {
       "message": "Režim nebyl potvrzen. Před dalším pokusem zkontrolujte bránu."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Místní · Nabíjet ze sítě",
+        "discharge_to_load": "Místní · Vybíjet do spotřeby",
+        "no_discharge": "Místní · Nevybíjet"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Záznam pouze pro čtení",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant obnoví řízení po dosažení cíle nebo limitu. Výpadek spojení může obnovu zpozdit.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigurační záznam",
+          "name": "Enphase konfigurační záznam"
+        },
+        "duration_minutes": {
+          "description": "Maximální doba (1–1440 min)",
+          "name": "Maximální doba"
+        },
+        "mode": {
+          "description": "Místní · Nabíjet ze sítě, Místní · Nevybíjet, Místní · Vybíjet do spotřeby",
+          "name": "Režim baterie"
+        },
+        "target_soc": {
+          "description": "Pouze při nabíjení nebo vybíjení (1–100 %)",
+          "name": "Cílové nabití"
+        }
+      },
+      "name": "Spustit dočasný režim baterie"
+    },
     "start_charging": {
       "name": "Spustit nabíjení",
       "description": "Spustit nabíjení na vybrané nabíječce Energy Manager for Enphase.",

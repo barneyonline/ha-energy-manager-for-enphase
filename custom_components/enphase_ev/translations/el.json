@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Οι ρυθμίσεις ελέγχου ταυτότητας δεν είναι διαθέσιμες όσο η υπηρεσία Enphase είναι εκτός λειτουργίας."
     },
+    "battery_override_invalid": {
+      "message": "Χρησιμοποιήστε ακέραια λεπτά και ποσοστά. Παραλείψτε τον στόχο χωρίς εκφόρτιση."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Ελέγξτε τη λειτουργία, τη φόρτιση και την εφεδρεία της μπαταρίας."
+    },
+    "battery_override_unavailable": {
+      "message": "Ελέγξτε την επιλεγμένη καταχώριση Enphase και ενεργοποιήστε τις επιλογές «Τοπική πρόσβαση στην πύλη» και «Τοπικός έλεγχος μπαταρίας (πειραματικό)»."
+    },
     "battery_override_unconfirmed": {
       "message": "Η λειτουργία δεν επιβεβαιώθηκε. Ελέγξτε την πύλη πριν δοκιμάσετε ξανά."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Τοπικά · Φόρτιση από το δίκτυο",
+        "discharge_to_load": "Τοπικά · Εκφόρτιση στο φορτίο",
+        "no_discharge": "Τοπικά · Χωρίς εκφόρτιση"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Καταγραφή χωρίς αλλαγές",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Το Home Assistant λήγει τον έλεγχο στον στόχο ή στο χρονικό όριο. Η απώλεια σύνδεσης μπορεί να καθυστερήσει τη λήξη.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Καταχώρηση διαμόρφωσης Enphase",
+          "name": "Καταχώρηση διαμόρφωσης Enphase"
+        },
+        "duration_minutes": {
+          "description": "Μέγιστη διάρκεια (1–1440 min)",
+          "name": "Μέγιστη διάρκεια"
+        },
+        "mode": {
+          "description": "Τοπικά · Φόρτιση από το δίκτυο, Τοπικά · Χωρίς εκφόρτιση, Τοπικά · Εκφόρτιση στο φορτίο",
+          "name": "Λειτουργία μπαταρίας"
+        },
+        "target_soc": {
+          "description": "Μόνο για φόρτιση ή εκφόρτιση (1–100 %)",
+          "name": "Στόχος φόρτισης"
+        }
+      },
+      "name": "Έναρξη προσωρινού ελέγχου μπαταρίας"
+    },
     "start_charging": {
       "name": "Έναρξη φόρτισης",
       "description": "Έναρξη φόρτισης στον επιλεγμένο φορτιστή Energy Manager for Enphase.",

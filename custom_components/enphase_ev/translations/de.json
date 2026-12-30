@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Die Authentifizierungseinstellungen sind nicht verfügbar, während der Enphase-Dienst ausgefallen ist."
     },
+    "battery_override_invalid": {
+      "message": "Ganze Minuten und Prozentwerte verwenden. Bei gesperrter Entladung das Ziel weglassen."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Batteriemodus, Ladestand und Reserve prüfen."
+    },
+    "battery_override_unavailable": {
+      "message": "Prüfe den ausgewählten Enphase-Eintrag und aktiviere „Lokaler Gateway-Zugriff“ und „Lokale Batteriesteuerung (experimentell)“."
+    },
     "battery_override_unconfirmed": {
       "message": "Batteriemodus nicht bestätigt. Vor einem erneuten Versuch das Gateway prüfen."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Lokal · Aus dem Netz laden",
+        "discharge_to_load": "Lokal · Für Eigenverbrauch entladen",
+        "no_discharge": "Lokal · Nicht entladen"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Schreibgeschützte Aufzeichnung",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant beendet die Steuerung beim Zielwert oder Zeitlimit. Ein Verbindungsabbruch kann dies verzögern.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase-Konfigurationseintrag",
+          "name": "Enphase-Konfigurationseintrag"
+        },
+        "duration_minutes": {
+          "description": "Maximale Dauer (1–1440 min)",
+          "name": "Maximale Dauer"
+        },
+        "mode": {
+          "description": "Lokal · Aus dem Netz laden, Lokal · Nicht entladen, Lokal · Für Eigenverbrauch entladen",
+          "name": "Batteriebetrieb"
+        },
+        "target_soc": {
+          "description": "Nur beim Laden oder Entladen (1–100 %)",
+          "name": "Zielladestand"
+        }
+      },
+      "name": "Zeitlich begrenzte Batteriesteuerung starten"
+    },
     "start_charging": {
       "name": "Laden starten",
       "description": "Startet den Ladevorgang am ausgewählten Energy Manager for Enphase-Ladegerät.",

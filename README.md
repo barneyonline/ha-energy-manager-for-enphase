@@ -204,6 +204,15 @@ spreads the increase over the observed delay, including when averaging is on.
 This is an estimate of past usage. The meters cannot show exactly when the
 power was used during the delay.
 
+### Timed battery overrides
+
+Use [Start timed battery override](docs/architecture.md#timed-battery-overrides-and-charge-targets)
+to charge from the grid, prevent discharge or discharge to the home for up to
+24 hours. Add a target percentage to end charging or discharging early.
+Enable **Local gateway access** and **Local battery control (experimental)**
+on a site with an IQ System Controller. Use **System Profile** to release early.
+Home Assistant runs the timer, so connectivity loss can delay release.
+
 ### Local power monitoring
 
 Enable **Configure → Features → Advanced Features → Local gateway access**

@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Los ajustes de autenticación no están disponibles mientras el servicio de Enphase esté caído."
     },
+    "battery_override_invalid": {
+      "message": "Usa minutos y porcentajes enteros. Omite el objetivo si se impide la descarga."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Comprueba el modo, la carga y la reserva de la batería."
+    },
+    "battery_override_unavailable": {
+      "message": "Comprueba la entrada de Enphase seleccionada y activa «Acceso local a la puerta de enlace» y «Control local de batería (experimental)»."
+    },
     "battery_override_unconfirmed": {
       "message": "Modo sin confirmar. Comprueba la puerta de enlace antes de volver a intentarlo."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Local · Cargar desde la red",
+        "discharge_to_load": "Local · Descargar para consumo",
+        "no_discharge": "Local · Sin descarga"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Captura de solo lectura",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant finaliza el control al alcanzar el objetivo o el límite de tiempo. Una desconexión puede retrasarlo.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Entrada de configuración de Enphase",
+          "name": "Entrada de configuración de Enphase"
+        },
+        "duration_minutes": {
+          "description": "Duración máxima (1–1440 min)",
+          "name": "Duración máxima"
+        },
+        "mode": {
+          "description": "Local · Cargar desde la red, Local · Sin descarga, Local · Descargar para consumo",
+          "name": "Modo de batería"
+        },
+        "target_soc": {
+          "description": "Solo para carga o descarga (1–100 %)",
+          "name": "Carga objetivo"
+        }
+      },
+      "name": "Iniciar control temporal de la batería"
+    },
     "start_charging": {
       "name": "Iniciar carga",
       "description": "Inicia la carga en el cargador Energy Manager for Enphase seleccionado.",
