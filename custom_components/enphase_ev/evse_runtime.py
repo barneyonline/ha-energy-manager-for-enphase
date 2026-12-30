@@ -4174,9 +4174,15 @@ class EvseRuntime:
             )
         if lifetime is None and "derived_last_lifetime_kwh" in previous:
             # A fresh charging status can change power without sampling the meter.
-            snapshot["derived_last_lifetime_kwh"] = previous[
-                "derived_last_lifetime_kwh"
-            ]
+            # Keep the meter clock to reject replayed reports, but never start
+            # a charging window from an idle counter on a status-only transition.
+            started = (
+                previous_data.get("actual_charging") is False
+                and payload.get("actual_charging") is True
+            )
+            snapshot["derived_last_lifetime_kwh"] = (
+                None if started else previous["derived_last_lifetime_kwh"]
+            )
             snapshot["derived_last_energy_ts"] = last_energy_ts
         method = snapshot.get("derived_power_method")
         if (

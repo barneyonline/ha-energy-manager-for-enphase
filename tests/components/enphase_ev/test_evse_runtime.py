@@ -2270,6 +2270,132 @@ async def test_pending_charge_mode_refresh_reads_scheduler_despite_embedded_mode
     assert not runtime.snapshot.pending_charge_modes
 
 
+@pytest.mark.parametrize("plugged_in", [False, True])
+@pytest.mark.parametrize(("idle_seconds", "first_seconds"), [(1380, 300), (3600, 105)])
+def test_first_power_window_excludes_idle_time(
+    coordinator_factory, plugged_in, idle_seconds, first_seconds
+):
+    from custom_components.enphase_ev.const import (
+        EVSE_LIVE_POWER,
+        EVSE_POWER_VALID_UNTIL,
+    )
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    start = dt_util.utcnow()
+
+    def observe(previous, seconds, charging, energy=None):
+        stamp = start + timedelta(seconds=seconds)
+        payload = {
+            "actual_charging": charging,
+            "plugged": charging or plugged_in,
+            "sampled_at_ts": stamp.timestamp(),
+        }
+        lifetime = None
+        if energy is not None:
+            payload["lifetime_kwh"] = energy
+            lifetime = EvseLifetimeObservation(stamp, stamp + timedelta(seconds=300))
+        coord.evse_runtime.apply_power_observation(
+            serial, payload, previous, has_live_charging_state=True, lifetime=lifetime
+        )
+        return payload
+
+    baseline = observe(None, -idle_seconds, False, 40.0)
+    idle = observe(baseline, -15, False)
+    assert idle["derived_power_method"] == "idle"
+    assert idle["derived_power_w"] == 0
+    transition = observe(idle, 0, True)
+    assert EVSE_LIVE_POWER not in transition
+    pending = observe(transition, 15, True)
+    energy = 40.0 + 4.14 * first_seconds / 3600
+    first = observe(pending, first_seconds, True, energy)
+    assert first["derived_power_w"] == 0
+    assert first["derived_power_method"] == "seeded"
+    assert first["derived_power_window_seconds"] is None
+    assert EVSE_LIVE_POWER not in first
+    assert EVSE_POWER_VALID_UNTIL not in first
+
+    previous = first
+    for interval in (1, 2):
+        seconds = first_seconds + interval * 300
+        previous = observe(previous, seconds, True, energy + interval * 0.345)
+        assert previous["derived_power_method"] == "lifetime_energy_window"
+        assert previous["derived_power_window_seconds"] == 300
+        assert previous["derived_power_w"] == 4140
+        assert EVSE_LIVE_POWER in previous
+        assert previous[EVSE_POWER_VALID_UNTIL] == start + timedelta(
+            seconds=seconds + 300
+        )
+
+
+@pytest.mark.parametrize("idle_minutes", [23, 60])
+@pytest.mark.parametrize(
+    "replay_offset", [None, -30, 0], ids=["fresh", "older", "same"]
+)
+def test_first_power_window_meter_clock(
+    coordinator_factory, idle_minutes, replay_offset
+):
+    from custom_components.enphase_ev.const import (
+        EVSE_LIVE_POWER,
+        EVSE_POWER_VALID_UNTIL,
+    )
+    from custom_components.enphase_ev.evse_power import EvseLifetimeObservation
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    start = dt_util.utcnow()
+    idle_at = start - timedelta(minutes=idle_minutes)
+    idle = {
+        "actual_charging": False,
+        "derived_power_method": "idle",
+        "derived_power_w": 0,
+        "derived_last_lifetime_kwh": 40.0,
+        "derived_last_energy_ts": idle_at.timestamp(),
+    }
+    coord.evse_runtime.restore_power_baseline({serial: idle})
+
+    def charge(previous, status_at, meter_at=None, energy=None):
+        payload = {"actual_charging": True, "sampled_at_ts": status_at.timestamp()}
+        lifetime = None
+        if meter_at is not None:
+            payload["lifetime_kwh"] = energy
+            lifetime = EvseLifetimeObservation(
+                meter_at, status_at + timedelta(seconds=300)
+            )
+        coord.evse_runtime.apply_power_observation(
+            serial, payload, previous, has_live_charging_state=True, lifetime=lifetime
+        )
+        return payload
+
+    previous = idle
+    first_at = start
+    if replay_offset is not None:
+        transition = charge(idle, start)
+        replay_at = idle_at + timedelta(seconds=replay_offset)
+        previous = charge(transition, start + timedelta(seconds=15), replay_at, 40.1)
+        assert previous["derived_last_energy_ts"] == idle_at.timestamp()
+        assert previous["derived_last_lifetime_kwh"] is None
+        assert previous["derived_power_window_seconds"] is None
+        assert EVSE_LIVE_POWER not in previous
+        assert EVSE_POWER_VALID_UNTIL not in previous
+        first_at += timedelta(seconds=300)
+
+    first = charge(previous, first_at, first_at, 40.345)
+    assert first["derived_power_method"] == "seeded"
+    assert first["derived_power_window_seconds"] is None
+    assert first["derived_last_energy_ts"] == first_at.timestamp()
+    assert first["derived_last_lifetime_kwh"] == 40.345
+    assert EVSE_LIVE_POWER not in first
+    assert EVSE_POWER_VALID_UNTIL not in first
+
+    next_at = first_at + timedelta(seconds=300)
+    second = charge(first, next_at, next_at, 40.69)
+    assert second["derived_power_window_seconds"] == 300
+    assert second["derived_power_w"] == 4140
+    assert EVSE_LIVE_POWER in second
+
+
 @pytest.mark.parametrize("offset_seconds", [None, -30, 0])
 def test_lifetime_counter_with_unproven_clock_retains_restored_power(
     coordinator_factory, offset_seconds
