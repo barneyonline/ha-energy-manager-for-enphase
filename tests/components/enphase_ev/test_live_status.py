@@ -960,6 +960,13 @@ def _frame(charge=75):
 
 
 @pytest.fixture
+def closed_relay():
+    return live_status.LocalRelay.from_payload(
+        RANDOM_SERIAL, {"mains_oper_state": "closed"}
+    )
+
+
+@pytest.fixture
 def trial_listeners():
     trial = live_status.LiveStatusRuntime()
     writes = Mock()
@@ -1018,6 +1025,9 @@ async def test_grid_relay_coverage_waits_for_a_shared_sample(
         assert trial.snapshot is frame
         assert trial.covers_grid_mode_read is (mode is not None)
         assert trial.grid_mode_snapshot == ((mode, frame) if mode is not None else None)
+        assert trial.displayed_grid_mode == (
+            (mode, "mqtt_sample", frame) if mode is not None else None
+        )
     finally:
         await trial.async_stop_sampling()
 
@@ -1603,6 +1613,22 @@ async def test_shared_mode_attributes_expire_without_changing_controls(
         assert battery_state.attributes["gateway_battery_mode"] == "cost_savings"
         assert grid_state.state == "on_grid"
         assert grid_state.attributes["source"] == "livestream_grid_relay"
+        trial.set_local_relay(
+            live_status.LocalRelay.from_payload(
+                RANDOM_SERIAL,
+                {"mains_oper_state": "open", "mains_admin_state": "closed"},
+            )
+        )
+        local = hass.states.get(grid.entity_id)
+        assert local.state == "off_grid"
+        assert local.attributes["source"] == "local_gateway"
+        assert local.attributes["grid_relay"] == "OPER_RELAY_OPEN"
+        assert "grid_relay:OPER_RELAY_CLOSED" not in local.attributes["raw_states"]
+        assert coord.grid_mode == "on_grid"
+        trial.sync_gateway(lambda: RANDOM_SERIAL)
+        assert trial.local_relay is not None
+        trial.clear_local_relay()
+        assert hass.states.get(grid.entity_id).state == "on_grid"
         assert grid_state.attributes["generator_relay_status"] == "OPER_RELAY_GEN_OPEN"
         timestamp = frame.received_at.isoformat()
         assert (
@@ -1678,11 +1704,11 @@ async def test_grid_mode_uses_dedicated_reading_without_live_status_runtime(
 
 
 async def test_gateway_change_invalidates_sample_live_stream_and_capture(
-    hass, trial_listeners
+    hass, trial_listeners, closed_relay
 ):
     trial, _, _ = trial_listeners
     started = asyncio.Event()
-    frame = _frame()
+    frame = replace(_frame(), grid_relay="OPER_RELAY_OPEN")
 
     async def capture(_serial, receive, _ended):
         receive(frame)
@@ -1707,7 +1733,11 @@ async def test_gateway_change_invalidates_sample_live_stream_and_capture(
         await asyncio.wait_for(started.wait(), 1)
         trial.sync_gateway(lambda: RANDOM_SERIAL)
         assert trial.source == "live_status"
+        trial.set_local_relay(closed_relay)
+        changes = []
+        trial.subscribe_modes(lambda: changes.append(trial.displayed_grid_mode))
         trial.sync_gateway(lambda: None)
+        assert changes == [None]
         assert trial.source == "polling"
         assert trial.report()["status"] == "gateway_changed"
         assert not trial.live_power_active
@@ -2593,3 +2623,39 @@ async def test_gateway_profile_observer_shares_live_session(hass, trial_listener
     await trial.observe_live_power(RANDOM_SERIAL, calls.append)
     assert len(calls) == 2
     assert not trial.live_power_active
+
+
+async def test_grid_only_gateway_change(closed_relay):
+    trial = live_status.LiveStatusRuntime()
+    trial.set_local_relay(closed_relay)
+    trial.configure_fields(frozenset({"solar_w"}))
+    trial.sync_gateway(lambda: RANDOM_SERIAL)
+    assert trial.local_relay is closed_relay
+    trial.sync_gateway(lambda: None)
+    assert trial.local_relay is None
+
+
+async def test_relay_fallback_waits_for_platform_unload(closed_relay):
+    trial = live_status.LiveStatusRuntime()
+    trial.set_local_relay(closed_relay)
+    changes = []
+    trial.subscribe_modes(lambda: changes.append(trial.displayed_grid_mode))
+    with pytest.raises(RuntimeError), trial.defer_removal_fallback():
+        trial.clear_local_relay()
+        assert not changes
+        raise RuntimeError
+    assert changes == [None]
+
+
+async def test_invalid_mode_listener_keeps_valid_local_relay(caplog, closed_relay):
+    trial = live_status.LiveStatusRuntime()
+    unsubscribe = trial.subscribe_modes(Mock(side_effect=ValueError("private")))
+    states = []
+    trial.subscribe_modes(lambda: states.append(trial.displayed_grid_mode))
+    trial.set_local_relay(closed_relay)
+    assert states == [("on_grid", "local_gateway", closed_relay)]
+    assert "rejected its state update" in caplog.text
+    assert "private" not in caplog.text
+    unsubscribe()
+    trial.clear_local_relay()
+    assert states[-1] is None

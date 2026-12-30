@@ -4,6 +4,7 @@ import pytest
 
 from custom_components.enphase_ev.battery_grid_helpers import (
     grid_relay_candidates,
+    local_grid_relay,
     normalize_grid_mode_status_value,
 )
 
@@ -43,3 +44,18 @@ def test_relay_wrapper_traversal_preserves_candidate_order_and_unknown_values():
         "nested payload",
     ]
     assert grid_relay_candidates("unsupported scalar") == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {},
+        {"err": True, "mains_oper_state": "closed"},
+        {"mains_oper_state": []},
+        {"mains_admin_state": "open"},
+    ],
+)
+def test_reject_invalid_local_relay(payload):
+    with pytest.raises(ValueError):
+        local_grid_relay(payload)

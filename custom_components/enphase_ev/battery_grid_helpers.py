@@ -1,4 +1,4 @@
-"""Pure normalization of BatteryConfig grid relay observations."""
+"""Pure normalization of local and cloud grid relay observations."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from .parsing_helpers import coerce_optional_text
 
 
 def normalize_grid_mode_status_value(value: object) -> str | None:
-    """Normalize cloud relay tokens without depending on coordinator state."""
+    """Normalize relay tokens without depending on coordinator state."""
 
     text = coerce_optional_text(value)
     if text is None:
@@ -24,6 +24,21 @@ def normalize_grid_mode_status_value(value: object) -> str | None:
     }:
         return "on_grid"
     return None
+
+
+def local_grid_relay(payload: object) -> tuple[str, str]:
+    """Convert a known operational contact into its grid mode and relay token."""
+    state = (
+        payload.get("mains_oper_state")
+        if isinstance(payload, dict) and not payload.get("err")
+        else None
+    )
+    if state not in ("closed", "open"):
+        raise ValueError
+    token = f"OPER_RELAY_{state.upper()}"
+    mode = normalize_grid_mode_status_value(token)
+    assert mode is not None
+    return mode, token
 
 
 def grid_relay_candidates(payload: object) -> list[object]:

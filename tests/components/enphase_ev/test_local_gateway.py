@@ -723,7 +723,15 @@ async def test_reload_respects_retry_after(hass, http, origin):
         await g.read(SERIAL, http.client)
     saved = store.async_save.call_args.args[0]
     assert saved[origin] > time.time() + 590
-    assert set(saved) == {"owner", "device", "failures", "next", "power", "reserve"}
+    assert set(saved) == {
+        "owner",
+        "device",
+        "failures",
+        "next",
+        "power",
+        "grid",
+        "reserve",
+    }
     store.async_load.return_value = saved
     replacement = LocalGateway(PIN)
     await replacement.restore_deadlines(store)
@@ -1952,7 +1960,29 @@ def _set_iq_gateway_inventory(coord):
         return_value=[{"serial_number": SERIAL, "name": "IQ Gateway"}]
     )
     coord.battery_has_encharge = False
+    coord.battery_has_enpower = False
     coord.battery_has_acb = False
+
+
+class _MonitorClock:
+    """Pause one reader at its next poll or cooldown."""
+
+    def __init__(self, display):
+        self.display = display
+        self.intervals = asyncio.Queue()
+        self.resume = asyncio.Event()
+
+    async def sleep(self, delay):
+        self.intervals.put_nowait(delay)
+        await self.resume.wait()
+        self.resume.clear()
+
+    async def wait_for_poll(self, started):
+        await self.sleep(self.display.local_power_interval)
+
+    async def advance(self):
+        self.resume.set()
+        return await asyncio.wait_for(self.intervals.get(), 2)
 
 
 @pytest.fixture
@@ -1965,7 +1995,9 @@ async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
     display.configure_fields(frozenset({"solar_w"}))
     gateway = LocalGateway(PIN)
     coord = _gateway_coordinator(hass, http.client)
-    coord.config_entry = SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True})
+    coord.config_entry = SimpleNamespace(
+        options={OPT_LOCAL_GATEWAY_ENABLED: True, OPT_LOCAL_GATEWAY_PIN: PIN}
+    )
     coord.live_status_runtime = display
     coord.runtime_active = True
     _set_iq_gateway_inventory(coord)
@@ -1985,37 +2017,24 @@ async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
     display.subscribe(
         "current_production_power", lambda: seen.append(display.source), Mock()
     )
-    intervals = asyncio.Queue()
-    resume = asyncio.Event()
-
-    async def sleep(seconds):
-        intervals.put_nowait(seconds)
-        await resume.wait()
-        resume.clear()
-
-    async def wait_for_poll(started):
-        await sleep(display.local_power_interval)
+    clock = _MonitorClock(display)
 
     async def resume_until_stopped():
-        resume.set()
+        clock.resume.set()
         await asyncio.wait_for(asyncio.shield(gateway._power_task), 2)
-
-    async def advance():
-        resume.set()
-        return await asyncio.wait_for(intervals.get(), 2)
 
     with (
         patch(
             "custom_components.enphase_ev.local_gateway.asyncio",
-            Mock(wraps=asyncio, sleep=sleep),
+            Mock(wraps=asyncio, sleep=clock.sleep),
         ),
-        patch.object(display, "wait_for_local_poll", side_effect=wait_for_poll),
+        patch.object(display, "wait_for_local_poll", side_effect=clock.wait_for_poll),
     ):
         gateway.observe(coord, CLOUD, Mock())
         await gateway._task
         task = gateway._power_task
         try:
-            assert await asyncio.wait_for(intervals.get(), 2) == 30
+            assert await asyncio.wait_for(clock.intervals.get(), 2) == 30
             assert display.snapshot.solar_w == 812.3
             health = gateway.diagnostics()
             assert health["power_status"] == "active"
@@ -2033,8 +2052,8 @@ async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
                 gateway=gateway,
                 display=display,
                 coord=coord,
-                advance=advance,
-                intervals=intervals,
+                advance=clock.advance,
+                intervals=clock.intervals,
                 resume_until_stopped=resume_until_stopped,
                 seen=seen,
                 sample=sample,
@@ -2188,7 +2207,7 @@ async def test_iq_gateway_power_denial_recovery(iq_gateway_power_monitor, http):
     monitor.gateway._save_deadlines = AsyncMock(side_effect=save_after_release)
     assert await monitor.advance() > 290
     monitor.gateway._save_deadlines.assert_awaited_once()
-    monitor.gateway._power_retry = 0
+    monitor.gateway._access_retry["power"] = 0
     await _assert_iq_gateway_recovery(monitor, http)
 
 
@@ -2214,7 +2233,7 @@ async def test_gateway_power_denial_is_scoped_and_persisted():
     store.async_load.return_value = store.async_save.await_args.args[0]
     restored = LocalGateway(PIN)
     await restored.restore_deadlines(store)
-    assert restored._power_retry > time.monotonic() + 890
+    assert restored._access_retry["power"] > time.monotonic() + 890
     assert restored._device_after < time.monotonic()
     await gateway._optional_response(
         GatewayResponse(401, 600), previous, resource="power"
@@ -2461,9 +2480,9 @@ async def test_reserve_denial_recovery(reserve_site):
     store.async_load.return_value = store.async_save.await_args.args[0]
     restored = LocalGateway(PIN)
     await restored.restore_deadlines(store)
-    assert restored._reserve_retry > time.monotonic() + 290
-    assert restored._power_retry < time.monotonic()
-    device.gateway._reserve_retry = 0
+    assert restored._access_retry["reserve"] > time.monotonic() + 290
+    assert restored._access_retry["power"] < time.monotonic()
+    device.gateway._access_retry["reserve"] = 0
     await local.poll(start + 60, publish)
     assert not device.gateway._owner.usable
     assert entity.native_value == 21
@@ -2503,3 +2522,74 @@ async def test_reserve_retirement_during_read(hass, config_entry, coordinator_fa
         runtime.stop()
         remove()
         await local.gateway.drain()
+
+
+@pytest.mark.parametrize("stop", ["disabled", "expired", "denied", "unload", "pin"])
+async def test_gateway_grid_monitor(iq_gateway_power_monitor, http, stop, monkeypatch):
+    """Exercise the real pinned GET with a paused, independent power monitor."""
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+
+    monitor = iq_gateway_power_monitor
+    gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
+    clock = _MonitorClock(display)
+    monkeypatch.setattr(display, "wait_for_local_poll", clock.wait_for_poll)
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep", clock.sleep
+    )
+    coord.battery_has_enpower = True
+    gateway._next = 0
+    relay = {
+        "mains_admin_state": "closed",
+        "mains_oper_state": "closed",
+        "srt12_state": "open",
+        "srt13_state": "open",
+        "der1_state": 1,
+        "der2_state": 0,
+        "der3_state": 0,
+        "user_commanded_offgrid_vls_offset": 0,
+        "Enchg_grid_mode": "multimode-ongrid",
+        "Solar_grid_mode": "multimode-ongrid",
+    }
+    http.side_effect = [
+        response(INFO),
+        response(json.dumps(BODY)),
+        response(json.dumps(relay)),
+    ]
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    task = gateway._grid_task
+    assert await asyncio.wait_for(clock.intervals.get(), 2) == 30
+    assert http.call_args.args[0] == "https://envoy.local/ivp/ensemble/relay"
+    assert display.local_relay.mode == "on_grid"
+    assert not display.covers_grid_mode_read
+    if stop == "unload":
+        gateway.clear()
+        await gateway.drain()
+        assert display.local_relay is None
+        return
+    http.side_effect = [
+        response(json.dumps(dict(relay, mains_oper_state="open"))),
+        response('{"mains_oper_state":"unknown"}'),
+        response(status=403),
+    ]
+    assert await clock.advance() == 30
+    assert display.local_relay.mode == "off_grid"
+    assert await clock.advance() == 30
+    assert display.local_relay is None
+    assert await clock.advance() == 30
+    assert gateway._access_retry["power"] == gateway._access_retry["reserve"] == 0
+    assert 290 < await clock.advance() <= 300
+    assert display.snapshot.solar_w == 812.3
+    gateway._access_retry["grid"] = 0
+    calls_before_stop = http.call_count
+    http.side_effect = [response(status=401)]
+    if stop == "disabled":
+        coord.config_entry.options[OPT_LOCAL_GATEWAY_ENABLED] = False
+    if stop == "expired":
+        gateway._owner = replace(gateway._owner, expires=0)
+    if stop == "pin":
+        coord.config_entry.options.pop(OPT_LOCAL_GATEWAY_PIN)
+    clock.resume.set()
+    await asyncio.wait_for(asyncio.shield(task), 2)
+    assert http.call_count == calls_before_stop + int(stop == "denied")
+    assert display.local_relay is None

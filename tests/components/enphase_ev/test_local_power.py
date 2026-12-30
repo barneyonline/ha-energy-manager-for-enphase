@@ -17,7 +17,7 @@ from custom_components.enphase_ev.api_client.local_power import (
     PowerReader,
 )
 from custom_components.enphase_ev.api_models import ALL_LIVE_FIELDS
-from custom_components.enphase_ev.live_status import LiveStatusRuntime
+from custom_components.enphase_ev.live_status import LiveStatusRuntime, LocalRelay
 
 ROSTER = frozenset({"a", "b"})
 BATTERY_SITE = PowerInventory(fields=ALL_LIVE_FIELDS, batteries=ROSTER)
@@ -192,8 +192,13 @@ async def test_iq_gateway_live_session_reschedules_local_poll_and_expiry(
         PowerInventory(fields=display.local_power_fields, batteries=frozenset()),
     )
     display.set_local_power("site", frame)
+    display.set_local_relay(
+        LocalRelay.from_payload("site", {"mains_oper_state": "closed"})
+    )
+    relay_received = display._relay_received_at
     received = display._local_received_at
     assert display.local_power_interval == 30
+    assert display._relay_expiry.when() == relay_received + 60
     assert display._local_expiry.when() == received + 60
 
     async def stream(*args):
@@ -207,18 +212,21 @@ async def test_iq_gateway_live_session_reschedules_local_poll_and_expiry(
     assert display.start_live_power(hass, stream, "site")
     await asyncio.wait_for(pending, 1)
     assert display.local_power_interval == 5
+    assert display._relay_expiry.when() == relay_received + 10
     assert display._local_expiry.when() == received + 10
     pending = asyncio.create_task(display.wait_for_local_poll(received))
     await asyncio.sleep(0)
     await display.async_stop()
     assert not pending.done()
     assert display.local_power_interval == 30
+    assert display._relay_expiry.when() == relay_received + 60
     assert display._local_expiry.when() == received + 60
     assert display.snapshot is frame
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
     display.clear_local_power()
+    display.clear_local_relay()
 
 
 async def test_iq_gateway_charge_cache_tracks_battery_roster(iq_gateway_power_reports):
