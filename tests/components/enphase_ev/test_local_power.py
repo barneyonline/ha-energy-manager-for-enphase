@@ -310,3 +310,47 @@ async def test_iq_gateway_sensor_joins_after_first_sample(iq_gateway_power_frame
     display.set_local_power("site", replace(iq_gateway_power_frame, grid_w=450))
     assert seen == ["local_gateway"]
     display.clear_local_power()
+
+
+async def test_gateway_energy_meters(iq_gateway_power_reports):
+    """Read each direction from its configured meter, even with storage disabled."""
+    reports = iq_gateway_power_reports
+    grid, _, solar = reports[READINGS]
+    solar.update(actEnergyDlvd=1000.25, actEnergyRcvd=42)
+    grid.update(actEnergyDlvd=570.625, actEnergyRcvd=420.5)
+    reader = PowerReader()
+    read = AsyncMock(side_effect=reports.__getitem__)
+    frame = await reader.sample(read, BATTERY_SITE)
+    meters = frame.gateway_energy
+    assert meters.solar_wh == 1000.25
+    assert meters.imported_wh == 570.625
+    assert meters.exported_wh == 420.5
+    assert "gateway_energy" not in frame.as_dict()
+    _advance_meter_timestamp(reports)
+    solar["actEnergyDlvd"] = True
+    grid.update(actEnergyDlvd=-1, actEnergyRcvd=0)
+    second = await reader.sample(read, BATTERY_SITE)
+    assert second.gateway_energy == replace(
+        meters,
+        timestamp=meters.timestamp + 1,
+        solar_wh=None,
+        imported_wh=None,
+        exported_wh=0,
+    )
+    reader.invalidate()
+    _advance_meter_timestamp(reports)
+    assert (
+        await reader.sample(read, BATTERY_SITE)
+    ).gateway_energy.epoch is not meters.epoch
+
+
+@pytest.mark.parametrize("index", [0, 2])
+async def test_duplicate_report_still_requires_valid_power(
+    iq_gateway_power_reports, index
+):
+    reader = PowerReader()
+    read = AsyncMock(side_effect=iq_gateway_power_reports.__getitem__)
+    assert await reader.sample(read, BATTERY_SITE)
+    iq_gateway_power_reports[READINGS][index]["activePower"] = None
+    with pytest.raises(ValueError):
+        await reader.sample(read, BATTERY_SITE)

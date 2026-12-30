@@ -624,9 +624,35 @@ requests an owner token or wakes a cloud poll.
 - The existing sensors and card use one receipt timestamp per frame. Explicit
   diagnostic display trials retain their own measurements. Live MQTT, scheduled
   MQTT and polling remain available for fallback. Charger readings, relay modes,
-  profile confirmation, cumulative energy and automation inputs internal to the
+  profile confirmation and automation inputs internal to the
   integration keep their own data sources. External automations that use these
   sensors see the new values and cadence.
+
+The same validated frames feed the existing lifetime sensors independently
+of the MQTT display. The production meter supplies delivered Wh. The net
+consumption meter supplies delivered Wh for import and received Wh for
+export. An absent or invalid counter affects only that direction.
+Household energy integrates the household power balance. Battery charge
+and discharge integrate the negative and positive parts of battery power,
+splitting a linear change at zero. All three estimates use the actual time
+between meter reports.
+
+Each sensor keeps its fractional local total separately from the guarded
+Enlighten baseline and daily checkpoint. The first sample anchors the meter
+to the existing total, so a gateway with a shorter history cannot replace
+site history. The last measured counter and a digest of gateway and meter identity
+allow direct readings to bridge interruptions of up to 30 minutes.
+A replacement meter, regression or implausible jump breaks that comparison.
+Power estimates never span restarts, failed reads or gaps longer than two
+polling intervals.
+
+The displayed total survives restart and source loss. Accepted cloud reports
+replace intervals they cover. Only complete intervals starting at or after
+the report time contribute on top of the cloud total. A lower estimate holds
+the display steady until subsequent energy absorbs the difference. Each
+sensor keeps up to 360 pending increments, combining older ones during long
+outages. Confirmed lifetime resets clear this history.
+The gateway never receives a write for energy monitoring.
 
 Diagnostics under export limit local health include `power_status` and
 `power_last_success` (Unix seconds). Disabling local access stops sampling and
@@ -1664,7 +1690,7 @@ minutes or at midnight in the source time zone, whichever comes first. Entity-ow
 publish expiry without waiting for another coordinator callback and are cancelled
 on recovery/removal. Current-power and VPP managers retain their separate
 source-specific policies. Cumulative energy totals retain their baselines internally while
-reported values expire after 30 minutes. Restoration retains the original clock.
+cloud readings expire after 30 minutes. Fresh local increments can maintain availability for supported site totals. Restoration retains the original clock.
 A rejected decrease cannot extend a counter's deadline. The inverter inventory
 persists the accepted counter with its verification time so a restart preserves
 the floor for both individual sensors and arrays. Daily heat-pump totals expose a source-day `last_reset` so recorder

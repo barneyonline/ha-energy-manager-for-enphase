@@ -1,6 +1,6 @@
 """Typed API boundary models for the Enphase EV client."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
 
@@ -102,6 +102,19 @@ class LiveStatusPowerMatch:
 
 
 @dataclass(frozen=True, slots=True)
+class GatewayEnergy:
+    """Counters in Wh and sample time from one validated local meter report."""
+
+    timestamp: float
+    # Identity token rotated when power integration must start a new interval.
+    epoch: object = field(repr=False)
+    solar_wh: float | None
+    imported_wh: float | None
+    exported_wh: float | None
+    meter_key: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class LiveStatusFrame:
     """Measurements from one complete frame, with local UTC receipt time."""
 
@@ -116,6 +129,10 @@ class LiveStatusFrame:
     gateway_battery_mode: str | None = None
     generator_relay_status: str | None = None
     phase_measurements: PhaseMeasurements | None = None
+
+    gateway_energy: GatewayEnergy | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def as_dict(self) -> dict[str, object]:
         """Return measurements without authorizer or gateway identifiers."""

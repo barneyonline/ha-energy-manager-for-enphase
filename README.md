@@ -144,7 +144,7 @@ two energy reports. Neither state means zero, off or disconnected.
 | What you see | What to check |
 | --- | --- |
 | Battery charge, status or available energy disappears | Check **Battery Last Reported**. A battery report expires after 30 minutes. An old member can invalidate a combined reading even when another battery just reported. Independently verified live charge can remain available. A fresh battery status response can still show a fault. |
-| Site or directional energy totals disappear | The source report has a 30-minute validity window. The integration retains the previous counter internally for continuity. |
+| Site or directional energy totals disappear | Cloud reports have a 30-minute validity window. Supported local totals can continue with fresh gateway samples. The integration retains the previous counter internally for continuity. |
 | Array lifetime energy disappears | Each member needs a valid production total. A missing or rejected value cannot renew its 30-minute window. The production request is separate from power telemetry. |
 | Microinverters stop reporting at night | Reporting checks allow 30 minutes after sunrise and account for the inventory refresh interval. Power still requires valid measurements or confirmed overnight zero production. |
 | Heat pump readings disappear | Power expires 30 minutes after the earlier of sampling and retrieval. Runtime and SG Ready expire after 90 seconds. Online status expires after 15 minutes. Daily energy and its breakdown expire independently after 15 minutes or at local midnight, whichever comes first. |
@@ -229,8 +229,22 @@ after its 30-second cache expires or the battery roster changes.
 Sites with a generator or a legacy AC Battery use fallback sources when
 household power is required.
 If a complete reading is unavailable, the sensors use a current MQTT sample
-when available or return to their normal cloud estimates. Energy totals and
-control inputs keep their existing sources.
+when available or return to their normal cloud estimates. Control inputs
+keep their existing sources.
+
+The same samples update existing lifetime energy sensors after the first
+cloud total. Solar production, grid import and grid export use changes in
+gateway meter counters. Household consumption and battery charge and discharge
+are estimates calculated from power over time. The attribute
+`local_energy_estimated` distinguishes these estimates from metered energy
+while `source` is `local_gateway`.
+
+During a gap, the integration holds any higher local total until Enlighten
+catches up. The same meter can recover measured energy across gaps of up to
+30 minutes. Power estimates skip restarts, failed reads and gaps longer
+than two polling intervals.
+After the cloud reading expires, a sensor needs fresh local samples or a
+new cloud report to become available again.
 
 On sites with an IQ System Controller, the existing **Grid Mode** sensor
 also reads the mains relay locally on the same 30-second or 5-second schedule.
