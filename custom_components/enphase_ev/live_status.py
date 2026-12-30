@@ -25,7 +25,7 @@ from .api_models import (
     LiveStatusObservation,
 )
 from .live_status_observer import FrameObserver, observe_frames
-from .battery_grid_helpers import normalize_grid_mode_status_value
+from .battery_grid_helpers import normalize_grid_mode_status_value, local_grid_relay
 from .cloud_retry import live_status_retry_delay
 
 if TYPE_CHECKING:
@@ -58,6 +58,19 @@ class LiveStatusSensorListener:
     entity_id: Callable[[], str] | None
 
 
+@dataclass(frozen=True, slots=True)
+class LocalRelay:
+    serial: str
+    mode: str
+    grid_relay: str
+    received_at: datetime
+
+    @classmethod
+    def from_payload(cls, serial: str, payload: object) -> LocalRelay:
+        mode, token = local_grid_relay(payload)
+        return cls(serial, mode, token, datetime.now(timezone.utc))
+
+
 class LiveStatusRuntime:
     """Own Live Status for one loaded entry alongside normal polling."""
 
@@ -65,6 +78,9 @@ class LiveStatusRuntime:
         self._required_fields = ALL_LIVE_FIELDS
         self._snapshot: LiveStatusFrame | None = None
         self._local_power: LiveStatusFrame | None = None
+        self.local_relay: LocalRelay | None = None
+        self._relay_received_at = 0.0
+        self._relay_expiry: asyncio.TimerHandle | None = None
         self._local_gateway: str | None = None
         self._local_expiry: asyncio.TimerHandle | None = None
         self._local_received_at = 0.0
@@ -155,21 +171,57 @@ class LiveStatusRuntime:
             except TimeoutError:
                 return
 
-    def _schedule_local_expiry(self) -> None:
+    def _local_expiry_timer(
+        self, received_at: float, clear: Callable[[], None]
+    ) -> asyncio.TimerHandle:
         """Allow two intervals, always measured from the original receipt."""
+        return asyncio.get_running_loop().call_at(
+            received_at + 2 * self.local_power_interval, clear
+        )
+
+    def _schedule_local_expiry(self) -> None:
         if self._local_expiry is not None:
             self._local_expiry.cancel()
             self._local_expiry = None
         if self._local_gateway is not None:
-            self._local_expiry = asyncio.get_running_loop().call_at(
-                self._local_received_at + 2 * self.local_power_interval,
-                self.clear_local_power,
+            self._local_expiry = self._local_expiry_timer(
+                self._local_received_at, self.clear_local_power
             )
 
     def _set_live_power_active(self, active: bool) -> None:
         self._live_power_active = active
         self._local_interval_changed.set()
         self._schedule_local_expiry()
+        if self.local_relay is not None:
+            self._schedule_relay_expiry()
+
+    def _schedule_relay_expiry(self) -> None:
+        if self._relay_expiry is not None:
+            self._relay_expiry.cancel()
+        self._relay_expiry = self._local_expiry_timer(
+            self._relay_received_at, self.clear_local_relay
+        )
+
+    def set_local_relay(self, reading: LocalRelay) -> None:
+        """Publish the validated contact independently of power availability."""
+        self.local_relay = reading
+        self._relay_received_at = asyncio.get_running_loop().time()
+        self._schedule_relay_expiry()
+        self._publish_relay_change()
+
+    def _publish_relay_change(self) -> None:
+        if self._unloading_platforms:
+            self._deferred_fallback = True
+        else:
+            self._publish_modes()
+
+    def clear_local_relay(self, *, publish: bool = True) -> None:
+        if self._relay_expiry is not None:
+            self._relay_expiry.cancel()
+            self._relay_expiry = None
+            self.local_relay = None
+            if publish:
+                self._publish_relay_change()
 
     def clear_local_power(self, *, publish: bool = True) -> None:
         """Release the local overlay and restore the next available source."""
@@ -266,6 +318,17 @@ class LiveStatusRuntime:
         if (frame := self.mode_snapshot) is not None:
             if (mode := normalize_grid_mode_status_value(frame.grid_relay)) is not None:
                 return mode, frame
+        return None
+
+    @property
+    def displayed_grid_mode(
+        self,
+    ) -> tuple[str, str, LocalRelay | LiveStatusFrame] | None:
+        """Keep the local display independent of cloud control confirmation."""
+        if self.local_relay is not None:
+            return self.local_relay.mode, "local_gateway", self.local_relay
+        if observation := self.grid_mode_snapshot:
+            return observation[0], self.mqtt_source, observation[1]
         return None
 
     @property
@@ -454,11 +517,17 @@ class LiveStatusRuntime:
         end_session = (
             self._session_gateway is not None and self._session_gateway != serial
         )
+        # Ending the old stream publishes both fallbacks after its snapshot is gone.
+        publish = not (end_session and self._snapshot is not None)
+        # Meter discovery changes only the power frame on the same gateway.
+        if (
+            reason == "gateway_changed"
+            and self.local_relay is not None
+            and self.local_relay.serial != serial
+        ):
+            self.clear_local_relay(publish=publish)
         if self._local_gateway is not None and self._local_gateway != serial:
-            # Ending a displayed session publishes the fallback for both sources.
-            self.clear_local_power(
-                publish=not (end_session and self._snapshot is not None)
-            )
+            self.clear_local_power(publish=publish)
         if end_session:
             assert self._task is not None
             if not self._task.cancelling():
@@ -468,7 +537,8 @@ class LiveStatusRuntime:
     def sync_gateway(self, read_gateway: Callable[[], str | None]) -> None:
         """Discard readings from a gateway that is no longer selected."""
         if (
-            self._local_gateway
+            self.local_relay
+            or self._local_gateway
             or self._sample_gateway
             or self._session_gateway
             or self._capture_gateway
@@ -980,5 +1050,9 @@ class LiveStatusRuntime:
             self.notify_session()
 
     def _publish_modes(self) -> None:
-        for write_state in self._mode_listeners:
-            write_state()
+        for write_state in tuple(self._mode_listeners):
+            try:
+                write_state()
+            except ValueError:
+                # An invalid entity state must not invalidate a good device reading.
+                _LOGGER.warning("A mode entity rejected its state update")

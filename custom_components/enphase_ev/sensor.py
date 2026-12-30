@@ -4247,15 +4247,12 @@ class EnphaseGridModeSensor(_LiveModeSensor):
             or _type_available(self._coord, "envoy")
         ):
             return False
-        if (
-            self._live_status is not None
-            and (frame := self._live_status.mode_snapshot) is not None
-            and (
-                self._live_status.grid_mode_snapshot is not None
-                or frame.generator_relay_status is not None
-            )
-        ):
-            return True
+        if self._live_status is not None:
+            if self._live_status.displayed_grid_mode is not None:
+                return True
+            frame = self._live_status.mode_snapshot
+            if frame is not None and frame.generator_relay_status is not None:
+                return True
         if self._coord.last_success_utc is not None:
             return True
         return bool(getattr(self._coord, "last_update_success", False))
@@ -4264,7 +4261,7 @@ class EnphaseGridModeSensor(_LiveModeSensor):
     def native_value(self) -> Any:
         if (
             self._live_status is not None
-            and (observation := self._live_status.grid_mode_snapshot) is not None
+            and (observation := self._live_status.displayed_grid_mode) is not None
         ):
             return observation[0]
         mode = getattr(self._coord, "grid_mode", None)
@@ -4296,18 +4293,18 @@ class EnphaseGridModeSensor(_LiveModeSensor):
         }
         if (
             self._live_status is not None
-            and (observation := self._live_status.grid_mode_snapshot) is not None
+            and (observation := self._live_status.displayed_grid_mode) is not None
         ):
-            _, frame = observation
+            _, source, reading = observation
             states = [
                 value for value in raw_states if not value.startswith("grid_relay:")
             ]
             attributes.update(
-                source=self._live_status.mqtt_source,
-                raw_states=[f"grid_relay:{frame.grid_relay}", *states],
+                source=source,
+                raw_states=[f"grid_relay:{reading.grid_relay}", *states],
                 grid_mode_status_supported=True,
-                grid_relay=frame.grid_relay,
-                live_status_received_at_utc=frame.received_at.isoformat(),
+                grid_relay=reading.grid_relay,
+                live_status_received_at_utc=reading.received_at.isoformat(),
             )
         attributes.update(
             self._mode_attributes(

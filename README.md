@@ -223,6 +223,11 @@ If a complete reading is unavailable, the sensors use a current MQTT sample
 when available or return to their normal cloud estimates. Energy totals and
 control inputs keep their existing sources.
 
+On sites with an IQ System Controller, the existing **Grid Mode** sensor
+also reads the mains relay locally on the same 30-second or 5-second schedule.
+It falls back to MQTT or cloud status if the local reading fails or expires.
+An open relay indicates off-grid operation, which can also be intentional.
+
 See [local power requirements and fallback](docs/architecture.md#local-instantaneous-power).
 
 ### Live Power
@@ -257,10 +262,10 @@ Site readings can continue. If two combined attempts return no readings
 but site-only requests succeed, scheduled readings use site data alone
 for five minutes before trying the chargers again.
 
-When a shared MQTT frame contains a usable relay state, **Grid Mode** updates
-with the same frame. If a scheduled sample has no usable relay, the integration
-uses the dedicated reading. During an on-demand Live Power session, routine
-relay requests wait until the session ends because they use the same stream.
+Without a fresh local relay reading, **Grid Mode** uses the shared MQTT
+relay state when available, then falls back to the dedicated cloud reading.
+During an on-demand Live Power session, routine cloud relay requests wait
+until the session ends because they use the same stream.
 A dedicated relay read still takes priority when needed to confirm a grid
 change.
 

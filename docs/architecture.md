@@ -498,6 +498,21 @@ Assistant.** The integration logs a warning if an override may still be active
 during an orderly shutdown. A crash or connection failure can leave the
 gateway running the last mode. Avoid multiple controllers on the same site.
 
+### Local Grid Mode
+
+With **Local gateway access** enabled and a confirmed IQ System Controller,
+the relay reader starts after a successful authenticated local settings read
+on a single verified gateway. It uses `GET /ivp/ensemble/relay` over the
+paired connection. Export write permission is unnecessary.
+It follows the local power interval even when power metering is unavailable.
+Only the operational contact (`mains_oper_state`) supplies Grid Mode.
+The sensor maps `closed` to `on_grid` and `open` to `off_grid`, preserves the
+existing relay attribute format and reports `source: local_gateway`.
+Failures, unknown values, gateway changes or two missed intervals withdraw the
+reading and restore the existing MQTT and cloud selection. A relay access
+denial has its own cooldown. Outage context, grid commands and confirmation
+continue to use their existing sources.
+
 ### Local instantaneous power
 
 Local gateway access uses the same single-gateway identity, pinned certificate
@@ -632,10 +647,12 @@ It matches the local serial against the verified cloud inventory before
 asking Enlighten for an owner token using `GET /entrez-auth-token` with
 `serial_num`. Only the fixed cloud origin receives the session cookie.
 The local gateway receives only the serial-bound bearer credential on
-pinned settings, power and reserve requests. Redirects and environment proxies are disabled.
+pinned settings, power, grid relay and reserve requests. Redirects and
+environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
 The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
-one hour of expiry. Settings access denial or an HTTP 401 on a power or reserve read invalidates it.
+one hour of expiry. Settings access denial or an HTTP 401 on a power, grid
+relay or reserve read invalidates it.
 An HTTP 403 pauses only the affected optional reader for at least five minutes,
 respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
@@ -671,7 +688,7 @@ gateway identifiers, certificate fingerprints, cookies and tokens.
 
 Local gateway access uses a separate per-entry store for the observation
 failure count, next comparison, owner issuance cooldown, device deadline and
-power access cooldown.
+separate access cooldowns for power, grid relay and battery reserve reads.
 These delays survive reloads, including after denied access. No credentials,
 device identifiers, raw errors or HTTP response bodies are saved there.
 
