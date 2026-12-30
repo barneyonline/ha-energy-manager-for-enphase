@@ -1993,6 +1993,34 @@ change in gateway or active charger set clears the failure evidence.
 Each scheduled sample decodes one valid reading per topic while waiting for
 the remaining topics. Live Power continues decoding subsequent readings.
 
+### EVSE charging power and observation times
+
+Charger status supplies charging and connectivity evidence. Summary supplies
+per-charger lifetime energy and, where available, a meter timestamp and reporting
+interval. A configured default current, a reported session limit and measured
+phase currents have different meanings. None directly measures charging power.
+
+Polling reports the bounded mean over an accepted energy interval
+(3,600,000 × change in kWh / elapsed seconds). It can lag a change in load.
+A valid live charger MQTT reading, including zero, takes precedence. When it
+expires, only a still-valid polling estimate can replace it. A confirmed idle
+charger can report zero watts. During charging, a baseline alone or an expired
+estimate leaves the power sensor unavailable. The meter baseline is retained.
+
+For a positive reporting interval up to 600 seconds, the polling estimate's
+lifetime is the reporting interval plus the configured fast poll period and
+15 seconds, capped at 600 seconds. The clock starts at the earlier of the
+charger's Summary `lastReportedAt` and the accepted response time. If the field
+is absent or null, the accepted response time is the observation time. In that
+case the actual measurement time and any upstream delay are unknown. An invalid
+timestamp does not qualify for this fallback. Without a usable reporting
+interval the Summary cache deadline applies.
+
+Fresh status and repeated counter values cannot renew an existing charging
+power window. Status freshness is checked independently. Local expiry requires
+no extra cloud read. The charging power deadline does not limit the age of a
+confirmed idle device report.
+
 ### Standalone IQ EV Charger Live Power (proof of concept)
 
 The existing Live Power switch chooses the gateway when its serial is known.

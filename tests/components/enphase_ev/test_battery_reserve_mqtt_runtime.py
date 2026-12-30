@@ -791,7 +791,8 @@ async def test_local_reserve_confirmed_while_cloud_waits(coordinator_factory, mq
     task = asyncio.create_task(number.async_set_native_value(21))
     try:
         await asyncio.wait_for(entered.wait(), timeout=3)
-        start = time.monotonic()
+        # Keep the 30-second interval between the +5 and +35 polls exact.
+        start = int(time.monotonic())
         await local.poll(start, MagicMock())
         assert not number.extra_state_attributes["locally_confirmed"]
         submit.set()
