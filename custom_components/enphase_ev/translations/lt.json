@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Autentifikavimo nustatymai nepasiekiami, kol Enphase paslauga neveikia."
     },
+    "battery_override_invalid": {
+      "message": "Minutes ir procentus nurodykite sveikaisiais skaičiais. Uždraudę iškrovimą nenurodykite tikslo."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Patikrinkite akumuliatoriaus režimą, įkrovą ir rezervą."
+    },
+    "battery_override_unavailable": {
+      "message": "Patikrinkite pasirinktą „Enphase“ įrašą ir įjunkite „Vietinė prieiga prie šliuzo“ ir „Vietinis akumuliatoriaus valdymas (eksperimentinis)“."
+    },
     "battery_override_unconfirmed": {
       "message": "Režimas nepatvirtintas. Prieš bandydami dar kartą patikrinkite tinklų sietuvą."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Vietinis · Įkrauti iš tinklo",
+        "discharge_to_load": "Vietinis · Iškrauti vartojimui",
+        "no_discharge": "Vietinis · Neiškrauti"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Fiksavimas tik skaitymui",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant nutraukia valdymą pasiekus tikslą arba laiko ribą. Nutrūkus ryšiui tai gali užtrukti.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigūracijos įrašas",
+          "name": "Enphase konfigūracijos įrašas"
+        },
+        "duration_minutes": {
+          "description": "Didžiausia trukmė (1–1440 min)",
+          "name": "Didžiausia trukmė"
+        },
+        "mode": {
+          "description": "Vietinis · Įkrauti iš tinklo, Vietinis · Neiškrauti, Vietinis · Iškrauti vartojimui",
+          "name": "Akumuliatoriaus režimas"
+        },
+        "target_soc": {
+          "description": "Tik įkraunant arba iškraunant (1–100 %)",
+          "name": "Tikslinis įkrovos lygis"
+        }
+      },
+      "name": "Pradėti laikiną akumuliatoriaus valdymą"
+    },
     "start_charging": {
       "name": "Pradėti įkrovimą",
       "description": "Pradėti įkrovimą pasirinktame Energy Manager for Enphase įkroviklyje.",

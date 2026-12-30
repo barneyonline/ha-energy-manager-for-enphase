@@ -22,6 +22,12 @@ from .api import (
     OCPP_TRIGGER_MESSAGES_REQUIRING_CONFIRMATION,
     validate_ocpp_trigger_message,
 )
+from .battery_window import (
+    MAX_DURATION_MINUTES,
+    MODES as BATTERY_OVERRIDE_MODES,
+    accepts_target,
+)
+from .local_battery import local_battery
 from .battery_schedule_actions import SCHEDULE_ID, ScheduleDraft
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
@@ -155,6 +161,19 @@ def async_setup_services(
                 ("capture", "display", "stop", "status")
             ),
             vol.Optional("confirm_display", default=False): cv.boolean,
+        }
+    )
+
+    BATTERY_OVERRIDE_SCHEMA = vol.Schema(
+        {
+            vol.Required("config_entry_id"): cv.string,
+            vol.Required("mode"): vol.In(tuple(BATTERY_OVERRIDE_MODES)),
+            vol.Required("duration_minutes"): vol.All(
+                vol.Any(int, float), vol.Range(min=1, max=MAX_DURATION_MINUTES)
+            ),
+            vol.Optional("target_soc"): vol.All(
+                vol.Any(int, float), vol.Range(min=1, max=100)
+            ),
         }
     )
     SET_GRID_MODE_SCHEMA = vol.Schema(
@@ -1022,6 +1041,30 @@ def async_setup_services(
         await coord.async_request_grid_toggle_otp()
         await coord.async_request_refresh()
 
+    async def _svc_start_battery_override(call: ServiceCall) -> None:
+        coord = _get_coordinator_for_entry_id(call.data["config_entry_id"])
+        control = local_battery(coord) if coord else None
+        if control is None:
+            _raise_service_validation("battery_override_unavailable")
+        mode = BATTERY_OVERRIDE_MODES[call.data["mode"]]
+        minutes = call.data["duration_minutes"]
+        target = call.data.get("target_soc")
+        if (
+            any(
+                isinstance(value, bool) or not value.is_integer()
+                for value in (minutes, target)
+                if value is not None
+            )
+            or target is not None
+            and not accepts_target(mode)
+        ):
+            _raise_service_validation("battery_override_invalid")
+        await control.start_timed_override(
+            mode,
+            int(minutes),
+            int(target) if target is not None else None,
+        )
+
     async def _svc_set_grid_mode(call: ServiceCall) -> None:
         coord = _get_coordinator_for_entry_id(call.data["config_entry_id"])
         if coord is None:
@@ -1638,6 +1681,13 @@ def async_setup_services(
         "request_grid_toggle_otp",
         _svc_request_grid_otp,
         REQUEST_GRID_OTP_SCHEMA,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "start_battery_override",
+        _svc_start_battery_override,
+        BATTERY_OVERRIDE_SCHEMA,
     )
     async_register_admin_service(
         hass,

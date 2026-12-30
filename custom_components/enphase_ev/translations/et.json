@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Autentimisseaded pole saadaval, kui Enphase'i teenus on maas."
     },
+    "battery_override_invalid": {
+      "message": "Kasutage täisminuteid ja täisprotsente. Tühjenemise keelamisel jätke sihttase määramata."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Kontrollige aku režiimi, laetust ja reservi."
+    },
+    "battery_override_unavailable": {
+      "message": "Kontrollige valitud Enphase’i kirjet ning lubage „Kohalik juurdepääs lüüsile“ ja „Aku kohalik juhtimine (katseline)“."
+    },
     "battery_override_unconfirmed": {
       "message": "Režiim on kinnitamata. Enne uut katset kontrolli lüüsi."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Kohalik · Lae võrgust",
+        "discharge_to_load": "Kohalik · Tühjenda tarbimiseks",
+        "no_discharge": "Kohalik · Ära tühjenda"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Kirjutamiseta salvestus",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant lõpetab juhtimise sihttaseme või ajapiiri saavutamisel. Ühenduse katkemine võib seda edasi lükata.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfiguratsiooni sisestus",
+          "name": "Enphase konfiguratsiooni sisestus"
+        },
+        "duration_minutes": {
+          "description": "Maksimaalne kestus (1–1440 min)",
+          "name": "Maksimaalne kestus"
+        },
+        "mode": {
+          "description": "Kohalik · Lae võrgust, Kohalik · Ära tühjenda, Kohalik · Tühjenda tarbimiseks",
+          "name": "Aku töörežiim"
+        },
+        "target_soc": {
+          "description": "Ainult laadimisel või tühjendamisel (1–100 %)",
+          "name": "Soovitud laetuse tase"
+        }
+      },
+      "name": "Käivita aku ajutine juhtimine"
+    },
     "start_charging": {
       "name": "Alusta laadimist",
       "description": "Alusta laadimist valitud Energy Manager for Enphase laadijal.",

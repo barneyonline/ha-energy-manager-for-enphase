@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Autentifikācijas iestatījumi nav pieejami, kamēr Enphase pakalpojums nedarbojas."
     },
+    "battery_override_invalid": {
+      "message": "Norādiet minūtes un procentus veselos skaitļos. Ja izlāde ir aizliegta, nenorādiet mērķi."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Pārbaudiet akumulatora režīmu, uzlādi un rezervi."
+    },
+    "battery_override_unavailable": {
+      "message": "Pārbaudiet atlasīto Enphase ierakstu un iespējojiet “Lokāla piekļuve vārtejai” un “Lokālā akumulatora vadība (eksperimentāla)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Režīms nav apstiprināts. Pirms atkārtota mēģinājuma pārbaudiet vārteju."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Lokāli · Uzlāde no tīkla",
+        "discharge_to_load": "Lokāli · Izlāde patēriņam",
+        "no_discharge": "Lokāli · Bez izlādes"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Tikai lasāma tveršana",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant pārtrauc vadību, sasniedzot mērķi vai laika ierobežojumu. Savienojuma zudums to var aizkavēt.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigurācijas ievade",
+          "name": "Enphase konfigurācijas ievade"
+        },
+        "duration_minutes": {
+          "description": "Maksimālais ilgums (1–1440 min)",
+          "name": "Maksimālais ilgums"
+        },
+        "mode": {
+          "description": "Lokāli · Uzlāde no tīkla, Lokāli · Bez izlādes, Lokāli · Izlāde patēriņam",
+          "name": "Akumulatora režīms"
+        },
+        "target_soc": {
+          "description": "Tikai uzlādei vai izlādei (1–100 %)",
+          "name": "Mērķa uzlādes līmenis"
+        }
+      },
+      "name": "Sākt akumulatora pagaidu vadību"
+    },
     "start_charging": {
       "name": "Sākt uzlādi",
       "description": "Sākt uzlādi izvēlētajā Energy Manager for Enphase lādētājā.",

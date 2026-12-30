@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Godkendelsesindstillinger er ikke tilgængelige, mens Enphase-tjenesten er nede."
     },
+    "battery_override_invalid": {
+      "message": "Brug hele minutter og procent. Udelad målet uden afladning."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Kontrollér batteritilstand, opladning og reserve."
+    },
+    "battery_override_unavailable": {
+      "message": "Kontrollér den valgte Enphase-konfiguration, og aktivér “Lokal adgang til gateway” og “Lokal batteristyring (eksperimentel)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Tilstanden blev ikke bekræftet. Kontrollér gatewayen før næste forsøg."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Lokalt · Oplad fra nettet",
+        "discharge_to_load": "Lokalt · Aflad til forbrug",
+        "no_discharge": "Lokalt · Ingen afladning"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Skrivebeskyttet registrering",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant ophæver styringen ved målet eller tidsgrænsen. Manglende forbindelse kan forsinke ophævelsen.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase config-indgang",
+          "name": "Enphase config-indgang"
+        },
+        "duration_minutes": {
+          "description": "Maksimal varighed (1–1440 min)",
+          "name": "Maksimal varighed"
+        },
+        "mode": {
+          "description": "Lokalt · Oplad fra nettet, Lokalt · Ingen afladning, Lokalt · Aflad til forbrug",
+          "name": "Batteritilstand"
+        },
+        "target_soc": {
+          "description": "Kun ved opladning eller afladning (1–100 %)",
+          "name": "Ønsket ladeniveau"
+        }
+      },
+      "name": "Start midlertidig batteristyring"
+    },
     "start_charging": {
       "name": "Start opladning",
       "description": "Start opladning på den valgte Energy Manager for Enphase-lader.",
