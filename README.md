@@ -226,6 +226,17 @@ The gateway supplies solar and grid power. On IQ Battery sites the integration
 also reads battery power and aggregate charge, then calculates household
 consumption from the power balance. Charge refreshes on the first power sample
 after its 30-second cache expires or the battery roster changes.
+
+On IQ Battery sites, the same option updates **Battery Available Energy**,
+**Battery Last Reported**, and each battery’s charge and operating status.
+The integration checks battery inventory every 30 seconds. Individual
+charge and power follow the power polling interval. Battery reports can
+arrive several minutes apart, so the last report time may stay unchanged
+across polls. Local readings show `source: local_gateway`. If the gateway
+report is missing, stale or older than Enlighten, the sensor falls back
+to the cloud. Available power, battery health and cycle counts continue
+to use Enlighten.
+
 Sites with a generator or a legacy AC Battery use fallback sources when
 household power is required.
 If a complete reading is unavailable, the sensors use a current MQTT sample

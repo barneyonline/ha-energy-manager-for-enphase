@@ -628,6 +628,39 @@ requests an owner token or wakes a cloud poll.
   integration keep their own data sources. External automations that use these
   sensors see the new values and cadence.
 
+#### Local IQ Battery telemetry
+
+On battery sites, the power reader also requests `/ivp/ensemble/inventory`
+every 30 seconds and when the battery roster changes. This optional read
+uses the pinned gateway and the same owner credential. Power reads run
+first. Inventory gets up to one second within the four-second acquisition
+budget. Both 30-second caches use the poll start time. An inventory timeout
+or HTTP 403 leaves ordinary power readings intact. HTTP 403 has a separate
+inventory cooldown. HTTP 401 invalidates the shared owner token and other
+responses with Retry-After can pause all gateway reads.
+
+- Match the communicating ENCHARGE inventory and power rows by serial.
+  Missing, duplicate or unexpected members prevent a local battery snapshot.
+- Use `ENC_agg_avail_energy` from the existing 30-second `secctrl` cache,
+  validate against `Max_energy` and convert Wh to kWh. This is stored energy
+  including the reserve. Rated power does not establish available power.
+- Read per-battery `soc` and signed `real_power_mw` on each power poll.
+  Local status requires a recognized inventory LED code. A missing or
+  unknown code falls back to Enlighten. With a recognized code, negative
+  power means charging and positive means discharging. At zero use the
+  inventory LED state. Inventory LED code `7` (battery error) or a current
+  Enlighten fault takes precedence over power direction, even if Enlighten
+  omits the LED code.
+- Use `last_rpt_date` for battery freshness. A per-device reading uses its
+  own clock. Site energy and Battery Last Reported require fresh reports
+  from every included member and show the latest device report in the
+  diagnostic. A newer cloud report takes precedence for the affected sensor.
+  A failed or expired power frame withdraws the local measurements.
+- These readings only update the existing sensors. Controls, individual
+  health, cycle counts and available power keep their existing inputs.
+
+#### Local lifetime energy
+
 The same validated frames feed the existing lifetime sensors independently
 of the MQTT display. The production meter supplies delivered Wh. The net
 consumption meter supplies delivered Wh for import and received Wh for
