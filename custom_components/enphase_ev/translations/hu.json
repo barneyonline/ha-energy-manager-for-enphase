@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Akkumulátor tartalék",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Tartalék az Enphase rendszerben"
+          },
+          "configured_reserve_percentage": {
+            "name": "Beállított tartalék"
+          },
           "control_update_status": {
             "name": "A kérés állapota",
             "state": {
-              "enphase_reported_success": "Az Enphase sikeres módosítást jelzett"
+              "enphase_reported_success": "Az Enphase sikeres módosítást jelzett",
+              "locally_confirmed": "Helyben megerősítve"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Helyi megerősítés"
+          },
+          "reserve_source": {
+            "name": "A tartalékérték forrása",
+            "state": {
+              "battery_config": "Enphase-beállítások",
+              "local_gateway": "Helyi átjáró"
             }
           }
         }

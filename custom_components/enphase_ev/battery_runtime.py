@@ -276,6 +276,7 @@ class _PendingReserveReadback:
     require_explicit_subtype: bool = False
     mqtt_outcome: BatteryReserveWriteOutcome | None = None
     last_profile_read: _ReserveProfileObservation | None = None
+    owner: ControlUpdate | None = None
 
 
 @dataclass(slots=True)
@@ -1355,6 +1356,11 @@ class BatteryRuntime:
         pending = self._pending_reserve_readback
         return pending.mqtt_outcome if pending else None
 
+    def awaiting_reserve_readback(self, update: ControlUpdate) -> bool:
+        """The accepted write can await cloud feedback while its caller is blocked."""
+        pending = self._pending_reserve_readback
+        return pending is not None and pending.owner is update
+
     @property
     def reserve_mqtt_confirmation_pending(self) -> bool:
         """Whether the current reserve write is waiting for its MQTT response."""
@@ -1641,6 +1647,7 @@ class BatteryRuntime:
         require_explicit_reserve_subtype: bool = False,
         mqtt_outcome: BatteryReserveWriteOutcome | None = None,
         dispatched_at: _ReserveDispatchTime | None = None,
+        reserve_owner: ControlUpdate | None = None,
     ) -> None:
         coord = self.coordinator
         state = self.battery_state
@@ -1653,6 +1660,7 @@ class BatteryRuntime:
                 reserve_observed_subtype,
                 require_explicit_reserve_subtype,
                 mqtt_outcome,
+                owner=reserve_owner,
             )
             if require_reserve_readback
             else None
@@ -4494,6 +4502,7 @@ class BatteryRuntime:
                 None if protected else observed_subtype_at_dispatch
             ),
             require_explicit_reserve_subtype=protected,
+            reserve_owner=update,
         )
         self._kick_reserve_readback()
         await coord.async_request_refresh()
@@ -4575,6 +4584,7 @@ class BatteryRuntime:
                 reserve_observed_subtype=readback.observed_subtype,
                 mqtt_outcome=outcome,
                 dispatched_at=dispatched_at,
+                reserve_owner=update,
             )
 
         controls.invalidate_observations("battery_reserve")

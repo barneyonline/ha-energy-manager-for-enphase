@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Akumulatora rezerve",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Rezerve Enphase sistēmā"
+          },
+          "configured_reserve_percentage": {
+            "name": "Iestatītā rezerve"
+          },
           "control_update_status": {
             "name": "Pieprasījuma statuss",
             "state": {
-              "enphase_reported_success": "Enphase ziņoja par sekmīgām izmaiņām"
+              "enphase_reported_success": "Enphase ziņoja par sekmīgām izmaiņām",
+              "locally_confirmed": "Apstiprināts lokāli"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Lokāls apstiprinājums"
+          },
+          "reserve_source": {
+            "name": "Rezerves vērtības avots",
+            "state": {
+              "battery_config": "Enphase iestatījumi",
+              "local_gateway": "Vietējā vārteja"
             }
           }
         }

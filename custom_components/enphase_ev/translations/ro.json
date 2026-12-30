@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Rezervă baterie",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Rezervă în Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Rezervă configurată"
+          },
           "control_update_status": {
             "name": "Starea solicitării",
             "state": {
-              "enphase_reported_success": "Enphase a raportat că modificarea a reușit"
+              "enphase_reported_success": "Enphase a raportat că modificarea a reușit",
+              "locally_confirmed": "Confirmat local"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Confirmare locală"
+          },
+          "reserve_source": {
+            "name": "Sursa rezervei",
+            "state": {
+              "battery_config": "Setări Enphase",
+              "local_gateway": "Gateway local"
             }
           }
         }

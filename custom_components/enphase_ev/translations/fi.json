@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Akun varaus",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Enphasen varaustaso"
+          },
+          "configured_reserve_percentage": {
+            "name": "Asetettu varausraja"
+          },
           "control_update_status": {
             "name": "Pyynnön tila",
             "state": {
-              "enphase_reported_success": "Enphase ilmoitti muutoksen onnistuneen"
+              "enphase_reported_success": "Enphase ilmoitti muutoksen onnistuneen",
+              "locally_confirmed": "Vahvistettu paikallisesti"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Paikallinen vahvistus"
+          },
+          "reserve_source": {
+            "name": "Varausrajan lähde",
+            "state": {
+              "battery_config": "Enphase-asetukset",
+              "local_gateway": "Paikallinen yhdyskäytävä"
             }
           }
         }

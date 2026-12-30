@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Batterireserve",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Reserve i Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Angitt reserve"
+          },
           "control_update_status": {
             "name": "Status for forespørselen",
             "state": {
-              "enphase_reported_success": "Enphase meldte at endringen var vellykket"
+              "enphase_reported_success": "Enphase meldte at endringen var vellykket",
+              "locally_confirmed": "Bekreftet lokalt"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Lokal bekreftelse"
+          },
+          "reserve_source": {
+            "name": "Kilde for reserveverdi",
+            "state": {
+              "battery_config": "Enphase-innstillinger",
+              "local_gateway": "Lokal gateway"
             }
           }
         }

@@ -538,6 +538,33 @@ Diagnostics under export limit local health include `power_status` and
 `power_last_success` (Unix seconds). Disabling local access stops sampling and
 forgets the pairing without sending any change to the gateway.
 
+### Local battery reserve
+
+Enable **Local gateway access** to use the existing **Battery Reserve** number
+with a paired IQ Gateway. This works independently of the optional local
+battery overrides. Writes still use Enphase BatteryConfig, including the
+existing profile, permission, AI Optimisation and reserve limit checks.
+The integration never edits the local tariff or changes operating mode to
+apply a reserve.
+
+The number displays the controller's adjusted backup percentage from
+`/ivp/ensemble/secctrl`. It reads every 30 seconds and checks every five
+seconds during the ten-minute confirmation window for a pending request.
+After a timeout, 30-second reads can still detect a late match while cloud
+status remains unconfirmed. An invalid or unavailable reading
+falls back to the cloud value. A sample expires after 40 seconds.
+
+- `reserve_source` identifies `local_gateway` or `battery_config`.
+- With a local reading, `configured_reserve_percentage` shows the gateway
+  setting and `cloud_reserve_percentage` shows the integration's last
+  confirmed BatteryConfig value. These can differ from the adjusted reserve.
+- A fresh read started after submission must match the requested percentage
+  in both controller fields for `locally_confirmed` to become true.
+  During cloud reconciliation the number reports
+  `control_update_status: locally_confirmed`. The existing `pending` flag,
+  write lock and update status sensor continue tracking Enphase confirmation.
+  A local match never triggers a second write or dismisses a cloud timeout.
+
 ### Local gateway export control
 
 Enable **Configure → Features → Advanced Features → Local gateway access**
@@ -605,11 +632,12 @@ It matches the local serial against the verified cloud inventory before
 asking Enlighten for an owner token using `GET /entrez-auth-token` with
 `serial_num`. Only the fixed cloud origin receives the session cookie.
 The local gateway receives only the serial-bound bearer credential on
-pinned settings and power requests. Redirects and environment proxies are disabled.
+pinned settings, power and reserve requests. Redirects and environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
 The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
-one hour of expiry. Settings access denial or a power HTTP 401 invalidates it.
-A power HTTP 403 pauses only power sampling. Issuance attempts are
+one hour of expiry. Settings access denial or an HTTP 401 on a power or reserve read invalidates it.
+An HTTP 403 pauses only the affected optional reader for at least five minutes,
+respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
 A reload or changed credential revision invalidates the cached token.
 
@@ -1240,7 +1268,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   Schedule comparison normalizes equivalent time, weekday, ID, and scalar
   representations without inventing missing readback fields. Follow-up profile
   edits use the confirmed profile and companion values shown by the controls.
-  Battery reserve writes equal to the confirmed displayed value are no-ops.
+  Battery reserve writes equal to the confirmed cloud value are no-ops
+  when no local reading exists or the controller configuration also agrees.
   On configured AI Optimisation, an explicit boolean reserve capability can
   permit reserve edits while Profile reports that restricted discharge is locked.
   That exception requires recent Site Settings, Profile, Settings, and explicit
@@ -1279,7 +1308,8 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   guarded Battery Settings write and its existing readback lifecycle.
   Repeating a different pending reserve target reaches the runtime conflict
   guard; after the tracker timeout, retries retain normal write safeguards.
-  The reserve number identifies its source as `battery_config` and exposes
+  The reserve number identifies its source as `battery_config` or
+  `local_gateway` (see [local battery reserve](#local-battery-reserve)) and exposes
   `pending`, `backend_pending`, `requested_reserve_percentage`, and
   `control_update_status`. The owning profile transaction also supplies status
   when it holds the reserve as a related control. Backend pending state remains

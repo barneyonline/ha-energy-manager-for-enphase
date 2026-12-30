@@ -60,6 +60,7 @@ from .const import (
 )
 from .control_updates import FAILURE_DISPLAY_S
 from .local_battery import LocalBattery
+from .local_reserve import LocalReserve
 from .local_gateway import (
     GatewayConflict,
     GatewayStatus,
@@ -344,6 +345,9 @@ class ExportLimitRuntime:
             LocalGateway(pin)
             if entry and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
             else None
+        )
+        self.local_reserve = (
+            LocalReserve(coordinator, self._local) if self._local else None
         )
         self.local_battery = (
             LocalBattery(coordinator, self._local)
@@ -2469,6 +2473,8 @@ class ExportLimitRuntime:
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
+        if self.local_reserve:
+            self.local_reserve.stop()
         if self.local_battery:
             self.local_battery.stop()
         if self._local:

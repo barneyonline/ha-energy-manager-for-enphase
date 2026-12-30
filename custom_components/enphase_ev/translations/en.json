@@ -2536,10 +2536,27 @@
       "battery_reserve": {
         "name": "Battery Reserve",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Reserve in Enphase"
+          },
+          "configured_reserve_percentage": {
+            "name": "Configured reserve"
+          },
           "control_update_status": {
             "name": "Request status",
             "state": {
-              "enphase_reported_success": "Enphase reported success"
+              "enphase_reported_success": "Enphase reported success",
+              "locally_confirmed": "Confirmed locally"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Local confirmation"
+          },
+          "reserve_source": {
+            "name": "Reserve source",
+            "state": {
+              "battery_config": "Enphase settings",
+              "local_gateway": "Local gateway"
             }
           }
         }

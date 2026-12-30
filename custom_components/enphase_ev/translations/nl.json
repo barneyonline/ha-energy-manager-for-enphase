@@ -2542,10 +2542,27 @@
       "battery_reserve": {
         "name": "Batterijreserve",
         "state_attributes": {
+          "cloud_reserve_percentage": {
+            "name": "Reserve in Enphase-systeem"
+          },
+          "configured_reserve_percentage": {
+            "name": "Ingestelde reserve"
+          },
           "control_update_status": {
             "name": "Status van de aanvraag",
             "state": {
-              "enphase_reported_success": "Enphase heeft gemeld dat de wijziging is geslaagd"
+              "enphase_reported_success": "Enphase heeft gemeld dat de wijziging is geslaagd",
+              "locally_confirmed": "Lokaal bevestigd"
+            }
+          },
+          "locally_confirmed": {
+            "name": "Lokale bevestiging"
+          },
+          "reserve_source": {
+            "name": "Bron van de reservewaarde",
+            "state": {
+              "battery_config": "Enphase-instellingen",
+              "local_gateway": "Lokale gateway"
             }
           }
         }
