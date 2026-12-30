@@ -18,6 +18,7 @@ from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavaila
 from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
 from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
+from .local_battery_telemetry import INVENTORY
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
 from homeassistant.helpers.storage import Store
@@ -26,8 +27,11 @@ from .const import BatteryOverride, OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY
 _LOGGER = logging.getLogger(__name__)
 _OWNER_RENEWAL_COOLDOWN_SECONDS = 300
 _OBSERVATION_INTERVAL_SECONDS = 60
+_OPTIONAL_READ_TIMEOUT = 4.0
+_PUBLICATION_ALLOWANCE = 0.25
+_INVENTORY_TIMEOUT = 1.0
 
-type _OptionalResource = Literal["power", "grid", "reserve"]
+type _OptionalResource = Literal["power", "grid", "reserve", "inventory"]
 
 if TYPE_CHECKING:
     from .api import EnphaseEVClient
@@ -78,6 +82,7 @@ class LocalGateway:
         self._grid_task: asyncio.Task[None] | None = None
         self._access_retry: dict[_OptionalResource, float] = {
             "power": 0.0,
+            "inventory": 0.0,
             "grid": 0.0,
             "reserve": 0.0,
         }
@@ -457,7 +462,7 @@ class LocalGateway:
             assert self._fingerprint
             pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
             async with (
-                asyncio.timeout(4),
+                asyncio.timeout(_OPTIONAL_READ_TIMEOUT),
                 client.gateway_session(guarded=True) as session,
             ):
                 gateway = surface.PinnedGateway(session, pin, check)
@@ -621,6 +626,25 @@ class LocalGateway:
                 ):
                     raise ValueError
 
+            async def refresh_inventory() -> None:
+                # Meter reads have priority. Leave time for authorization and
+                # publication within the enclosing four-second power budget.
+                cutoff = started + _OPTIONAL_READ_TIMEOUT - _PUBLICATION_ALLOWANCE
+                remaining = cutoff - asyncio.get_running_loop().time()
+                if remaining <= 0 or self._access_delay("inventory") > 0:
+                    return
+                try:
+                    async with (
+                        asyncio.timeout(min(_INVENTORY_TIMEOUT, remaining)),
+                        self._optional_reader(
+                            client, owner, authorize, resource="inventory"
+                        ) as read_inventory,
+                    ):
+                        report = await read_inventory(INVENTORY)
+                    reader.battery_inventory.accept(report)
+                except (OSError, aiohttp.ClientError, ValueError):
+                    return
+
             try:
                 async with self._optional_reader(
                     client,
@@ -629,7 +653,12 @@ class LocalGateway:
                     resource="power",
                     on_failure=withdraw_power,
                 ) as read:
-                    frame = await reader.sample(read, inventory)
+                    frame = await reader.sample(
+                        read,
+                        inventory,
+                        started=started,
+                        refresh_inventory=refresh_inventory,
+                    )
             except (
                 OSError,
                 aiohttp.ClientError,

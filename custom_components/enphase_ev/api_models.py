@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
 
+from .local_battery_telemetry import GatewayBatteries
+
 type CookieJar = dict[str, str]
 type HeaderMap = dict[str, str]
 type PhaseMeasurements = dict[str, dict[str, float]]
@@ -130,6 +132,9 @@ class LiveStatusFrame:
     generator_relay_status: str | None = None
     phase_measurements: PhaseMeasurements | None = None
 
+    gateway_batteries: GatewayBatteries | None = field(
+        default=None, repr=False, compare=False
+    )
     gateway_energy: GatewayEnergy | None = field(
         default=None, repr=False, compare=False
     )

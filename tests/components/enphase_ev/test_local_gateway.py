@@ -736,6 +736,7 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "power",
         "grid",
         "reserve",
+        "inventory",
     }
     store.async_load.return_value = saved
     replacement = LocalGateway(PIN)
@@ -3423,3 +3424,59 @@ async def test_window_invalid_storage_envelope_allows_release(
     assert control.released
     session.post.assert_called_once()
     assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+
+
+@pytest.mark.parametrize("status", [200, 403, 404, "slow", "cooldown"])
+async def test_local_battery_inventory_is_optional(
+    iq_gateway_power_monitor, http, status
+):
+    """The pinned reader isolates inventory denial from battery power."""
+    monitor = iq_gateway_power_monitor
+    monitor.coord.iter_battery_serials = lambda: ["a"]
+    monitor.display.configure_fields(
+        frozenset({"solar_w", "battery_w", "battery_charge_pct"})
+    )
+    device = dict(
+        serial_num="a",
+        communicating=True,
+        last_rpt_date=int(time.time()),
+        led_status=12,
+    )
+    inventory = response(
+        json.dumps([dict(type="ENCHARGE", devices=[device])]),
+        status=status if isinstance(status, int) else 200,
+    )
+    if status == "slow":
+
+        async def stall():
+            await asyncio.Event().wait()
+
+        inventory.__aenter__.side_effect = stall
+    if status == "cooldown":
+        monitor.gateway._access_retry["inventory"] = time.monotonic() + 60
+    http.side_effect = [
+        response(
+            json.dumps(dict(agg_soc=28, ENC_agg_avail_energy=1400, Max_energy=5000))
+        ),
+        response(
+            json.dumps(
+                {"devices:": [dict(serial_num="a", soc=28, real_power_mw=-358000)]}
+            )
+        ),
+        response(monitor.fresh),
+        inventory,
+    ]
+    assert await monitor.advance() == 30
+    assert http.call_args_list[-1].args[0].endswith("/ivp/ensemble/inventory") is (
+        status != "cooldown"
+    )
+    assert monitor.display.snapshot.battery_w == -358
+    sample = monitor.display.snapshot.gateway_batteries
+    if status == 200:
+        assert sample.members["a"].charge_pct == 28
+        assert sample.energy_kwh == 1.4
+    else:
+        assert sample is None
+    assert (monitor.gateway._access_delay("inventory") > 0) is (
+        status in (403, "cooldown")
+    )
