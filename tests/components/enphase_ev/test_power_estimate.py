@@ -602,6 +602,58 @@ async def test_power_snapshot_reseeds_when_charging_resumes(hass, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("delayed_at", "first_meter"), [(None, 35), (30, 35), (32, 30)]
+)
+async def test_status_only_start_excludes_idle_meter_reports(
+    coordinator_factory, delayed_at, first_meter
+):
+    from custom_components.enphase_ev.const import EVSE_LIVE_POWER
+
+    client = SimpleNamespace(
+        site_bootstrap=AsyncMock(return_value={}),
+        system_dashboard_summary=AsyncMock(return_value={}),
+        status=AsyncMock(),
+    )
+    coord = coordinator_factory(client=client)
+    coord.summary.prepare_refresh = lambda **kwargs: True
+
+    async def refresh(minute, meter_minute=None, energy=2.0):
+        status = {
+            "sn": RANDOM_SERIAL,
+            "charging": minute >= 30,
+            "lastReportedAt": f"2024-01-01T00:{minute:02d}:00+00:00",
+        }
+        client.status.return_value = {"evChargerData": [status]}
+        summary = {"serialNumber": RANDOM_SERIAL}
+        if meter_minute is not None:
+            summary["lifeTimeConsumption"] = energy
+            summary["lastReportedAt"] = f"2024-01-01T00:{meter_minute:02d}:00+00:00"
+        coord.summary.async_fetch = AsyncMock(return_value=[summary])
+        coord.data = await coord._async_update_data()
+        return coord.data[RANDOM_SERIAL]
+
+    idle = await refresh(0, 0)
+    for minute in (30, 31, 32):
+        pending = await refresh(minute, 25 if minute == delayed_at else None)
+        assert pending["derived_last_energy_ts"] == idle["derived_last_energy_ts"]
+        assert pending["derived_last_lifetime_kwh"] is None
+        assert EVSE_LIVE_POWER not in pending
+
+    # A report sampled exactly at the start remains valid even if it arrives late.
+    first_energy = 2.0 if first_meter == 30 else 2.345
+    first = await refresh(35, first_meter, first_energy)
+    assert first["derived_power_method"] == "seeded"
+    assert first["derived_last_lifetime_kwh"] == first_energy
+    assert first["derived_power_window_seconds"] is None
+    assert EVSE_LIVE_POWER not in first
+    second = await refresh(40, first_meter + 5, first_energy + 0.345)
+    assert second["derived_power_window_seconds"] == 300
+    assert second["derived_power_w"] == 4140
+    assert EVSE_LIVE_POWER in second
+
+
+@pytest.mark.asyncio
 async def test_site_only_refresh_accepts_naive_utcnow(
     coordinator_factory, monkeypatch
 ) -> None:
