@@ -15,6 +15,7 @@
     "live_power_card_idle": "V klidu",
     "live_power_card_importing": "Odběr ze sítě",
     "live_power_card_live_status": "Živě",
+    "live_power_card_local_gateway": "Místní brána",
     "live_power_card_mqtt_sample": "Údaje z MQTT",
     "live_power_card_not_charging": "Nenabíjí se",
     "live_power_card_phase_view": "Zobrazení fází",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto.",
               "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
               "local_battery_control": "Používá nezdokumentované API. Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán.",
-              "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány.",
+              "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány. Pokud je to možné, odečítá se z brány také výkon.",
               "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto.",
           "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
           "local_battery_control": "Používá nezdokumentované API. Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán.",
-          "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány.",
+          "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány. Pokud je to možné, odečítá se z brány také výkon.",
           "microinverter_lifetime_energy_enabled": "Povolí všechny senzory celoživotní energie jednotlivých mikrostřídačů. Výchozí: Vypnuto.",
           "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
           "nominal_voltage": "Typické střídavé napájecí napětí pro odhad výkonu, když není dostupné aktuální napětí. Výchozí: Z telemetrie nabíječky, pokud je dostupná; jinak podle oblasti Home Assistant, s náhradní hodnotou 230 V.",

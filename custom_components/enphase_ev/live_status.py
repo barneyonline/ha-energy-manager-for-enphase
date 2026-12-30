@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
 
 LIVE_STATUS_FRESHNESS_S = 5
+_LOCAL_POWER_INTERVAL_S = 30
+_LOCAL_LIVE_INTERVAL_S = 5
 _MAX_CAPTURE_FRAMES = 60
 _DISPLAY_UPDATE_INTERVAL_S = 1
 _LIVE_POWER_START_TIMEOUT_S = 25
@@ -62,6 +64,11 @@ class LiveStatusRuntime:
     def __init__(self) -> None:
         self._required_fields = ALL_LIVE_FIELDS
         self._snapshot: LiveStatusFrame | None = None
+        self._local_power: LiveStatusFrame | None = None
+        self._local_gateway: str | None = None
+        self._local_expiry: asyncio.TimerHandle | None = None
+        self._local_received_at = 0.0
+        self._local_interval_changed = asyncio.Event()
         self._sample: LiveStatusFrame | None = None
         self._sample_gateway: str | None = None
         self._sample_expiry: asyncio.TimerHandle | None = None
@@ -104,13 +111,101 @@ class LiveStatusRuntime:
         self._deferred_fallback = False
 
     @property
+    def _diagnostic_display_active(self) -> bool:
+        return self._snapshot is not None and not self.live_power_active
+
+    @property
     def snapshot(self) -> LiveStatusFrame | None:
         """Return the current frame selected for the available display entities."""
+        if self._local_power is not None and not self._diagnostic_display_active:
+            return self._local_power
+        return self.mqtt_snapshot
+
+    @property
+    def mqtt_snapshot(self) -> LiveStatusFrame | None:
+        """Local watts carry no MQTT relay, profile or PowerMatch evidence."""
         return self._snapshot or self._sample
+
+    @property
+    def has_local_power(self) -> bool:
+        """A fresh local frame can sit behind a diagnostic display trial."""
+        return self._local_power is not None
+
+    @property
+    def local_power_fields(self) -> frozenset[str]:
+        """Only request measurements needed by this site's inventory."""
+        return self._required_fields
+
+    @property
+    def local_power_interval(self) -> int:
+        """Seconds between local sample starts for the current session."""
+        return (
+            _LOCAL_LIVE_INTERVAL_S
+            if self.live_power_active
+            else _LOCAL_POWER_INTERVAL_S
+        )
+
+    async def wait_for_local_poll(self, started: float) -> None:
+        """Recalculate the next deadline when Live Power starts or stops."""
+        while True:
+            self._local_interval_changed.clear()
+            try:
+                async with asyncio.timeout_at(started + self.local_power_interval):
+                    await self._local_interval_changed.wait()
+            except TimeoutError:
+                return
+
+    def _schedule_local_expiry(self) -> None:
+        """Allow two intervals, always measured from the original receipt."""
+        if self._local_expiry is not None:
+            self._local_expiry.cancel()
+            self._local_expiry = None
+        if self._local_gateway is not None:
+            self._local_expiry = asyncio.get_running_loop().call_at(
+                self._local_received_at + 2 * self.local_power_interval,
+                self.clear_local_power,
+            )
+
+    def _set_live_power_active(self, active: bool) -> None:
+        self._live_power_active = active
+        self._local_interval_changed.set()
+        self._schedule_local_expiry()
+
+    def clear_local_power(self, *, publish: bool = True) -> None:
+        """Release the local overlay and restore the next available source."""
+        self._local_gateway = None
+        self._update_local_power(None, publish=publish)
+
+    def set_local_power(self, serial: str, frame: LiveStatusFrame) -> None:
+        self._local_gateway = serial
+        self._update_local_power(frame)
+
+    def _update_local_power(
+        self, frame: LiveStatusFrame | None, *, publish: bool = True
+    ) -> None:
+        """Switch the complete set of site sensors together."""
+        if frame is self._local_power:
+            return
+        self._local_power = frame
+        self._local_received_at = asyncio.get_running_loop().time()
+        self._schedule_local_expiry()
+        if not publish or self._diagnostic_display_active:
+            return
+        if self._unloading_platforms:
+            self._deferred_fallback = True
+        else:
+            self._publish(include_modes=False)
 
     @property
     def source(self) -> str:
         """Identify the active display source."""
+        if self._local_power is not None and self.snapshot is self._local_power:
+            return "local_gateway"
+        return self.mqtt_source
+
+    @property
+    def mqtt_source(self) -> str:
+        """Identify the source of non-power MQTT attributes."""
         if self._snapshot is not None:
             return "live_status"
         return "mqtt_sample" if self._sample is not None else "polling"
@@ -134,10 +229,7 @@ class LiveStatusRuntime:
         self._observed_battery_charge = False
         self._observed_grid_import = False
         self._clear_sample()
-        if self._session_gateway is not None:
-            assert self._task is not None
-            self._task.cancel()
-            self._end_session("meters_changed")
+        self._invalidate_overlays(None, "meters_changed")
         self.notify_session()
         self.prime_sampling()
 
@@ -164,9 +256,9 @@ class LiveStatusRuntime:
         """Use operational readings, excluding diagnostic-only captures."""
         # A diagnostic overlay must neither supply relay data nor relabel an
         # older scheduled reading with the overlay's live timestamp/source.
-        if self._snapshot is not None and not self.live_power_active:
+        if self._diagnostic_display_active:
             return None
-        return self.snapshot
+        return self.mqtt_snapshot
 
     @property
     def grid_mode_snapshot(self) -> tuple[str, LiveStatusFrame] | None:
@@ -301,6 +393,10 @@ class LiveStatusRuntime:
         entity_id: Callable[[], str] | None = None,
     ) -> Callable[[], None]:
         """Listen only while the existing entity is available for publication."""
+        # Let a newly enabled sensor establish its polling and restore baseline
+        # before the next coherent local publication.
+        if self.has_local_power and LIVE_STATUS_FIELDS[key] in self._required_fields:
+            self.clear_local_power()
         listener = LiveStatusSensorListener(write_state, read_polled, entity_id)
         self._listeners[key] = listener
         self.notify_session()
@@ -339,7 +435,10 @@ class LiveStatusRuntime:
 
     def polled_state(self, key: str) -> State | None:
         """Read the existing polled estimate while HA publishes live states."""
-        comparison = self._listeners[key].read_polled()
+        listener = self._listeners.get(key)
+        if listener is None:
+            return None
+        comparison = listener.read_polled()
         return comparison.state if comparison is not None else None
 
     def has_capture_evidence(self, serial: str) -> bool:
@@ -350,17 +449,34 @@ class LiveStatusRuntime:
             and self._observed_grid_import
         )
 
+    def _invalidate_overlays(self, serial: str | None, reason: str) -> None:
+        """Remove incompatible frames together before notifying listeners."""
+        end_session = (
+            self._session_gateway is not None and self._session_gateway != serial
+        )
+        if self._local_gateway is not None and self._local_gateway != serial:
+            # Ending a displayed session publishes the fallback for both sources.
+            self.clear_local_power(
+                publish=not (end_session and self._snapshot is not None)
+            )
+        if end_session:
+            assert self._task is not None
+            if not self._task.cancelling():
+                self._task.cancel()
+            self._end_session(reason)
+
     def sync_gateway(self, read_gateway: Callable[[], str | None]) -> None:
         """Discard readings from a gateway that is no longer selected."""
-        if self._sample_gateway or self._session_gateway or self._capture_gateway:
+        if (
+            self._local_gateway
+            or self._sample_gateway
+            or self._session_gateway
+            or self._capture_gateway
+        ):
             serial = read_gateway()
             if self._sample_gateway is not None and self._sample_gateway != serial:
                 self._clear_sample()
-            if self._session_gateway is not None and self._session_gateway != serial:
-                assert self._task is not None
-                if not self._task.cancelling():
-                    self._task.cancel()
-                self._end_session("gateway_changed")
+            self._invalidate_overlays(serial, "gateway_changed")
             if self._capture_gateway is not None and self._capture_gateway != serial:
                 self._capture_gateway = None
                 self._observed_battery_charge = False
@@ -439,7 +555,7 @@ class LiveStatusRuntime:
                     self._sample_gateway = serial
                     self._sample = reading
                     schedule_expiry()
-                    self._publish()
+                    self._publish_mqtt_change()
                     if self.grid_mode_snapshot is not None:
                         ready.set()
                 elif (
@@ -553,7 +669,7 @@ class LiveStatusRuntime:
                 if self._unloading_platforms:
                     self._deferred_fallback = True
                 else:
-                    self._publish()
+                    self._publish_mqtt_change()
 
     async def async_stop_sampling(self) -> None:
         """Cancel future reads and await any in-flight read during unload."""
@@ -620,7 +736,7 @@ class LiveStatusRuntime:
         ) -> None:
             await stream(serial, receive, stream_ended, set_deadline)
 
-        self._live_power_active = True
+        self._set_live_power_active(True)
         self._live_power_freshness_s = freshness_s
         self._expiry = loop.call_later(
             _LIVE_POWER_START_TIMEOUT_S, self._expire_display
@@ -788,7 +904,7 @@ class LiveStatusRuntime:
         self._status = status
         live_power = self.live_power_active
         source = self.source
-        self._live_power_active = False
+        self._set_live_power_active(False)
         self._live_power_freshness_s = None
         self._live_power_ends_at = None
         for serial in tuple(self._live_chargers):
@@ -832,7 +948,13 @@ class LiveStatusRuntime:
         self._snapshot = self._pending_frame
         self._pending_frame = None
         self._next_display_update = now + _DISPLAY_UPDATE_INTERVAL_S
-        self._publish()
+        self._publish_mqtt_change()
+
+    def _publish_mqtt_change(self) -> None:
+        if self.source == "local_gateway":
+            self._publish_modes()
+        else:
+            self._publish()
 
     def _clear_snapshot(self, *, defer_fallback: bool = False) -> None:
         if self._display_update is not None:
@@ -849,10 +971,11 @@ class LiveStatusRuntime:
             else:
                 self._publish()
 
-    def _publish(self) -> None:
+    def _publish(self, *, include_modes: bool = True) -> None:
         for listener in self._listeners.values():
             listener.write_state()
-        self._publish_modes()
+        if include_modes:
+            self._publish_modes()
         if self.source != self._notified_source:
             self.notify_session()
 

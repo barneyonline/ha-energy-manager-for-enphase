@@ -15,6 +15,7 @@
     "live_power_card_idle": "Inaktiv",
     "live_power_card_importing": "Henter fra elnettet",
     "live_power_card_live_status": "Direkte",
+    "live_power_card_local_gateway": "Lokal gateway",
     "live_power_card_mqtt_sample": "MQTT-målinger",
     "live_power_card_not_charging": "Oplader ikke",
     "live_power_card_phase_view": "Fasevisning",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Konfigurer systemets eksportgrænser. Standard: Deaktiveret.",
               "grid_profile_controls_enabled": "Gennemse og anvend netprofiler. Standard: Deaktiveret.",
               "local_battery_control": "Bruger en udokumenteret API. Kræver lokal gatewayadgang. Tilstanden fortsætter efter nedlukning. Genoptag tidsplanen før deaktivering.",
-              "local_gateway_enabled": "Stol automatisk på den første tilsvarende IQ Gateway på netværket, og læs eksportgrænsen. Ved deaktivering glemmes certifikatet. Når styring af eksportgrænsen er aktiveret, sendes ændringer direkte til gatewayen.",
+              "local_gateway_enabled": "Stol automatisk på den første tilsvarende IQ Gateway på netværket, og læs eksportgrænsen. Ved deaktivering glemmes certifikatet. Når styring af eksportgrænsen er aktiveret, sendes ændringer direkte til gatewayen. Effektmålinger hentes også fra gatewayen, når det er muligt.",
               "microinverter_power_enabled": "Aktiverer alle effektsensorer pr. mikroinverter, når installatørtelemetri er tilgængelig. Kræver installatøradgang. Standard: Deaktiveret."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Konfigurer systemets eksportgrænser. Standard: Deaktiveret.",
           "grid_profile_controls_enabled": "Gennemse og anvend netprofiler. Standard: Deaktiveret.",
           "local_battery_control": "Bruger en udokumenteret API. Kræver lokal gatewayadgang. Tilstanden fortsætter efter nedlukning. Genoptag tidsplanen før deaktivering.",
-          "local_gateway_enabled": "Stol automatisk på den første tilsvarende IQ Gateway på netværket, og læs eksportgrænsen. Ved deaktivering glemmes certifikatet. Når styring af eksportgrænsen er aktiveret, sendes ændringer direkte til gatewayen.",
+          "local_gateway_enabled": "Stol automatisk på den første tilsvarende IQ Gateway på netværket, og læs eksportgrænsen. Ved deaktivering glemmes certifikatet. Når styring af eksportgrænsen er aktiveret, sendes ændringer direkte til gatewayen. Effektmålinger hentes også fra gatewayen, når det er muligt.",
           "microinverter_lifetime_energy_enabled": "Aktiverer alle sensorer for levetidsenergi pr. mikroinverter. Standard: Deaktiveret.",
           "microinverter_power_enabled": "Aktiverer alle effektsensorer pr. mikroinverter, når installatørtelemetri er tilgængelig. Kræver installatøradgang. Standard: Deaktiveret.",
           "nominal_voltage": "Typisk vekselspænding til beregning af effekten, når den aktuelle spænding ikke er tilgængelig. Standard: Fra opladerens telemetri, når den er tilgængelig; ellers baseret på Home Assistant-regionen med en reserveværdi på 230 V.",

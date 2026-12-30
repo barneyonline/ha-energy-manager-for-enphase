@@ -524,6 +524,16 @@ async def test_live_power_switch_and_optional_mqtt_source(
         assert hass.states.get(switch).attributes["source"] == fallback
 
         serial = runtime.coordinator.inventory_view.primary_gateway_serial()
+        local = LiveStatusFrame(900, 750, -100, -50, 81, dt_util.utcnow())
+        runtime.live_status.set_local_power(serial, local)
+        assert hass.states.get(switch).attributes["source"] == "local_gateway"
+        for field, entity_id in readings.items():
+            state = hass.states.get(entity_id)
+            assert state.attributes["source"] == "local_gateway"
+            assert float(state.state) == getattr(local, field)
+        assert runtime.live_status.mode_snapshot is (sample if mqtt_enabled else None)
+        runtime.live_status.clear_local_power()
+        assert hass.states.get(switch).attributes["source"] == fallback
 
         async def diagnostic(_serial, _receive, _ended):
             await asyncio.Event().wait()

@@ -20,6 +20,8 @@ const READINGS = {
   },
 };
 const READING_KEYS = [...Object.keys(READINGS), "battery_charge_pct"];
+const LIVE_POWER_SOURCES = new Set(["live_status", "local_gateway"]);
+const FRAME_SOURCES = new Set([...LIVE_POWER_SOURCES, "mqtt_sample"]);
 const FRAME_TIMESTAMP = "live_status_received_at_utc";
 const PHASES = ["l1", "l2", "l3"];
 const PHASE_FIELDS = {
@@ -119,7 +121,7 @@ const CARD_CONTENT = `
       content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%;
       background: var(--muted);
     }
-    ha-card[data-source="live_status"] .status::before { background: var(--success-color, #00af69); }
+    ha-card[data-source="local_gateway"] .status::before, ha-card[data-source="live_status"] .status::before { background: var(--success-color, #00af69); }
     .mode[data-grid="on_grid"] ha-icon { color: var(--battery); }
     /* Reserve the same space for labels, numbers and temporary placeholders. */
     .stack { display: grid; }
@@ -617,14 +619,14 @@ class EnphaseLivePowerCard extends HTMLElement {
     const readings = Object.values(states);
     const stamp = (entitiesByKey.solar_w ? states.solar_w : states.grid_w)?.attributes[FRAME_TIMESTAMP];
     const synchronized = source === "polling"
-      ? !readings.some((reading) => ["live_status", "mqtt_sample"].includes(reading?.attributes.source) &&
+      ? !readings.some((reading) => FRAME_SOURCES.has(reading?.attributes.source) &&
           reading.attributes[FRAME_TIMESTAMP])
       : stamp && readings.every((reading) => reading?.attributes.source === source &&
           reading.attributes[FRAME_TIMESTAMP] === stamp);
     const standalone = state.attributes.data_source === "standalone_evse";
     if (synchronized) this.displaySource = source;
     else if (standalone) this.displaySource = undefined;
-    const connecting = !this.displaySource || (on && this.displaySource !== "live_status");
+    const connecting = !this.displaySource || (on && !LIVE_POWER_SOURCES.has(this.displaySource));
     this.renderStatus(unavailable ? "unavailable" : connecting ? "connecting" : this.displaySource);
     const entities = state.attributes.context_entities ?? {};
     if (synchronized) {
@@ -871,12 +873,14 @@ class EnphaseLivePowerCard extends HTMLElement {
   }
 
   renderContext(hass, entities, batteryCharge, stamp) {
+    const localPower = this.displaySource === "local_gateway";
     const grid = contextState(hass, entities.grid_mode);
     this.mode.hidden = !grid;
     if (grid) {
       // Keep the slot during a late grid update without mixing frames.
       const gridStamp = grid.attributes[FRAME_TIMESTAMP];
-      const pending = gridStamp && gridStamp !== stamp;
+      // Local meters and the MQTT relay have independent clocks.
+      const pending = !localPower && gridStamp && gridStamp !== stamp;
       this.mode.dataset.grid = pending ? "" : grid.state;
       this.mode.querySelector("ha-icon").setAttribute("icon", pending ? "mdi:clock-outline"
         : grid.state === "on_grid" ? "mdi:check-circle-outline" : "mdi:transmission-tower-off");
@@ -888,7 +892,7 @@ class EnphaseLivePowerCard extends HTMLElement {
     const powerMatch = stamp && batteryCharge?.attributes.power_match;
     // An optional PowerMatch message can drop out of an otherwise complete frame.
     // Preserve the row until polling resumes, without carrying over old readings.
-    if (!stamp || !batteryCharge) this.powerMatchRow.hidden = true;
+    if (!stamp || !batteryCharge || localPower) this.powerMatchRow.hidden = true;
     if (powerMatch) this.powerMatchRow.hidden = false;
     if (!this.powerMatchRow.hidden) {
       setText(this.powerMatchRow.querySelector(".setting .label"), this.entityName("switch", "power_match"));

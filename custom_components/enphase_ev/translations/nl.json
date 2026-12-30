@@ -15,6 +15,7 @@
     "live_power_card_idle": "In rust",
     "live_power_card_importing": "Afname van het net",
     "live_power_card_live_status": "Rechtstreeks",
+    "live_power_card_local_gateway": "Lokale gateway",
     "live_power_card_mqtt_sample": "MQTT-metingen",
     "live_power_card_not_charging": "Laadt niet op",
     "live_power_card_phase_view": "Faseweergave",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
               "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
               "local_battery_control": "Gebruikt een ongedocumenteerde API. Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling.",
-              "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway.",
+              "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway. Ook vermogensmetingen worden indien beschikbaar via de gateway opgehaald.",
               "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
           "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
           "local_battery_control": "Gebruikt een ongedocumenteerde API. Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling.",
-          "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway.",
+          "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway. Ook vermogensmetingen worden indien beschikbaar via de gateway opgehaald.",
           "microinverter_lifetime_energy_enabled": "Schakelt alle levensduurenergiesensoren per micro-omvormer in. Standaard: Uitgeschakeld.",
           "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
           "nominal_voltage": "Gebruikelijke AC-voedingsspanning om het vermogen te schatten wanneer live spanning niet beschikbaar is. Standaard: Afgeleid van de telemetrie van de lader indien beschikbaar; anders gebaseerd op de Home Assistant-regio, met een terugvalwaarde van 230 V.",

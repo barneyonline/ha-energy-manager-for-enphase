@@ -4303,7 +4303,7 @@ class EnphaseGridModeSensor(_LiveModeSensor):
                 value for value in raw_states if not value.startswith("grid_relay:")
             ]
             attributes.update(
-                source=self._live_status.source,
+                source=self._live_status.mqtt_source,
                 raw_states=[f"grid_relay:{frame.grid_relay}", *states],
                 grid_mode_status_supported=True,
                 grid_relay=frame.grid_relay,

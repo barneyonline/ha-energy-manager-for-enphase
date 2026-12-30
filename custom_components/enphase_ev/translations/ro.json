@@ -15,6 +15,7 @@
     "live_power_card_idle": "În repaus",
     "live_power_card_importing": "Preia din rețea",
     "live_power_card_live_status": "În direct",
+    "live_power_card_local_gateway": "Gateway local",
     "live_power_card_mqtt_sample": "Valori MQTT",
     "live_power_card_not_charging": "Nu se încarcă",
     "live_power_card_phase_view": "Vizualizare pe faze",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat.",
               "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
               "local_battery_control": "Folosește un API nedocumentat. Necesită acces local la gateway. Modul persistă după oprire. Restabilește programul înainte de dezactivare.",
-              "local_gateway_enabled": "Acordă automat încredere primului IQ Gateway corespunzător din rețea și citește limita de export. Dezactivarea șterge certificatul. Când controlul limitei de export este activ, modificările sunt trimise direct la gateway.",
+              "local_gateway_enabled": "Acordă automat încredere primului IQ Gateway corespunzător din rețea și citește limita de export. Dezactivarea șterge certificatul. Când controlul limitei de export este activ, modificările sunt trimise direct la gateway. Când sunt disponibile, valorile puterii sunt citite și de la gateway.",
               "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat.",
           "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
           "local_battery_control": "Folosește un API nedocumentat. Necesită acces local la gateway. Modul persistă după oprire. Restabilește programul înainte de dezactivare.",
-          "local_gateway_enabled": "Acordă automat încredere primului IQ Gateway corespunzător din rețea și citește limita de export. Dezactivarea șterge certificatul. Când controlul limitei de export este activ, modificările sunt trimise direct la gateway.",
+          "local_gateway_enabled": "Acordă automat încredere primului IQ Gateway corespunzător din rețea și citește limita de export. Dezactivarea șterge certificatul. Când controlul limitei de export este activ, modificările sunt trimise direct la gateway. Când sunt disponibile, valorile puterii sunt citite și de la gateway.",
           "microinverter_lifetime_energy_enabled": "Activează toți senzorii de energie totală pentru fiecare microinvertor. Implicit: Dezactivat.",
           "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat.",
           "nominal_voltage": "Tensiunea tipică de alimentare CA folosită pentru estimarea puterii când tensiunea în timp real nu este disponibilă. Implicit: Din telemetria încărcătorului, când este disponibilă; altfel în funcție de regiunea Home Assistant, cu o valoare de rezervă de 230 V.",

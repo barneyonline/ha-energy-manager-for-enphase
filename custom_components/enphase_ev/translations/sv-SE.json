@@ -15,6 +15,7 @@
     "live_power_card_idle": "Viloläge",
     "live_power_card_importing": "Tar från elnätet",
     "live_power_card_live_status": "I realtid",
+    "live_power_card_local_gateway": "Lokal gateway",
     "live_power_card_mqtt_sample": "MQTT-mätvärden",
     "live_power_card_not_charging": "Laddar inte",
     "live_power_card_phase_view": "Fasvy",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat.",
               "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
               "local_battery_control": "Använder ett odokumenterat API. Kräver lokal åtkomst till gatewayen. Läget kvarstår efter avstängning. Återgå till schemat innan du inaktiverar.",
-              "local_gateway_enabled": "Lita automatiskt på första matchande IQ Gateway i nätverket och läs exportgränsen. Vid avaktivering glöms certifikatet. När styrning av exportgränsen är aktiverad skickas ändringar direkt till gatewayen.",
+              "local_gateway_enabled": "Lita automatiskt på första matchande IQ Gateway i nätverket och läs exportgränsen. Vid avaktivering glöms certifikatet. När styrning av exportgränsen är aktiverad skickas ändringar direkt till gatewayen. Effektvärden hämtas också från gatewayen när de är tillgängliga.",
               "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat.",
           "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
           "local_battery_control": "Använder ett odokumenterat API. Kräver lokal åtkomst till gatewayen. Läget kvarstår efter avstängning. Återgå till schemat innan du inaktiverar.",
-          "local_gateway_enabled": "Lita automatiskt på första matchande IQ Gateway i nätverket och läs exportgränsen. Vid avaktivering glöms certifikatet. När styrning av exportgränsen är aktiverad skickas ändringar direkt till gatewayen.",
+          "local_gateway_enabled": "Lita automatiskt på första matchande IQ Gateway i nätverket och läs exportgränsen. Vid avaktivering glöms certifikatet. När styrning av exportgränsen är aktiverad skickas ändringar direkt till gatewayen. Effektvärden hämtas också från gatewayen när de är tillgängliga.",
           "microinverter_lifetime_energy_enabled": "Aktiverar alla sensorer för livstidsenergi per mikroväxelriktare. Standard: Inaktiverat.",
           "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat.",
           "nominal_voltage": "Typisk växelspänning som används för att uppskatta effekten när aktuell spänning inte är tillgänglig. Standard: Från laddarens telemetri när den är tillgänglig; annars baserat på Home Assistant-regionen, med ett reservvärde på 230 V.",

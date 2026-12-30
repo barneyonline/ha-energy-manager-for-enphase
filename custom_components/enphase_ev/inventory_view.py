@@ -471,7 +471,7 @@ class InventoryView:
         return self._envoy_member_serial(member)
 
     def verified_primary_gateway_identity(
-        self, *, use_phase_map: bool = True
+        self, *, use_phase_map: bool = True, require_single: bool = False
     ) -> tuple[str | None, bool]:
         """Identify a preferred or sole gateway and flag unresolved inventory."""
         runtime = self.coordinator.inventory_runtime
@@ -486,7 +486,7 @@ class InventoryView:
             else (None, False)
         )
         unsafe = runtime.unverified_gateway_serials
-        if ambiguous:
+        if ambiguous or (require_single and len(members) != 1):
             return None, True
         if preferred is not None:
             return (
@@ -501,12 +501,35 @@ class InventoryView:
             return None, True
         return serial, serial is None
 
+    def supports_local_power(self, serial: str, fields: frozenset[str]) -> bool:
+        """Require one verified gateway and a complete household power balance."""
+        # A phase-map preference cannot prove that site totals are complete.
+        if self.verified_primary_gateway_identity(require_single=True) != (
+            serial,
+            False,
+        ):
+            return False
+        if "home_w" not in fields:
+            return True
+        if self.coordinator.battery_has_acb is True:
+            return False
+        excluded = {"has_generator", "has_acb"}
+        if "battery_w" not in fields:
+            if self.coordinator.battery_has_encharge is True:
+                return False
+            excluded.update(("has_iq_battery", "has_encharge"))
+        return not self._has_gateway_flag(excluded)
+
+    def _has_gateway_flag(self, flags: set[str]) -> bool:
+        return any(
+            gateway.get(key) is True
+            for gateway in self.coordinator.inventory_runtime.gateway_phase_map().values()
+            for key in flags
+        )
+
     def has_generator(self) -> bool:
         """Return whether any gateway reports a generator at this site."""
-        gateways = self.coordinator.inventory_runtime.gateway_phase_map()
-        return any(
-            gateway.get("has_generator") is True for gateway in gateways.values()
-        )
+        return self._has_gateway_flag({"has_generator"})
 
     def verified_primary_fallback_gateway_identity(self) -> tuple[str | None, bool]:
         """Use current dashboard topology when legacy Grid Profile metadata fails."""

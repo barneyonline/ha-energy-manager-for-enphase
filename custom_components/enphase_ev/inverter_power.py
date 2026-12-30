@@ -48,7 +48,7 @@ def _zero_production_deadline(
     attrs = state.attributes
     if attrs.get("using_cached") or attrs.get("using_stale"):
         return None
-    if attrs.get("source") in ("live_status", "mqtt_sample"):
+    if attrs.get("source") in ("live_status", "mqtt_sample", "local_gateway"):
         stamp = _gateway_parse_timestamp(attrs.get("live_status_received_at_utc"))
     elif attrs.get("method") == "no_change":
         stamp = _gateway_parse_timestamp(attrs.get("sampled_at_utc"))

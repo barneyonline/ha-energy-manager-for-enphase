@@ -118,11 +118,14 @@ async def test_mqtt_frame_suppresses_periodic_and_direct_cloud_reads(
         live_status.sync_gateway(read_gateway)
         assert live_status.sampling_enabled
         assert live_status.snapshot is None
+        live_status.set_local_power(RANDOM_SERIAL, frame)
+        assert live_status.source == "local_gateway"
         assert current_power.refresh_due()
         await coord._async_refresh_current_power_consumption()
         fetcher.assert_awaited_once()
         assert current_power.snapshot.w == 400
     finally:
+        live_status.clear_local_power()
         await live_status.async_stop_sampling()
 
 

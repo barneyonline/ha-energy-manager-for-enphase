@@ -12,7 +12,7 @@ from hashlib import sha256
 import json
 import re
 import ssl
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree
 
 import aiohttp
@@ -54,7 +54,7 @@ class GatewayResponse:
 ResponseHook = Callable[[GatewayResponse], Awaitable[None]]
 _HOST = "envoy.local"
 _GATEWAY = f"https://{_HOST}"
-_SETTINGS_URL = f"{_GATEWAY}/ivp/ss/dpel"
+_SETTINGS_PATH = "/ivp/ss/dpel"
 _SETTINGS_FILE = "site_settings"
 _WRITABLE_VERSION = "00.01.01"
 
@@ -177,14 +177,12 @@ class PinnedGateway:
             if [sn.text for sn in root.findall("./device/sn")] != [serial]:
                 raise ValueError
 
-    async def read_settings(
-        self,
-        token: str,
-        serial: str,
-        before_headers: Callable[[], None],
-    ) -> tuple[SiteLimit, bool]:
+    async def read_json(
+        self, path: str, token: str, before_headers: Callable[[], None]
+    ) -> Any:
+        """Read a bounded document from the pinned gateway only."""
         async with self.session.get(
-            _SETTINGS_URL,
+            f"{_GATEWAY}{path}",
             ssl=self.pin,
             timeout=aiohttp.ClientTimeout(total=40),
             trace_request_ctx=before_headers,
@@ -197,26 +195,38 @@ class PinnedGateway:
                 raise PermissionError
             if response.status != 200:
                 raise ValueError
-            data = json.loads(await read_gateway_document(response))
-            if data["filename"] != _SETTINGS_FILE or data.get("err"):
-                raise ValueError
-            writable = (
-                data.get("version") == _WRITABLE_VERSION
-                and set(data) == {"filename", "version", "date", "dynamic_pel_settings"}
-                and isinstance(data["date"], str)
-                and set(data["dynamic_pel_settings"])
-                in (
-                    {"enable"},
-                    {
-                        "enable",
-                        "export_limit",
-                        "enable_dynamic_limiting",
-                        "limit_value_W",
-                        "slew_rate",
-                    },
-                )
+            document = await read_gateway_document(response)
+            try:
+                return json.loads(document)
+            except RecursionError as err:
+                raise ValueError("Excessive gateway JSON nesting") from err
+
+    async def read_settings(
+        self,
+        token: str,
+        serial: str,
+        before_headers: Callable[[], None],
+    ) -> tuple[SiteLimit, bool]:
+        data = await self.read_json(_SETTINGS_PATH, token, before_headers)
+        if data["filename"] != _SETTINGS_FILE or data.get("err"):
+            raise ValueError
+        writable = (
+            data.get("version") == _WRITABLE_VERSION
+            and set(data) == {"filename", "version", "date", "dynamic_pel_settings"}
+            and isinstance(data["date"], str)
+            and set(data["dynamic_pel_settings"])
+            in (
+                {"enable"},
+                {
+                    "enable",
+                    "export_limit",
+                    "enable_dynamic_limiting",
+                    "limit_value_W",
+                    "slew_rate",
+                },
             )
-            return parse_limit_data(serial, data["dynamic_pel_settings"]), writable
+        )
+        return parse_limit_data(serial, data["dynamic_pel_settings"]), writable
 
     @asynccontextmanager
     async def submit(
@@ -241,7 +251,7 @@ class PinnedGateway:
             "dynamic_pel_settings": target,
         }
         async with self.session.post(
-            _SETTINGS_URL,
+            f"{_GATEWAY}{_SETTINGS_PATH}",
             ssl=self.pin,
             timeout=aiohttp.ClientTimeout(total=20),
             headers={"Authorization": f"Bearer {token}"},

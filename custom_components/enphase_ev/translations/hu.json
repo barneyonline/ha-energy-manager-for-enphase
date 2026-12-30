@@ -15,6 +15,7 @@
     "live_power_card_idle": "Üresjárat",
     "live_power_card_importing": "Vételezés a hálózatból",
     "live_power_card_live_status": "Élő",
+    "live_power_card_local_gateway": "Helyi átjáró",
     "live_power_card_mqtt_sample": "MQTT-mérések",
     "live_power_card_not_charging": "Nem tölt",
     "live_power_card_phase_view": "Fázisnézet",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
               "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
               "local_battery_control": "Nem dokumentált API-t használ. Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést.",
-              "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek.",
+              "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek. Ha elérhetők, a teljesítményadatok is az átjáróról érkeznek.",
               "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
           "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
           "local_battery_control": "Nem dokumentált API-t használ. Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést.",
-          "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek.",
+          "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek. Ha elérhetők, a teljesítményadatok is az átjáróról érkeznek.",
           "microinverter_lifetime_energy_enabled": "Engedélyezi az összes mikroinverterenkénti élettartamenergia-érzékelőt. Alapértelmezés: Kikapcsolva.",
           "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
           "nominal_voltage": "A teljesítmény becsléséhez használt tipikus váltóáramú tápfeszültség, ha nincs élő feszültségadat. Alapértelmezés: A töltő telemetriájából, ha elérhető; egyébként a Home Assistant régiója alapján, 230 V tartalékértékkel.",

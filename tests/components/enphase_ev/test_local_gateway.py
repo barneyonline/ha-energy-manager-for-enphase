@@ -80,7 +80,12 @@ def test_invalid_owner(changes):
 
 
 def _gateway_coordinator(hass, client):
-    return SimpleNamespace(hass=hass, client=client, inventory_view=SimpleNamespace())
+    return SimpleNamespace(
+        hass=hass,
+        client=client,
+        inventory_view=SimpleNamespace(),
+        live_status_runtime=None,
+    )
 
 
 def response(content=b"", status=200):
@@ -519,7 +524,11 @@ async def test_interrupted_write_never_replays(hass, case):
 
 
 @pytest.mark.parametrize("case", ["enable", "disable", "timeout", "delayed", "wrong"])
-async def test_single_pinned_write_and_device_readback(hass, case):
+async def test_single_pinned_write_and_device_readback(hass, case, monkeypatch):
+    # Keep setup, write and readback on one clock. A fractional start can
+    # round the 60-second countdown down to 59.
+    clock = SimpleNamespace(monotonic=Mock(return_value=500.0), time=time.time)
+    monkeypatch.setattr("custom_components.enphase_ev.local_gateway.time", clock)
     device = await _prepared_gateway(
         hass,
         enabled=case != "enable",
@@ -528,16 +537,10 @@ async def test_single_pinned_write_and_device_readback(hass, case):
         lose_response=case == "timeout",
     )
     authorize = Mock()
-    clock = SimpleNamespace(
-        monotonic=Mock(return_value=time.monotonic()), time=time.time
-    )
-    with (
-        patch("custom_components.enphase_ev.local_gateway.time", clock),
-        patch(
-            "custom_components.enphase_ev.local_gateway.asyncio.sleep",
-            new_callable=AsyncMock,
-        ) as delay,
-    ):
+    with patch(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep",
+        new_callable=AsyncMock,
+    ) as delay:
         assert await device.gateway.write(
             device.client, device.baseline, device.watts, 6980.0, authorize, AsyncMock()
         ) is (
@@ -720,7 +723,7 @@ async def test_reload_respects_retry_after(hass, http, origin):
         await g.read(SERIAL, http.client)
     saved = store.async_save.call_args.args[0]
     assert saved[origin] > time.time() + 590
-    assert set(saved) == {"owner", "device", "failures", "next"}
+    assert set(saved) == {"owner", "device", "failures", "next", "power"}
     store.async_load.return_value = saved
     replacement = LocalGateway(PIN)
     await replacement.restore_deadlines(store)
@@ -1931,3 +1934,296 @@ async def test_nested_ack_still_verifies_override(local_controls):
         await switch.async_turn_on()
     session.post.assert_called_once()
     assert switch.is_on
+
+
+def _set_iq_gateway_inventory(coord):
+    from custom_components.enphase_ev.inventory_view import InventoryView
+
+    coord.inventory_view = InventoryView(coord)
+    coord.inventory_runtime = SimpleNamespace(
+        gateway_phase_map=Mock(return_value={}),
+        gateway_inventory_empty=False,
+        gateway_inventory_ready=True,
+        unverified_gateway_serials=set(),
+        gateway_phase_map_preferred_serial=lambda: SERIAL,
+        gateway_phase_map_explicit_preference=lambda: (SERIAL, False),
+    )
+    coord.inventory_view._type_bucket_members = Mock(
+        return_value=[{"serial_number": SERIAL, "name": "IQ Gateway"}]
+    )
+    coord.battery_has_encharge = False
+    coord.battery_has_acb = False
+
+
+@pytest.fixture
+async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
+    """Pause at each poll or cooldown until the test advances the reader."""
+    from custom_components.enphase_ev.live_status import LiveStatusRuntime
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+
+    display = LiveStatusRuntime()
+    display.configure_fields(frozenset({"solar_w"}))
+    gateway = LocalGateway(PIN)
+    coord = _gateway_coordinator(hass, http.client)
+    coord.config_entry = SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True})
+    coord.live_status_runtime = display
+    coord.runtime_active = True
+    _set_iq_gateway_inventory(coord)
+    coord.iter_battery_serials = lambda: []
+    config = [iq_gateway_production_meter]
+    reading = dict(eid=1, timestamp=int(time.time()) - 21, activePower=812.3)
+    meters = json.dumps(config)
+    sample = json.dumps([reading])
+    http.side_effect = [
+        response(INFO),
+        response(owner()),
+        response(json.dumps(BODY)),
+        response(meters),
+        response(sample),
+    ]
+    seen = []
+    display.subscribe(
+        "current_production_power", lambda: seen.append(display.source), Mock()
+    )
+    intervals = asyncio.Queue()
+    resume = asyncio.Event()
+
+    async def sleep(seconds):
+        intervals.put_nowait(seconds)
+        await resume.wait()
+        resume.clear()
+
+    async def wait_for_poll(started):
+        await sleep(display.local_power_interval)
+
+    async def resume_until_stopped():
+        resume.set()
+        await asyncio.wait_for(asyncio.shield(gateway._power_task), 2)
+
+    async def advance():
+        resume.set()
+        return await asyncio.wait_for(intervals.get(), 2)
+
+    with (
+        patch(
+            "custom_components.enphase_ev.local_gateway.asyncio",
+            Mock(wraps=asyncio, sleep=sleep),
+        ),
+        patch.object(display, "wait_for_local_poll", side_effect=wait_for_poll),
+    ):
+        gateway.observe(coord, CLOUD, Mock())
+        await gateway._task
+        task = gateway._power_task
+        try:
+            assert await asyncio.wait_for(intervals.get(), 2) == 30
+            assert display.snapshot.solar_w == 812.3
+            health = gateway.diagnostics()
+            assert health["power_status"] == "active"
+            assert health["power_last_success"] == int(
+                display.snapshot.received_at.timestamp()
+            )
+            for private in (SERIAL, PIN, gateway._owner.token):
+                assert private not in str(health)
+            assert http.call_args_list[3].args[0] == "https://envoy.local/ivp/meters"
+            assert (
+                http.call_args_list[4].args[0]
+                == "https://envoy.local/ivp/meters/readings"
+            )
+            yield SimpleNamespace(
+                gateway=gateway,
+                display=display,
+                coord=coord,
+                advance=advance,
+                intervals=intervals,
+                resume_until_stopped=resume_until_stopped,
+                seen=seen,
+                sample=sample,
+                meters=meters,
+                fresh=json.dumps([dict(reading, timestamp=reading["timestamp"] + 1)]),
+            )
+        finally:
+            gateway.clear()
+            await gateway.drain()
+        assert task.done()
+        assert gateway.diagnostics()["power_last_success"] is None
+        for call in http.call_args_list[3:]:
+            if call.args[0].endswith("/info.xml"):
+                continue
+            assert call.kwargs["allow_redirects"] is False
+            assert call.kwargs["ssl"].fingerprint == bytes.fromhex(PIN)
+            assert set(call.kwargs["headers"]) == {"Authorization"}
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "expired",
+        "stopped",
+        "has_generator",
+        "acb",
+        "has_acb",
+        "encharge",
+        "has_iq_battery",
+        "ambiguous",
+        "phase_only",
+        "denied",
+    ],
+)
+async def test_gateway_power_stops(iq_gateway_power_monitor, http, reason):
+    monitor = iq_gateway_power_monitor
+    gateway = monitor.gateway
+    http.side_effect = [response(status=401)]
+    if reason == "expired":
+        gateway._owner = replace(gateway._owner, expires=0)
+    elif reason == "stopped":
+        monitor.coord.runtime_active = False
+    elif reason in ("ambiguous", "phase_only"):
+        second = {"serial_number": "111111111111"}
+        if reason == "phase_only":
+            monitor.coord.inventory_runtime.gateway_phase_map_for_serial = (
+                lambda serial: ({} if serial == second["serial_number"] else None)
+            )
+        else:
+            second["name"] = "IQ Gateway"
+        monitor.coord.inventory_view._type_bucket_members.return_value.append(second)
+        assert monitor.coord.inventory_view.primary_gateway_serial() == SERIAL
+    elif reason != "denied":
+        monitor.coord.battery_has_acb = True if reason == "acb" else None
+        monitor.coord.battery_has_encharge = reason == "encharge"
+        monitor.coord.inventory_runtime.gateway_phase_map.return_value = {
+            SERIAL: {reason: True}
+        }
+        monitor.display.configure_fields(frozenset({"solar_w", "grid_w", "home_w"}))
+    await monitor.resume_until_stopped()
+    assert http.call_count == (6 if reason == "denied" else 5)
+    assert monitor.seen == ["local_gateway", "polling"]
+
+
+async def test_iq_gateway_restart_rejects_frozen_meter(iq_gateway_power_monitor, http):
+    monitor = iq_gateway_power_monitor
+    gateway = monitor.gateway
+    monitor.coord.runtime_active = False
+    await monitor.resume_until_stopped()
+    assert monitor.seen == ["local_gateway", "polling"]
+    monitor.coord.runtime_active = True
+    http.side_effect = [
+        response(INFO),
+        response(json.dumps(BODY)),
+        response(monitor.meters),
+        response(monitor.sample),
+        response(monitor.fresh),
+    ]
+    gateway._next = 0
+    gateway.observe(monitor.coord, CLOUD, Mock())
+    await gateway._task
+    assert await asyncio.wait_for(monitor.intervals.get(), 2) == 30
+    assert monitor.display.source == "polling"
+    assert await monitor.advance() == 30
+    assert monitor.seen == ["local_gateway", "polling", "local_gateway"]
+
+
+@pytest.mark.parametrize("state", ["steady", "trial", "expired"])
+async def test_gateway_power_duplicate(iq_gateway_power_monitor, http, state):
+    monitor = iq_gateway_power_monitor
+    display = monitor.display
+    http.side_effect = [response(monitor.sample)]
+    if state == "trial":
+        display._snapshot = replace(display.snapshot, solar_w=10)
+        assert display.source == "live_status"
+    elif state == "expired":
+        display.clear_local_power()
+        assert monitor.gateway.diagnostics()["power_status"] == "stale"
+    assert await monitor.advance() == 30
+    assert monitor.gateway.diagnostics()["power_status"] == (
+        "stale" if state == "expired" else "active"
+    )
+    assert display.has_local_power == (state != "expired")
+
+
+async def _assert_iq_gateway_recovery(monitor, http):
+    assert monitor.gateway.diagnostics()["power_status"] == "unavailable"
+    assert monitor.gateway._owner.usable
+    assert monitor.seen == ["local_gateway", "polling"]
+    http.side_effect = [response(monitor.meters), response(monitor.fresh)]
+    assert await monitor.advance() == 30
+    assert monitor.seen == ["local_gateway", "polling", "local_gateway"]
+    assert monitor.gateway.diagnostics()["power_status"] == "active"
+
+
+@pytest.mark.parametrize("status", [None, 503])
+async def test_iq_gateway_power_network_recovery(
+    iq_gateway_power_monitor, http, status
+):
+    monitor = iq_gateway_power_monitor
+    http.side_effect = [response(status=status) if status else TimeoutError()]
+    assert await monitor.advance() == 30
+    if status == 503:
+        assert await monitor.advance() > 590
+        monitor.gateway._device_after = 0
+    await _assert_iq_gateway_recovery(monitor, http)
+
+
+async def test_iq_gateway_power_parser_recovery(iq_gateway_power_monitor, http):
+    monitor = iq_gateway_power_monitor
+    http.side_effect = [response("[]")]
+    # Python JSON depth limits vary by build. Simulate the parser failure.
+    with patch(
+        "custom_components.enphase_ev.api_client.local_gateway_surface.json"
+    ) as parser:
+        parser.loads.side_effect = RecursionError
+        assert await monitor.advance() == 30
+        parser.loads.assert_called_once()
+    await _assert_iq_gateway_recovery(monitor, http)
+
+
+async def test_iq_gateway_power_denial_recovery(iq_gateway_power_monitor, http):
+    monitor = iq_gateway_power_monitor
+    failure = response(status=403)
+    http.side_effect = [failure]
+
+    async def save_after_release():
+        failure.__aexit__.assert_awaited_once()
+
+    monitor.gateway._save_deadlines = AsyncMock(side_effect=save_after_release)
+    assert await monitor.advance() > 290
+    monitor.gateway._save_deadlines.assert_awaited_once()
+    monitor.gateway._power_retry = 0
+    await _assert_iq_gateway_recovery(monitor, http)
+
+
+async def test_gateway_power_denial_is_scoped_and_persisted():
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayResponse,
+    )
+
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    gateway = LocalGateway(PIN)
+    await gateway.restore_deadlines(store)
+    previous = gateway._owner
+    gateway._owner = parse_owner_token(owner(), SERIAL)
+    await gateway._power_response(GatewayResponse(401, None), previous)
+    assert gateway._owner.usable
+    await gateway._power_response(GatewayResponse(403, 900), gateway._owner)
+    store.async_load.return_value = store.async_save.await_args.args[0]
+    restored = LocalGateway(PIN)
+    await restored.restore_deadlines(store)
+    assert restored._power_retry > time.monotonic() + 890
+    assert restored._device_after < time.monotonic()
+    await gateway._power_response(GatewayResponse(401, 600), previous)
+    assert gateway._owner.usable
+    assert gateway._device_after > time.monotonic() + 590
+    assert store.async_save.await_args.args[0]["device"] > time.time() + 590
+
+
+def test_iq_gateway_complete_household_balance():
+    coord = SimpleNamespace()
+    _set_iq_gateway_inventory(coord)
+    coord.inventory_runtime.gateway_phase_map.return_value = {
+        SERIAL: {"has_iq_battery": True}
+    }
+    view = coord.inventory_view
+    assert view.supports_local_power(
+        SERIAL, frozenset({"home_w", "grid_w", "solar_w", "battery_w"})
+    )

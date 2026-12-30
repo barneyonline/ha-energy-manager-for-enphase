@@ -15,6 +15,7 @@
     "live_power_card_idle": "Dīkstāve",
     "live_power_card_importing": "Patēriņš no elektrotīkla",
     "live_power_card_live_status": "Reāllaikā",
+    "live_power_card_local_gateway": "Vietējā vārteja",
     "live_power_card_mqtt_sample": "MQTT rādījumi",
     "live_power_card_not_charging": "Netiek uzlādēts",
     "live_power_card_phase_view": "Fāžu skats",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
               "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
               "local_battery_control": "Izmanto nedokumentētu API. Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku.",
-              "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju.",
+              "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju. Ja iespējams, arī jaudas rādījumi tiek iegūti no vārtejas.",
               "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
           "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
           "local_battery_control": "Izmanto nedokumentētu API. Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku.",
-          "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju.",
+          "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju. Ja iespējams, arī jaudas rādījumi tiek iegūti no vārtejas.",
           "microinverter_lifetime_energy_enabled": "Iespējo visus katra mikroinvertora kopējās enerģijas sensorus. Noklusējums: Izslēgts.",
           "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
           "nominal_voltage": "Tipisks maiņstrāvas padeves spriegums jaudas novērtēšanai, ja aktuālais spriegums nav pieejams. Noklusējums: No lādētāja telemetrijas, ja tā ir pieejama; citādi atbilstoši Home Assistant reģionam, ar rezerves vērtību 230 V.",

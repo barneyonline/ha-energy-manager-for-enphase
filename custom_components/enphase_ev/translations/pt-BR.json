@@ -15,6 +15,7 @@
     "live_power_card_idle": "Em espera",
     "live_power_card_importing": "Consumindo da rede",
     "live_power_card_live_status": "Ao vivo",
+    "live_power_card_local_gateway": "Gateway local",
     "live_power_card_mqtt_sample": "Leituras MQTT",
     "live_power_card_not_charging": "Sem carregamento",
     "live_power_card_phase_view": "Visualização por fase",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado.",
               "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
               "local_battery_control": "Usa uma API não documentada. Requer acesso local ao gateway. O modo persiste após o desligamento. Restaure a programação antes de desativar.",
-              "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway.",
+              "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway. Quando disponíveis, as leituras de potência também vêm do gateway.",
               "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado.",
           "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
           "local_battery_control": "Usa uma API não documentada. Requer acesso local ao gateway. O modo persiste após o desligamento. Restaure a programação antes de desativar.",
-          "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway.",
+          "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway. Quando disponíveis, as leituras de potência também vêm do gateway.",
           "microinverter_lifetime_energy_enabled": "Ativa todos os sensores de energia vitalícia de cada microinversor. Padrão: Desativado.",
           "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado.",
           "nominal_voltage": "Tensão de alimentação CA típica usada para estimar a potência quando a tensão em tempo real não está disponível. Padrão: Obtido da telemetria do carregador quando disponível; caso contrário, conforme a região do Home Assistant, com valor alternativo de 230 V.",

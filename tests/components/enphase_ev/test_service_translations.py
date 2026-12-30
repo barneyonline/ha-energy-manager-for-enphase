@@ -2523,6 +2523,7 @@ def test_features_and_session_guidance_are_localized() -> None:
             "local_gateway_enabled",
             "local_battery_control",
         }
+        assert data["common"]["live_power_card_local_gateway"]
         assert "local_gateway_fingerprint" not in steps["features"]["data"]
         assert data["issues"]["gateway_certificate"]["description"]
         assert set(

@@ -15,6 +15,7 @@
     "live_power_card_idle": "Inattivo",
     "live_power_card_importing": "Prelievo dalla rete",
     "live_power_card_live_status": "In diretta",
+    "live_power_card_local_gateway": "Gateway locale",
     "live_power_card_mqtt_sample": "Letture MQTT",
     "live_power_card_not_charging": "Non in carica",
     "live_power_card_phase_view": "Vista per fase",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato.",
               "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
               "local_battery_control": "Usa un’API non documentata. Richiede accesso locale al gateway. La modalità resta attiva dopo lo spegnimento. Ripristina il programma prima di disattivare.",
-              "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway.",
+              "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway. Quando disponibili, anche le misure di potenza vengono lette dal gateway.",
               "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato.",
           "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
           "local_battery_control": "Usa un’API non documentata. Richiede accesso locale al gateway. La modalità resta attiva dopo lo spegnimento. Ripristina il programma prima di disattivare.",
-          "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway.",
+          "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway. Quando disponibili, anche le misure di potenza vengono lette dal gateway.",
           "microinverter_lifetime_energy_enabled": "Abilita tutti i sensori di energia totale per ciascun microinverter. Predefinito: Disattivato.",
           "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato.",
           "nominal_voltage": "Tensione di alimentazione CA tipica usata per stimare la potenza quando la tensione in tempo reale non è disponibile. Predefinito: Ricavato dalla telemetria del caricatore quando disponibile; altrimenti in base alla regione di Home Assistant, con un valore di riserva di 230 V.",

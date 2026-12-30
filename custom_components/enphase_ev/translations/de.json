@@ -15,6 +15,7 @@
     "live_power_card_idle": "Inaktiv",
     "live_power_card_importing": "Bezieht Strom aus dem Netz",
     "live_power_card_live_status": "In Echtzeit",
+    "live_power_card_local_gateway": "Lokales Gateway",
     "live_power_card_mqtt_sample": "MQTT-Messwerte",
     "live_power_card_not_charging": "Lädt nicht",
     "live_power_card_phase_view": "Phasenansicht",
@@ -898,7 +899,7 @@
               "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
               "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
               "local_battery_control": "Verwendet eine undokumentierte API. Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen.",
-              "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway.",
+              "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway. Wenn verfügbar, werden auch Leistungswerte vom Gateway abgerufen.",
               "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert."
             }
           }
@@ -929,7 +930,7 @@
           "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
           "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
           "local_battery_control": "Verwendet eine undokumentierte API. Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen.",
-          "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway.",
+          "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway. Wenn verfügbar, werden auch Leistungswerte vom Gateway abgerufen.",
           "microinverter_lifetime_energy_enabled": "Aktiviert alle Lebensdauerenergiesensoren der einzelnen Mikro-Wechselrichter. Standard: Deaktiviert.",
           "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
           "nominal_voltage": "Typische AC-Versorgungsspannung zur Leistungsschätzung, wenn keine aktuelle Spannung verfügbar ist. Standard: Aus der Telemetrie des Ladegeräts, sofern verfügbar; andernfalls anhand der Home Assistant-Region, mit 230 V als Ersatzwert.",

@@ -204,6 +204,27 @@ spreads the increase over the observed delay, including when averaging is on.
 This is an estimate of past usage. The meters cannot show exactly when the
 power was used during the delay.
 
+### Local power monitoring
+
+Enable **Configure → Features → Advanced Features → Local gateway access**
+on a trusted network. On supported sites the integration automatically pairs
+with the IQ Gateway and updates the existing power sensors every 30 seconds,
+or every 5 seconds during a Live Power session. Export Limit Controls can stay
+off. The Live Power card shows
+**Local gateway** and the sensors report `source: local_gateway`.
+
+The gateway supplies solar and grid power. On IQ Battery sites the integration
+also reads battery power and aggregate charge, then calculates household
+consumption from the power balance. Charge refreshes on the first power sample
+after its 30-second cache expires or the battery roster changes.
+Sites with a generator or a legacy AC Battery use fallback sources when
+household power is required.
+If a complete reading is unavailable, the sensors use a current MQTT sample
+when available or return to their normal cloud estimates. Energy totals and
+control inputs keep their existing sources.
+
+See [local power requirements and fallback](docs/architecture.md#local-instantaneous-power).
+
 ### Live Power
 
 On supported IQ Gateway sites, turn on **Live Power** to stream Production
@@ -215,7 +236,8 @@ the stream becomes unavailable.
 
 Turn on **Enable MQTT Readings** under **Configure → Polling** to update the
 site sensors from one MQTT frame at the active polling interval between live
-sessions. MQTT follows the configured fast or slow interval as the integration
+sessions. Fresh local power readings take precedence over MQTT.
+MQTT follows the configured fast or slow interval as the integration
 switches between them. Site-only samples can share a connection for up to
 15 minutes when Enphase allows it. This option is off by default. MQTT readings are
 instantaneous. The cloud power calculation and its averaging setting apply when

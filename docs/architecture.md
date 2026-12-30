@@ -498,6 +498,46 @@ Assistant.** The integration logs a warning if an override may still be active
 during an orderly shutdown. A crash or connection failure can leave the
 gateway running the last mode. Avoid multiple controllers on the same site.
 
+### Local instantaneous power
+
+Local gateway access uses the same single-gateway identity, pinned certificate
+and in-memory owner credential as the export comparison below. A successful
+authenticated local settings read starts an independent read-only sampling task.
+It requires no export write permission. Sites that cannot complete that check
+continue using their existing sources. Power sampling never submits settings,
+requests an owner token or wakes a cloud poll.
+
+- Match enabled, healthy production and net-consumption meters by EID from
+  `/ivp/meters`. Refresh discovery every five minutes and after errors.
+  Use aggregate `activePower` from `/ivp/meters/readings` with a common advancing
+  timestamp, allowing a gateway clock up to 60 seconds behind or 5 seconds ahead.
+- On battery sites require a complete, unique match to the known battery roster in
+  `/ivp/ensemble/power`. Sum signed milliwatts and convert to watts. Read
+  `agg_soc` from `/ivp/ensemble/secctrl` on the first sample after its 30-second
+  cache expires or the battery roster changes. Household watts equal
+  solar plus signed grid (import positive) and battery (discharge positive).
+  On sites with a known generator or legacy AC Battery, skip local sampling
+  when household power is required because the balance omits those devices.
+  Clamp small negative residuals to zero and reject residuals below −50 W.
+- Target 30 seconds between sample starts, or 5 seconds during Live Power.
+  Session changes reschedule the next read from the last sample start. Each
+  acquisition has a four-second budget. Repeated meter timestamps do not
+  refresh the display. Local frames expire two intervals after receipt
+  (60 seconds normally, 10 seconds during Live Power). A failed read releases
+  the local frame immediately. Ordinary retries follow the same cadence.
+  A denied power read (HTTP 403) pauses power sampling
+  for at least five minutes, honoring longer Retry-After delays.
+- The existing sensors and card use one receipt timestamp per frame. Explicit
+  diagnostic display trials retain their own measurements. Live MQTT, scheduled
+  MQTT and polling remain available for fallback. Charger readings, relay modes,
+  profile confirmation, cumulative energy and automation inputs internal to the
+  integration keep their own data sources. External automations that use these
+  sensors see the new values and cadence.
+
+Diagnostics under export limit local health include `power_status` and
+`power_last_success` (Unix seconds). Disabling local access stops sampling and
+forgets the pairing without sending any change to the gateway.
+
 ### Local gateway export control
 
 Enable **Configure → Features → Advanced Features → Local gateway access**
@@ -565,10 +605,11 @@ It matches the local serial against the verified cloud inventory before
 asking Enlighten for an owner token using `GET /entrez-auth-token` with
 `serial_num`. Only the fixed cloud origin receives the session cookie.
 The local gateway receives only the serial-bound bearer credential on
-the settings request. Redirects and environment proxies are disabled.
+pinned settings and power requests. Redirects and environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
 The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
-one hour of expiry. Access denial invalidates it. Issuance attempts are
+one hour of expiry. Settings access denial or a power HTTP 401 invalidates it.
+A power HTTP 403 pauses only power sampling. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
 A reload or changed credential revision invalidates the cached token.
 
@@ -601,7 +642,8 @@ gateway identifiers, certificate fingerprints, cookies and tokens.
 ## Endpoint retry persistence
 
 Local gateway access uses a separate per-entry store for the observation
-failure count, next comparison, owner issuance cooldown and device deadline.
+failure count, next comparison, owner issuance cooldown, device deadline and
+power access cooldown.
 These delays survive reloads, including after denied access. No credentials,
 device identifiers, raw errors or HTTP response bodies are saved there.
 
@@ -1711,12 +1753,13 @@ Untagged legacy power restore data belongs to the original calculation mode:
 it remains usable with smoothing disabled and is discarded when smoothing is
 enabled, including the Consumption Power restore history.
 
-Production Power uses the same lifetime-energy delta calculation as Grid Power
+During cloud polling, Production Power uses the same lifetime-energy delta
+calculation as Grid Power
 and Battery Power. Its `solar_production` flow is the guarded sum of the
 `production` Wh buckets from `/pv/systems/<site_id>/lifetime_energy`, already used
 by Site Solar Production. It reports average watts over the source-report window,
-respecting any reported minimum interval; it is not instantaneous local-gateway
-telemetry. The first valid energy observation seeds a baseline, and the next
+respecting any reported minimum interval. Fresh local or MQTT readings take
+precedence for display. The first valid energy observation seeds a baseline, and the next
 source timestamp permits a power calculation. Same-timestamp energy corrections
 are included in the next calculation rather than divided by a zero time window.
 Lifetime-energy responses with regressed or excessively future-dated source
@@ -1772,8 +1815,8 @@ receipt time. Diagnostics and sanitized measurement logs expose `future_timestam
 Successful diagnostic reads are cached for five minutes. Overlapping reads
 share an acquisition. Shutdown blocks queued requests and discards late
 responses and errors before they can update samples or endpoint health.
-With **Enable MQTT Readings** on, a usable MQTT frame defers this separate
-diagnostic request until the integration returns to cloud readings. Diagnostic
+With **Enable MQTT Readings** on, this separate diagnostic request is deferred
+while a usable MQTT frame exists. Local readings alone do not defer it. Diagnostic
 samples keep their endpoint cache and health checks and stay outside coordinator
 snapshot equality.
 
