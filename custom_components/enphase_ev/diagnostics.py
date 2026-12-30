@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 from .api_client.vpp_auth import credential_diagnostics
-from .const import CONF_EMAIL, CONF_SITE_ID, DOMAIN
+from .const import CONF_EMAIL, CONF_SITE_ID, DOMAIN, OPT_LOCAL_GATEWAY_PIN
 from .device_types import parse_type_identifier
 from .energy import SiteEnergyFlow
 from .evse_status_health import async_load_status_history
@@ -22,6 +22,7 @@ from .scalar_helpers import coerce_snapshot_bool
 DIAGNOSTIC_CAPTURE_ERRORS = (RuntimeError, TypeError, ValueError, AttributeError)
 
 TO_REDACT = [
+    OPT_LOCAL_GATEWAY_PIN,
     "e_auth_token",
     "access_token",
     "cookie",

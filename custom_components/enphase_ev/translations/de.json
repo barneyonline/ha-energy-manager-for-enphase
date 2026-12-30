@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Erweiterte Funktionen",
             "data": {
+              "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren",
               "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
-              "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren",
-              "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren"
+              "local_gateway_enabled": "Lokaler Gateway-Zugriff",
+              "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
               "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
-              "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
-              "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert."
+              "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway.",
+              "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert."
             }
           }
         },
         "data": {
-          "device_features": "Gerätefunktionen",
           "advanced_features": "Erweiterte Funktionen",
-          "schedule_sync_enabled": "Aktivieren Sie die Scheduler-Unterstützung",
           "battery_schedules_enabled": "Aktivieren Sie den Batterieplaner",
+          "device_features": "Gerätefunktionen",
           "directional_battery_energy_enabled": "Batterieenergie nach Flussrichtung aktivieren",
           "directional_battery_power_enabled": "Batterieleistung nach Flussrichtung aktivieren",
-          "system_event_repair_issues": "Reparaturmeldungen für Systemereignisse aktivieren",
-          "pricing_edits_enabled": "Preisänderungen aktivieren",
-          "weather_enabled": "Wetter aktivieren",
-          "nominal_voltage": "Nennspannung des EV-Ladegeräts (V)",
+          "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren",
+          "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
+          "local_gateway_enabled": "Lokaler Gateway-Zugriff",
           "microinverter_lifetime_energy_enabled": "Lebensdauerenergie der Mikro-Wechselrichter aktivieren",
           "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren",
+          "nominal_voltage": "Nennspannung des EV-Ladegeräts (V)",
+          "pricing_edits_enabled": "Preisänderungen aktivieren",
+          "schedule_sync_enabled": "Aktivieren Sie die Scheduler-Unterstützung",
+          "system_event_repair_issues": "Reparaturmeldungen für Systemereignisse aktivieren",
           "vpp_events_enabled": "VPP-Ereignisse aktivieren",
-          "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
-          "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren"
+          "weather_enabled": "Wetter aktivieren"
         },
         "data_description": {
-          "system_event_repair_issues": "Erstellt Home-Assistant-Reparaturen für aktive Enphase-Daueralarme. Standardmäßig deaktiviert. Standard: Deaktiviert.",
-          "pricing_edits_enabled": "Stromtarife des IQ Gateway verwalten. Standard: Aktiviert.",
-          "weather_enabled": "Ruft das aktuelle Standortwetter von Enphase ab und erstellt die Wetterentität nur, wenn der Endpunkt verfügbar ist. Standard: Deaktiviert.",
-          "nominal_voltage": "Typische AC-Versorgungsspannung zur Leistungsschätzung, wenn keine aktuelle Spannung verfügbar ist. Standard: Aus der Telemetrie des Ladegeräts, sofern verfügbar; andernfalls anhand der Home Assistant-Region, mit 230 V als Ersatzwert.",
-          "schedule_sync_enabled": "Zeitpläne für IQ EV Charger verwalten. Standard: Aktiviert.",
           "battery_schedules_enabled": "Zeitpläne für IQ Battery verwalten. Standard: Aktiviert.",
           "directional_battery_energy_enabled": "Zeigt für das Energie-Dashboard die kumulierte Energie vom Netz und von der Solaranlage zur Batterie sowie von der Batterie zum Haus und zum Netz an. Standard: aktiviert.",
           "directional_battery_power_enabled": "Fügt vier Leistungssensoren in Watt für die IQ Battery hinzu, für das Laden aus Netz und Solaranlage sowie das Entladen ins Haus und ins Netz. Die Schätzwerte sind Mittelwerte über die Berichtsintervalle der Enphase-Cloud und können gegenüber den Gateway-Messwerten verzögert sein. Standardmäßig deaktiviert.",
+          "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
+          "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
+          "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway.",
           "microinverter_lifetime_energy_enabled": "Aktiviert alle Lebensdauerenergiesensoren der einzelnen Mikro-Wechselrichter. Standard: Deaktiviert.",
           "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
+          "nominal_voltage": "Typische AC-Versorgungsspannung zur Leistungsschätzung, wenn keine aktuelle Spannung verfügbar ist. Standard: Aus der Telemetrie des Ladegeräts, sofern verfügbar; andernfalls anhand der Home Assistant-Region, mit 230 V als Ersatzwert.",
+          "pricing_edits_enabled": "Stromtarife des IQ Gateway verwalten. Standard: Aktiviert.",
+          "schedule_sync_enabled": "Zeitpläne für IQ EV Charger verwalten. Standard: Aktiviert.",
+          "system_event_repair_issues": "Erstellt Home-Assistant-Reparaturen für aktive Enphase-Daueralarme. Standardmäßig deaktiviert. Standard: Deaktiviert.",
           "vpp_events_enabled": "Ruft VPP/ELRP-Zeitpläne von Enphase ab und erstellt Ereignisentitäten nur für teilnehmende Standorte. Standardmäßig deaktiviert. Standard: Deaktiviert.",
-          "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
-          "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert."
+          "weather_enabled": "Ruft das aktuelle Standortwetter von Enphase ab und erstellt die Wetterentität nur, wenn der Endpunkt verfügbar ist. Standard: Deaktiviert."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Anfragestatus",
             "state": {
-              "idle": "Keine",
-              "pending": "Bestätigung ausstehend",
               "confirmed": "Konfiguration bestätigt",
-              "unconfirmed": "Unbestätigt",
-              "rejected": "Abgelehnt"
+              "idle": "Keine",
+              "local_confirmed": "Vom Gateway bestätigt, warte auf Enlighten",
+              "pending": "Bestätigung ausstehend",
+              "rejected": "Abgelehnt",
+              "unconfirmed": "Unbestätigt"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Schwerwiegendes Enphase-Systemereignis aktiv",
       "description": "Standort {site_id} hat ein aktives Ereignis des Schweregrads {severity}, das {device_type} betrifft und erstmals um {event_date} gemeldet wurde. Details und empfohlene Maßnahmen finden Sie in Enlighten. Diese Reparatur wird automatisch entfernt, sobald Enphase das Ereignis als behoben meldet."
     },
+    "export_limit_cloud_sync": {
+      "title": "Vom Gateway bestätigt, warte auf Enlighten",
+      "description": "Das IQ Gateway hat {requested} bestätigt. Enlighten meldet {reported}. Die Prüfung wird fortgesetzt, ohne den Befehl erneut zu senden. (— = Deaktiviert, ? = Unbekannt)"
+    },
     "export_limit_pending": {
       "title": "Änderung der Einspeisegrenze unbestätigt",
-      "description": "Die Änderung wurde nach {pending_timeout_minutes} Minuten nicht bestätigt. Die Prüfungen laufen weiter. Prüfen Sie die Gateway-Konfiguration. Der Schreibvorgang wird nicht automatisch wiederholt. Angefordert {requested}, gemeldet {reported}. (— = Deaktiviert, ? = Unbekannt) Aktualisiere die Daten, versuche es erneut oder verwende “Unbestätigte Anfrage zur Einspeisebegrenzung löschen”. Nur die lokale Nachverfolgung wird beendet. Enphase kann die Änderung später noch anwenden."
+      "description": "Die Änderung wurde nach {pending_timeout_minutes} Minuten nicht bestätigt. Die Prüfungen laufen weiter. Prüfen Sie die Gateway-Konfiguration. Der Schreibvorgang wird nicht automatisch wiederholt. Angefordert {requested}, gemeldet {reported}. (— = Deaktiviert, ? = Unbekannt) Aktualisiere die Daten oder verwende “Unbestätigte Anfrage zur Einspeisebegrenzung löschen”. Nur die lokale Nachverfolgung wird beendet. Enphase kann die Änderung später noch anwenden."
     },
     "evse_status_unavailable": {
       "title": "Ladestatus nicht verfügbar",
       "description": "Der Ladestatus für Anlage {site_id} lieferte HTTP {status}. Messwerte und Steuerung des Ladegeräts sind bis zum Empfang aktueller Statusdaten nicht verfügbar. Nächster Versuch: {next_retry}. Andere Endpunkte werden weiterhin unabhängig abgefragt."
+    },
+    "gateway_certificate": {
+      "title": "Gateway-Zertifikat geändert",
+      "description": "Das Auslesen wurde gestoppt. Prüfe den Wechsel vor dem Aus- und Wiedereinschalten der Option."
     },
     "storm_guard_stuck_profile": {
       "title": "Batterieprofil scheint nach Ablehnung einer Storm Guard-Warnung festzuhängen",

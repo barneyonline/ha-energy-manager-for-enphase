@@ -3405,7 +3405,7 @@ class EnphaseExportLimitSensor(_SiteBaseEntity):
 
     _attr_translation_key = "export_limit"
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes | frozenset(
-        {"last_successful_readback"}
+        {"last_successful_readback", "local_gateway"}
     )
     _attr_icon = "mdi:transmission-tower-export"
     _attr_device_class = SensorDeviceClass.ENUM
@@ -3436,7 +3436,7 @@ class EnphaseExportLimitSensor(_SiteBaseEntity):
     @property
     def native_value(self) -> str | None:
         runtime = self._coord.export_limit_runtime
-        snapshot = runtime.snapshot
+        snapshot = runtime.display_snapshot
         return snapshot.state if snapshot else None
 
     @property

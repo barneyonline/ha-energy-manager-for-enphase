@@ -1943,6 +1943,38 @@ class EnphaseEVClient(MqttStreamSurface):
 
         return await api_activation_surface.async_get_activation_device_list(self)
 
+    def _require_export_dispatch_trace(self) -> None:
+        if not any(
+            export_limit_surface.authorize_export_limit_headers
+            in trace.on_request_headers_sent
+            for trace in getattr(self._cookie_header_session, "trace_configs", ())
+        ):
+            raise RuntimeError("Guarded Export Limit requires the request trace")
+
+    @asynccontextmanager
+    async def gateway_session(
+        self, *, guarded: bool = False
+    ) -> AsyncIterator[aiohttp.ClientSession]:
+        """Use the stateless session for the gateway and owner-token service."""
+        if guarded:
+            self._require_export_dispatch_trace()
+        async with self._request_session(cookie_header_only=True) as session:
+            if session.trust_env or not isinstance(
+                session.cookie_jar, aiohttp.DummyCookieJar
+            ):
+                raise ValueError("Gateway requests require an isolated session")
+            yield session
+
+    async def async_gateway_owner_body(
+        self,
+        serial: str,
+        require_current: Callable[[], None],
+        on_headers: Callable[[int, float], None],
+    ) -> bytes:
+        return await export_limit_surface.gateway_owner_body(
+            self, serial, require_current, on_headers
+        )
+
     async def async_get_export_limit_settings(self) -> export_limit_surface.SiteLimit:
         return await export_limit_surface.read_settings(self)
 
@@ -1965,12 +1997,8 @@ class EnphaseEVClient(MqttStreamSurface):
         *,
         before_write: Callable[[], None] | None = None,
     ) -> bool:
-        if before_write is not None and not any(
-            export_limit_surface.authorize_export_limit_headers
-            in trace.on_request_headers_sent
-            for trace in getattr(self._cookie_header_session, "trace_configs", ())
-        ):
-            raise RuntimeError("Guarded Export Limit requires the request trace")
+        if before_write is not None:
+            self._require_export_dispatch_trace()
         return await export_limit_surface.write_settings(
             self, fields, watts, slew_rate, before_write=before_write
         )

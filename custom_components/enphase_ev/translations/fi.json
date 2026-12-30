@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Lisäominaisuudet",
             "data": {
+              "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön",
               "grid_profile_controls_enabled": "Ota asentajan verkkoprofiilin hallinta käyttöön",
-              "microinverter_power_enabled": "Ota mikroinvertterien teho käyttöön",
-              "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön"
+              "local_gateway_enabled": "Paikallinen yhteys yhdyskäytävään",
+              "microinverter_power_enabled": "Ota mikroinvertterien teho käyttöön"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä.",
               "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
-              "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
-              "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä."
+              "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään.",
+              "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä."
             }
           }
         },
         "data": {
-          "device_features": "Laiteominaisuudet",
           "advanced_features": "Lisäominaisuudet",
-          "schedule_sync_enabled": "Ota ajoitustuki käyttöön",
           "battery_schedules_enabled": "Ota akun aikataulutus käyttöön",
+          "device_features": "Laiteominaisuudet",
           "directional_battery_energy_enabled": "Ota akun energiavirrat käyttöön",
           "directional_battery_power_enabled": "Ota akun tehovirrat käyttöön",
-          "system_event_repair_issues": "Ota järjestelmätapahtumien korjausilmoitukset käyttöön",
-          "pricing_edits_enabled": "Ota hintojen muokkaus käyttöön",
-          "weather_enabled": "Ota sää käyttöön",
-          "nominal_voltage": "EV-laturin nimellisjännite (V)",
+          "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön",
+          "grid_profile_controls_enabled": "Ota asentajan verkkoprofiilin hallinta käyttöön",
+          "local_gateway_enabled": "Paikallinen yhteys yhdyskäytävään",
           "microinverter_lifetime_energy_enabled": "Ota mikroinvertterien elinkaarienergia käyttöön",
           "microinverter_power_enabled": "Ota mikroinvertterien teho käyttöön",
+          "nominal_voltage": "EV-laturin nimellisjännite (V)",
+          "pricing_edits_enabled": "Ota hintojen muokkaus käyttöön",
+          "schedule_sync_enabled": "Ota ajoitustuki käyttöön",
+          "system_event_repair_issues": "Ota järjestelmätapahtumien korjausilmoitukset käyttöön",
           "vpp_events_enabled": "Ota VPP-tapahtumat käyttöön",
-          "grid_profile_controls_enabled": "Ota asentajan verkkoprofiilin hallinta käyttöön",
-          "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön"
+          "weather_enabled": "Ota sää käyttöön"
         },
         "data_description": {
-          "system_event_repair_issues": "Luo Home Assistant -korjauksia aktiivisille Enphasen pysyville hälytyksille. Oletuksena pois käytöstä. Oletus: Pois käytöstä.",
-          "pricing_edits_enabled": "Hallitse IQ Gatewayn sähkötariffeja. Oletus: Käytössä.",
-          "weather_enabled": "Hakee kohteen nykyisen sään Enphaselta ja luo sääentiteetin vain, kun päätepiste on käytettävissä. Oletus: Pois käytöstä.",
-          "nominal_voltage": "Tyypillinen vaihtovirtasyöttöjännite tehon arviointiin, kun reaaliaikaista jännitettä ei ole saatavilla. Oletus: Laturin telemetriasta, kun se on saatavilla; muuten Home Assistantin alueen mukaan, varaarvona 230 V.",
-          "schedule_sync_enabled": "Hallitse IQ EV Chargerin aikatauluja. Oletus: Käytössä.",
           "battery_schedules_enabled": "Hallitse IQ Batteryn aikatauluja. Oletus: Käytössä.",
           "directional_battery_energy_enabled": "Näyttää energianäkymää varten kertyneen energian sähköverkosta ja aurinkopaneeleista akkuun sekä akusta kotiin ja sähköverkkoon. Oletus: käytössä.",
           "directional_battery_power_enabled": "Lisää neljä IQ Batteryn tehoanturia watteina sähköverkosta ja aurinkopaneeleista lataamiseen sekä kotiin ja sähköverkkoon purkamiseen. Arviot ovat Enphasen pilvipalvelun raportointijaksojen keskiarvoja, ja ne voivat viivästyä yhdyskäytävän lukemiin verrattuna. Oletuksena pois käytöstä.",
+          "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä.",
+          "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
+          "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään.",
           "microinverter_lifetime_energy_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset elinkaarienergia-anturit. Oletus: Pois käytöstä.",
           "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
+          "nominal_voltage": "Tyypillinen vaihtovirtasyöttöjännite tehon arviointiin, kun reaaliaikaista jännitettä ei ole saatavilla. Oletus: Laturin telemetriasta, kun se on saatavilla; muuten Home Assistantin alueen mukaan, varaarvona 230 V.",
+          "pricing_edits_enabled": "Hallitse IQ Gatewayn sähkötariffeja. Oletus: Käytössä.",
+          "schedule_sync_enabled": "Hallitse IQ EV Chargerin aikatauluja. Oletus: Käytössä.",
+          "system_event_repair_issues": "Luo Home Assistant -korjauksia aktiivisille Enphasen pysyville hälytyksille. Oletuksena pois käytöstä. Oletus: Pois käytöstä.",
           "vpp_events_enabled": "Noutaa VPP/ELRP-aikataulut Enphaselta ja luo tapahtumaentiteetit vain ohjelmaan liitetyille kohteille. Oletuksena pois käytöstä. Oletus: Pois käytöstä.",
-          "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
-          "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä."
+          "weather_enabled": "Hakee kohteen nykyisen sään Enphaselta ja luo sääentiteetin vain, kun päätepiste on käytettävissä. Oletus: Pois käytöstä."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Pyynnön tila",
             "state": {
-              "idle": "Ei mitään",
-              "pending": "Odottaa vahvistusta",
               "confirmed": "Asetukset vahvistettu",
-              "unconfirmed": "Vahvistamaton",
-              "rejected": "Hylätty"
+              "idle": "Ei mitään",
+              "local_confirmed": "Yhdyskäytävä vahvisti, odotetaan Enlightenia",
+              "pending": "Odottaa vahvistusta",
+              "rejected": "Hylätty",
+              "unconfirmed": "Vahvistamaton"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Vakava Enphase-järjestelmätapahtuma aktiivinen",
       "description": "Kohteessa {site_id} on aktiivinen {severity}-tapahtuma, joka vaikuttaa laitteeseen {device_type} ja ilmoitettiin ensimmäisen kerran {event_date}. Katso lisätiedot ja suositeltu toimi Enlightenista. Tämä korjaus poistuu automaattisesti, kun Enphase ilmoittaa tapahtuman ratkaistuksi."
     },
+    "export_limit_cloud_sync": {
+      "title": "Yhdyskäytävä vahvisti, odotetaan Enlightenia",
+      "description": "IQ Gateway vahvisti arvon {requested}. Enlighten ilmoittaa arvon {reported}. Tarkistukset jatkuvat lähettämättä komentoa uudelleen. (— = Ei käytössä, ? = Tuntematon)"
+    },
     "export_limit_pending": {
       "title": "Syöttörajan muutos vahvistamatta",
-      "description": "Muutosta ei ole vahvistettu {pending_timeout_minutes} minuutissa. Tarkistukset jatkuvat. Tarkista yhdyskäytävän asetukset. Kirjoitusta ei toisteta automaattisesti. Pyydetty {requested}, ilmoitettu {reported}. (— = Ei käytössä, ? = Tuntematon) Päivitä, yritä uudelleen tai käytä toimintoa “Tyhjennä vahvistamaton vientirajapyyntö”. Vain paikallinen seuranta päättyy. Enphase voi toteuttaa muutoksen myöhemmin."
+      "description": "Muutosta ei ole vahvistettu {pending_timeout_minutes} minuutissa. Tarkistukset jatkuvat. Tarkista yhdyskäytävän asetukset. Kirjoitusta ei toisteta automaattisesti. Pyydetty {requested}, ilmoitettu {reported}. (— = Ei käytössä, ? = Tuntematon) Päivitä tai käytä toimintoa “Tyhjennä vahvistamaton vientirajapyyntö”. Vain paikallinen seuranta päättyy. Enphase voi toteuttaa muutoksen myöhemmin."
     },
     "evse_status_unavailable": {
       "title": "Laturin tila ei ole saatavilla",
       "description": "Kohteen {site_id} laturin tila palautti HTTP {status}. Laturin lukemat ja ohjaus eivät ole saatavilla ennen uusien tilatietojen saapumista. Seuraava yritys: {next_retry}. Muiden rajapintojen kysely jatkuu itsenäisesti."
+    },
+    "gateway_certificate": {
+      "title": "Yhdyskäytävän varmenne vaihtui",
+      "description": "Luku keskeytettiin. Tarkista muutos ennen kuin poistat asetuksen käytöstä ja otat sen uudelleen käyttöön."
     },
     "storm_guard_stuck_profile": {
       "title": "Akun profiili näyttää juuttuneen Storm Guard -hälytyksen hylkäämisen jälkeen",

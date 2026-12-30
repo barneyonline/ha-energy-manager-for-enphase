@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Funciones avanzadas",
             "data": {
+              "export_limit_controls_enabled": "Activar controles del límite de vertido",
               "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
-              "microinverter_power_enabled": "Activar potencia de los microinversores",
-              "export_limit_controls_enabled": "Activar controles del límite de vertido"
+              "local_gateway_enabled": "Acceso local a la puerta de enlace",
+              "microinverter_power_enabled": "Activar potencia de los microinversores"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
               "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
-              "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
-              "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado."
+              "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace.",
+              "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado."
             }
           }
         },
         "data": {
-          "device_features": "Funciones del dispositivo",
           "advanced_features": "Funciones avanzadas",
-          "schedule_sync_enabled": "Habilitar la compatibilidad con el programador",
           "battery_schedules_enabled": "Activar programador de batería",
+          "device_features": "Funciones del dispositivo",
           "directional_battery_energy_enabled": "Activar la energía de la batería por dirección",
           "directional_battery_power_enabled": "Activar la potencia de la batería por dirección",
-          "system_event_repair_issues": "Activar notificaciones de reparación de eventos del sistema",
-          "pricing_edits_enabled": "Activar la edición de precios",
-          "weather_enabled": "Activar el tiempo",
-          "nominal_voltage": "Tensión nominal del cargador EV (V)",
+          "export_limit_controls_enabled": "Activar controles del límite de vertido",
+          "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
+          "local_gateway_enabled": "Acceso local a la puerta de enlace",
           "microinverter_lifetime_energy_enabled": "Activar energía de por vida de los microinversores",
           "microinverter_power_enabled": "Activar potencia de los microinversores",
+          "nominal_voltage": "Tensión nominal del cargador EV (V)",
+          "pricing_edits_enabled": "Activar la edición de precios",
+          "schedule_sync_enabled": "Habilitar la compatibilidad con el programador",
+          "system_event_repair_issues": "Activar notificaciones de reparación de eventos del sistema",
           "vpp_events_enabled": "Activar eventos VPP",
-          "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
-          "export_limit_controls_enabled": "Activar controles del límite de vertido"
+          "weather_enabled": "Activar el tiempo"
         },
         "data_description": {
-          "system_event_repair_issues": "Crea reparaciones de Home Assistant para alarmas permanentes activas de Enphase. Desactivado de forma predeterminada. Valor predeterminado: Desactivado.",
-          "pricing_edits_enabled": "Gestionar las tarifas eléctricas de IQ Gateway. Valor predeterminado: Activado.",
-          "weather_enabled": "Obtiene el tiempo actual del sitio desde Enphase y crea una entidad meteorológica solo cuando el punto de conexión está disponible. Valor predeterminado: Desactivado.",
-          "nominal_voltage": "Tensión de alimentación de CA típica para estimar la potencia cuando no hay tensión en tiempo real. Valor predeterminado: Obtenido de la telemetría del cargador cuando está disponible; de lo contrario, según la región de Home Assistant, con un valor alternativo de 230 V.",
-          "schedule_sync_enabled": "Gestiona los horarios del IQ EV Charger. Valor predeterminado: Activado.",
           "battery_schedules_enabled": "Gestiona los horarios de la IQ Battery. Valor predeterminado: Activado.",
           "directional_battery_energy_enabled": "Muestra para el panel de energía los totales acumulados desde la red y los paneles solares hacia la batería y desde la batería hacia el hogar y la red. Activado de forma predeterminada.",
           "directional_battery_power_enabled": "Añade cuatro sensores de potencia de IQ Battery en vatios para la carga desde la red y los paneles solares y la descarga hacia el hogar y la red. Las estimaciones son promedios de los intervalos de notificación de la nube de Enphase y pueden llegar con retraso respecto a las lecturas de la pasarela. Desactivado de forma predeterminada.",
+          "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
+          "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
+          "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace.",
           "microinverter_lifetime_energy_enabled": "Activa todos los sensores de energía de por vida de cada microinversor. Valor predeterminado: Desactivado.",
           "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
+          "nominal_voltage": "Tensión de alimentación de CA típica para estimar la potencia cuando no hay tensión en tiempo real. Valor predeterminado: Obtenido de la telemetría del cargador cuando está disponible; de lo contrario, según la región de Home Assistant, con un valor alternativo de 230 V.",
+          "pricing_edits_enabled": "Gestionar las tarifas eléctricas de IQ Gateway. Valor predeterminado: Activado.",
+          "schedule_sync_enabled": "Gestiona los horarios del IQ EV Charger. Valor predeterminado: Activado.",
+          "system_event_repair_issues": "Crea reparaciones de Home Assistant para alarmas permanentes activas de Enphase. Desactivado de forma predeterminada. Valor predeterminado: Desactivado.",
           "vpp_events_enabled": "Obtiene los horarios VPP/ELRP de Enphase y crea entidades de eventos solo para sitios inscritos. Desactivado de forma predeterminada. Valor predeterminado: Desactivado.",
-          "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
-          "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado."
+          "weather_enabled": "Obtiene el tiempo actual del sitio desde Enphase y crea una entidad meteorológica solo cuando el punto de conexión está disponible. Valor predeterminado: Desactivado."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Estado de la solicitud",
             "state": {
-              "idle": "Ninguna",
-              "pending": "Esperando confirmación",
               "confirmed": "Configuración confirmada",
-              "unconfirmed": "Sin confirmar",
-              "rejected": "Rechazado"
+              "idle": "Ninguna",
+              "local_confirmed": "Confirmado por la puerta de enlace, esperando a Enlighten",
+              "pending": "Esperando confirmación",
+              "rejected": "Rechazado",
+              "unconfirmed": "Sin confirmar"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Evento del sistema Enphase de alto impacto activo",
       "description": "El sitio {site_id} tiene un evento {severity} activo que afecta a {device_type}, notificado por primera vez el {event_date}. Consulta Enlighten para ver los detalles y la acción recomendada. Esta reparación se elimina automáticamente cuando Enphase informa que el evento está resuelto."
     },
+    "export_limit_cloud_sync": {
+      "title": "Confirmado por la puerta de enlace, esperando a Enlighten",
+      "description": "IQ Gateway confirmó {requested}. Enlighten indica {reported}. Las comprobaciones continúan sin reenviar el comando. (— = Desactivado, ? = Desconocido)"
+    },
     "export_limit_pending": {
       "title": "Cambio del límite de vertido sin confirmar",
-      "description": "El cambio no se ha confirmado tras {pending_timeout_minutes} minutos. Las comprobaciones continúan. Revise la configuración de la puerta de enlace. La escritura no se repetirá automáticamente. Solicitado {requested}, informado {reported}. (— = Desactivado, ? = Desconocido) Actualiza, reintenta o usa “Borrar solicitud de límite de exportación sin confirmar”. Solo se elimina el seguimiento local. Enphase aún puede aplicar el cambio más tarde."
+      "description": "El cambio no se ha confirmado tras {pending_timeout_minutes} minutos. Las comprobaciones continúan. Revise la configuración de la puerta de enlace. La escritura no se repetirá automáticamente. Solicitado {requested}, informado {reported}. (— = Desactivado, ? = Desconocido) Actualiza o usa “Borrar solicitud de límite de exportación sin confirmar”. Solo se elimina el seguimiento local. Enphase aún puede aplicar el cambio más tarde."
     },
     "evse_status_unavailable": {
       "title": "Estado del cargador no disponible",
       "description": "El estado del cargador del sitio {site_id} devolvió HTTP {status}. Las lecturas y los controles no están disponibles hasta recibir un estado actualizado. Próximo intento: {next_retry}. Los demás puntos de conexión se siguen consultando de forma independiente."
+    },
+    "gateway_certificate": {
+      "title": "Ha cambiado el certificado de la puerta de enlace",
+      "description": "Lectura detenida. Comprueba el cambio antes de desactivar y volver a activar la opción."
     },
     "storm_guard_stuck_profile": {
       "title": "El perfil de la batería parece bloqueado tras rechazar una alerta de Storm Guard",

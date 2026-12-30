@@ -1,0 +1,601 @@
+"""Pinned IQ Gateway export reads and single-attempt writes."""
+
+from __future__ import annotations
+
+import asyncio
+from enum import StrEnum
+import logging
+from collections.abc import Awaitable, Callable
+import re
+import time
+from typing import TYPE_CHECKING, NamedTuple
+
+import aiohttp
+
+from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
+from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
+from xml.etree.ElementTree import ParseError
+from .api_client import local_gateway_surface as surface
+from homeassistant.helpers.storage import Store
+from .const import OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
+
+_LOGGER = logging.getLogger(__name__)
+_OWNER_RENEWAL_COOLDOWN_SECONDS = 300
+_OBSERVATION_INTERVAL_SECONDS = 60
+
+if TYPE_CHECKING:
+    from .api import EnphaseEVClient
+    from .coordinator import EnphaseCoordinator
+
+
+class LocalWriteResult(StrEnum):
+    CONFIRMED = "confirmed"
+    MISMATCH = "mismatch"
+    DEFERRED = "deferred"
+
+
+class GatewayStatus(StrEnum):
+    WAITING = "waiting"
+    CHECKING = "checking"
+    UNAVAILABLE = "unavailable"
+    CERTIFICATE_MISMATCH = "certificate_mismatch"
+    MATCHED = "matched"
+    DIFFERENT = "different"
+
+
+class GatewayScope(NamedTuple):
+    serial: str
+    revision: int
+
+
+class GatewayWriteRejected(ValueError):
+    """The device explicitly rejected a dispatched change."""
+
+
+class GatewayConflict(ValueError):
+    """The verified settings cannot safely be overwritten."""
+
+
+class LocalGateway:
+    """One pinned client per entry, scoped to a verified cloud identity."""
+
+    def __init__(self, fingerprint: str | None) -> None:
+        self._fingerprint = fingerprint
+        self._owner = surface.OwnerCredential()
+        self._scope: GatewayScope | None = None
+        self._next = 0.0
+        self._mint_after = 0.0
+        self._task: asyncio.Task[None] | None = None
+        self._retiring: set[asyncio.Task[None]] = set()
+        self._result: dict[str, object] = {}
+        self._cloud: SiteLimit | None = None
+        self._writable = False
+        self.last_reading: SiteLimit | None = None
+        self.last_success = 0.0
+        self._stage = "discovery"
+        self._failures = 0
+        self._last_failure: dict[str, object] | None = None
+        self._renewal = "idle"
+        self._write_outcome: str | None = None
+        self._write_status: int | None = None
+        self._owner_status: int | None = None
+        self._device_after = 0.0
+        self.deadline_restore_failed = False
+        self._store: Store[dict[str, float]] | None = None
+
+    async def restore_deadlines(self, store: Store[dict[str, float]]) -> None:
+        """Only retry times survive a reload, never credentials."""
+        try:
+            saved = await store.async_load()
+        except Exception:
+            # Storage may be unreadable or use an incompatible version.
+            # Keep cloud monitoring active without bypassing local cooldowns.
+            if not self.deadline_restore_failed:
+                _LOGGER.warning("Could not load local gateway retry deadlines")
+            self.deadline_restore_failed = True
+            return
+        self.deadline_restore_failed = False
+        self._store = store
+
+        def valid_deadline(value: float | None) -> bool:
+            # UTC timestamps through year 9999, excluding infinities and NaN.
+            return (
+                type(value) is int or type(value) is float
+            ) and 0 <= value < 253402300800
+
+        if isinstance(saved, dict):
+            offset = time.monotonic() - time.time()
+            if valid_deadline(saved.get("owner")):
+                self._mint_after = max(self._mint_after, saved["owner"] + offset)
+            if valid_deadline(saved.get("device")):
+                self._device_after = max(self._device_after, saved["device"] + offset)
+            if type(saved.get("failures")) is int and valid_deadline(saved.get("next")):
+                self._failures = max(0, int(saved["failures"]))
+                self._next = max(0.0, saved["next"] + offset)
+
+    async def _save_deadlines(self) -> None:
+        if self._store:
+            offset = time.time() - time.monotonic()
+            try:
+                await self._store.async_save(
+                    {
+                        "failures": self._failures,
+                        "next": self._next + offset if self._next else 0.0,
+                        "owner": self._mint_after + offset,
+                        "device": self._device_after + offset,
+                    }
+                )
+            except OSError:
+                _LOGGER.warning("Could not save local gateway retry deadlines")
+
+    async def _device_response(self, response: surface.GatewayResponse) -> None:
+        if response.denied:
+            self._owner = surface.OwnerCredential()
+            self._renewal = "rejected"
+        if delay := response.retry_after:
+            self._device_after = max(self._device_after, time.monotonic() + delay)
+            await self._save_deadlines()
+
+    def record_recovery(self) -> None:
+        """A later observation matched a previously unresolved local request."""
+        self._write_outcome = "confirmed_late"
+
+    async def foreground_failure(self, error: Exception) -> None:
+        """Keep the original error and any HTTP headers out of shared state."""
+        self._result = self._failure(error)
+        await self._save_deadlines()
+
+    @property
+    def _next_observation(self) -> float:
+        return max(
+            self._next,
+            self._device_after,
+            0.0 if self._owner.usable else self._mint_after,
+        )
+
+    def diagnostics(self) -> dict[str, object]:
+        """Allow-list health data without identifiers, credentials or raw errors."""
+        now = time.monotonic()
+        return {
+            "paired": bool(self._fingerprint),
+            "deadline_restore_failed": self.deadline_restore_failed,
+            "status": self.status,
+            "last_success": int(self.last_success) or None,
+            "last_failure": self._last_failure,
+            "consecutive_failures": self._failures,
+            "next_check_in_seconds": max(0, int(self._next_observation - now)),
+            "owner_access_remaining_seconds": max(
+                0, int(self._owner.expires - time.time())
+            ),
+            "renewal_status": self._renewal,
+            "renewal_cooldown_seconds": max(0, int(self._mint_after - now)),
+            "last_write": self._write_outcome,
+            "last_write_http_status": self._write_status,
+            "last_renewal_http_status": self._owner_status,
+        }
+
+    def _failure(self, error: Exception) -> dict[str, object]:
+        status = (
+            GatewayStatus.CERTIFICATE_MISMATCH
+            if self._fingerprint
+            and isinstance(error, aiohttp.ServerFingerprintMismatch)
+            else GatewayStatus.UNAVAILABLE
+        )
+        if not isinstance(
+            error,
+            (
+                aiohttp.ClientError,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                ParseError,
+                RuntimeError,
+                OptionalEndpointUnavailable,
+                EnlightenReadSuperseded,
+            ),
+        ):
+            # Never log response bodies or credential-bearing exception text.
+            _LOGGER.error(
+                "Unexpected local gateway error during %s (%s)",
+                self._stage,
+                type(error).__name__,
+            )
+        reason = "timeout" if isinstance(error, TimeoutError) else status
+        if self._stage == "pairing":
+            reason = "entry_update_failed"
+        self._failures += 1
+        self._last_failure = {
+            "stage": self._stage,
+            "reason": reason,
+            "at": int(time.time()),
+        }
+        self._next = time.monotonic() + min(
+            300, _OBSERVATION_INTERVAL_SECONDS * 2 ** min(3, self._failures - 1)
+        )
+        self.last_reading = None
+        return {"status": status}
+
+    def _success(self, actual: SiteLimit, cloud: SiteLimit) -> None:
+        self._failures = 0
+        self.last_success = time.time()
+        self.last_reading = actual
+        self._result = self._comparison(actual, cloud, int(self.last_success))
+
+    async def drain(self) -> None:
+        """Wait until cancelled observations have released their connection."""
+        await asyncio.gather(*self._retiring, return_exceptions=True)
+        # Flush normal polling cadence once on unload, without writing every minute.
+        if self._next > time.monotonic():
+            await self._save_deadlines()
+
+    def clear(self, *, preserve_schedule: bool = False) -> None:
+        if self._task is not None:
+            self._retiring.add(self._task)
+            self._task.add_done_callback(self._retiring.discard)
+            self._task.cancel()
+            self._task = None
+        self._owner = surface.OwnerCredential()
+        self._renewal = "idle"
+        if not preserve_schedule:
+            self._failures = 0
+            self._next = 0
+            self.last_success = 0
+            self._last_failure = None
+            self._write_outcome = None
+            self._owner_status = None
+            self._write_status = None
+        self._scope = None
+        self._result = {}
+        self._cloud = None
+        self.last_reading = None
+
+    @property
+    def synchronized(self) -> bool:
+        return bool(
+            self.last_reading
+            and self._cloud
+            and self.last_reading.agrees_with_cloud(self._cloud)
+        )
+
+    @property
+    def status(self) -> GatewayStatus:
+        return GatewayStatus(str(self._result.get("status", GatewayStatus.WAITING)))
+
+    def attributes(self) -> dict[str, object]:
+        """Keep the local observation distinct from the cloud confirmation."""
+        return {"local_gateway": dict(self._result)} if self._result else {}
+
+    def observe(
+        self,
+        coordinator: EnphaseCoordinator,
+        cloud: SiteLimit,
+        publish: Callable[[], None],
+    ) -> None:
+        if self.deadline_restore_failed:
+            self._result = {"status": GatewayStatus.UNAVAILABLE}
+            return
+        client = coordinator.client
+        scope = GatewayScope(cloud.serial, client.credential_revision)
+        if self._scope != scope:
+            if self._scope is not None:
+                self.clear()
+            self._scope = scope
+        if self._cloud != cloud:
+            if self.last_reading is not None:
+                self._result = self._comparison(
+                    self.last_reading, cloud, int(self.last_success)
+                )
+            self._cloud = cloud
+        if (
+            self._task is not None and not self._task.done()
+        ) or time.monotonic() < self._next_observation:
+            return
+        if self.last_reading is None:
+            self._result = {"status": GatewayStatus.CHECKING}
+        self._next = time.monotonic() + _OBSERVATION_INTERVAL_SECONDS
+        self._task = coordinator.hass.async_create_background_task(
+            self._compare(coordinator, scope, publish), "enphase_local_export_read"
+        )
+
+    async def _pair(self, coordinator: EnphaseCoordinator, scope: GatewayScope) -> None:
+        client = coordinator.client
+        candidate = await surface.discover_gateway(self._device_response, client)
+        entry = coordinator.config_entry
+        if (
+            candidate.serial != scope.serial
+            or self._scope != scope
+            or client.credential_revision != scope.revision
+            or entry is None
+            or not entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+            or OPT_LOCAL_GATEWAY_PIN in entry.options
+        ):
+            raise ValueError
+        self._stage = "pairing"
+        coordinator.hass.config_entries.async_update_entry(
+            entry,
+            options={
+                **entry.options,
+                OPT_LOCAL_GATEWAY_PIN: candidate.fingerprint,
+            },
+        )
+        self._fingerprint = candidate.fingerprint
+
+    async def _compare(
+        self,
+        coordinator: EnphaseCoordinator,
+        scope: GatewayScope,
+        publish: Callable[[], None],
+    ) -> None:
+        client = coordinator.client
+        self._stage = "discovery"
+        previous_failures = self._failures
+        try:
+            if self._fingerprint is None:
+                await self._pair(coordinator, scope)
+            local = await self.read(scope.serial, client)
+        except Exception as err:
+            self._result = self._failure(err)
+        else:
+            cloud = self._cloud
+            if self._scope != scope or cloud is None:
+                return
+            self._success(local, cloud)
+        if client.credential_revision == scope.revision:
+            publish()
+            if previous_failures != self._failures:
+                await self._save_deadlines()
+        else:
+            self.clear()
+
+    async def read(self, serial: str, client: EnphaseEVClient) -> SiteLimit:
+        """Verify the pinned gateway identity before acquiring access and reading settings."""
+        if (
+            self._fingerprint is None
+            or not re.fullmatch(r"[0-9]{12}", serial)
+            or not re.fullmatch(r"[a-f0-9]{64}", self._fingerprint)
+        ):
+            raise ValueError
+        self._stage = "identity"
+        if time.monotonic() < self._device_after:
+            raise ValueError
+        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
+        revision = client.credential_revision
+        scope = self._scope
+        if scope is not None and scope != GatewayScope(serial, revision):
+            self._owner = surface.OwnerCredential()
+            raise ValueError
+
+        def require_current() -> None:
+            if client.credential_revision != revision or self._scope != scope:
+                self._owner = surface.OwnerCredential()
+                raise ValueError
+
+        async with client.gateway_session(guarded=True) as session:
+            gateway = surface.PinnedGateway(session, pin, self._device_response)
+            await gateway.verify_device(serial)
+            if time.monotonic() < self._device_after:
+                raise ValueError
+            retry = True
+            while True:
+                require_current()
+                await self._ensure_token(serial, client, require_current)
+                require_current()
+                try:
+                    actual = await self._settings(gateway, serial, require_current)
+                except PermissionError:
+                    # Only a cached credential can be refreshed here.
+                    if not retry or time.monotonic() < max(
+                        self._mint_after, self._device_after
+                    ):
+                        raise ValueError from None
+                    retry = False
+                else:
+                    require_current()
+                    return actual
+
+    async def _ensure_token(
+        self, serial: str, client: EnphaseEVClient, require_current: Callable[[], None]
+    ) -> None:
+        self._stage = "owner_auth"
+        if self._owner.serial != serial or not self._owner.usable:
+            self._owner = surface.OwnerCredential()
+        if self._owner.expires > time.time() + 3600:
+            return
+        if time.monotonic() < self._mint_after:
+            if self._owner.token:
+                return
+            raise ValueError
+        self._mint_after = time.monotonic() + _OWNER_RENEWAL_COOLDOWN_SECONDS
+        await self._save_deadlines()
+        self._renewal = "failed"
+        self._owner_status = None
+
+        def on_headers(status: int, delay: float) -> None:
+            self._owner_status = status
+            self._mint_after = time.monotonic() + max(
+                _OWNER_RENEWAL_COOLDOWN_SECONDS, delay
+            )
+            require_current()
+
+        try:
+            require_current()
+            body = await client.async_gateway_owner_body(
+                serial, require_current, on_headers
+            )
+            require_current()
+            self._owner = surface.OwnerCredential()
+            self._owner = surface.parse_owner_token(body, serial)
+            self._renewal = "valid"
+        except (aiohttp.ClientError, OSError):
+            self._renewal = "deferred"
+            if not self._owner.usable:
+                raise ValueError from None
+        except OwnerAccessDenied:
+            self._owner = surface.OwnerCredential()
+            self._renewal = "denied"
+            raise
+        except ValueError:
+            # Body validation can fail before the transport returns a token.
+            self._owner = surface.OwnerCredential()
+            raise
+        finally:
+            # Include admission and transport time, even when renewal is cancelled.
+            self._mint_after = max(
+                self._mint_after, time.monotonic() + _OWNER_RENEWAL_COOLDOWN_SECONDS
+            )
+            await self._save_deadlines()
+
+    async def _settings(
+        self,
+        gateway: surface.PinnedGateway,
+        serial: str,
+        require_current: Callable[[], None],
+    ) -> SiteLimit:
+        self._stage = "settings"
+        owner = self._owner
+
+        def before_headers() -> None:
+            require_current()
+            if owner is not self._owner or not owner.usable:
+                raise ValueError
+
+        before_headers()
+        value, self._writable = await gateway.read_settings(
+            owner.token, serial, before_headers
+        )
+        return value
+
+    @staticmethod
+    def _comparison(
+        local: SiteLimit, cloud: SiteLimit, sampled_at: int
+    ) -> dict[str, object]:
+        return {
+            "status": (
+                GatewayStatus.MATCHED
+                if local.same_limit(cloud)
+                else GatewayStatus.DIFFERENT
+            ),
+            "enabled": local.enabled,
+            "watts": int(local.watts) if local.enabled else None,
+            "slew_rate": local.slew if local.enabled else None,
+            "slew_rate_matches": (
+                local.slew == cloud.slew if local.enabled and cloud.enabled else None
+            ),
+            "sampled_at": sampled_at,
+        }
+
+    def _matches_scope(self, settings: SiteLimit, client: EnphaseEVClient) -> bool:
+        return self._scope == GatewayScope(settings.serial, client.credential_revision)
+
+    async def _record_foreground(
+        self, actual: SiteLimit, cloud: SiteLimit, client: EnphaseEVClient
+    ) -> None:
+        previous_failures = self._failures
+        self._success(actual, cloud)
+        if previous_failures:
+            await self._save_deadlines()
+            if not self._matches_scope(actual, client):
+                raise ValueError
+
+    async def prepare(self, client: EnphaseEVClient) -> SiteLimit:
+        """Require fresh, consistent settings before modifying the known DPEL schema."""
+        if self._task is not None:
+            await asyncio.shield(self._task)
+        cloud = self._cloud
+        if cloud is None or not self._matches_scope(cloud, client):
+            raise ValueError
+        actual = await self.read(cloud.serial, client)
+        await self._record_foreground(actual, cloud, client)
+        if not self._writable or not actual.agrees_with_cloud(cloud):
+            raise GatewayConflict
+        return actual
+
+    async def write(
+        self,
+        client: EnphaseEVClient,
+        baseline: SiteLimit,
+        watts: int | None,
+        slew: float,
+        authorize: Callable[[], None],
+        acknowledge: Callable[[], Awaitable[None]],
+    ) -> LocalWriteResult:
+        """Distinguish a deferred readback from a verified match or mismatch."""
+        if self._fingerprint is None:
+            raise ValueError
+        # Before sending, require the entire approved document to be unchanged.
+        # Only post-write readback may disregard inactive target fields.
+        if await self.prepare(client) != baseline:
+            raise GatewayConflict
+        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
+        sent = False
+
+        def before_headers() -> None:
+            nonlocal sent
+            if (
+                sent
+                or time.monotonic() < self._device_after
+                or not self._owner.usable
+                or not self._matches_scope(baseline, client)
+            ):
+                raise ValueError
+            authorize()
+            sent = True
+            self._write_outcome = "unconfirmed"
+            self.last_reading = None
+            self._result = {"status": GatewayStatus.CHECKING}
+
+        self._stage = "submission"
+        accepted = False
+        self._write_outcome = "not_sent"
+        self._write_status = None
+        async with client.gateway_session(guarded=True) as session:
+            try:
+                gateway = surface.PinnedGateway(session, pin, self._device_response)
+                async with gateway.submit(
+                    self._owner.token, watts, slew, before_headers
+                ) as response:
+                    accepted = response.accepted
+                    self._write_status = response.status
+                    if response.rejected:
+                        self._write_outcome = (
+                            "denied" if response.denied else "rejected"
+                        )
+                        self._result = {"status": GatewayStatus.UNAVAILABLE}
+                        rejection = GatewayWriteRejected()
+                        try:
+                            await self._device_response(response)
+                        except asyncio.CancelledError as err:
+                            raise err from rejection
+                        raise rejection
+                    try:
+                        await self._device_response(response)
+                    finally:
+                        if accepted:
+                            await acknowledge()
+            except (aiohttp.ClientError, OSError):
+                # A connection error before dispatch leaves no change to reconcile.
+                if not sent:
+                    raise
+        if not self._matches_scope(baseline, client):
+            raise ValueError
+        if accepted and time.monotonic() < self._device_after:
+            return LocalWriteResult.DEFERRED
+        actual = await self.read(baseline.serial, client)
+        if actual.same_active_settings(baseline) and self._matches_scope(
+            baseline, client
+        ):
+            # Some gateways briefly serve the old document after accepting a POST.
+            await asyncio.sleep(1)
+            if not self._matches_scope(baseline, client):
+                raise ValueError
+            actual = await self.read(baseline.serial, client)
+        cloud = self._cloud
+        if cloud is None or not self._matches_scope(actual, client):
+            raise ValueError
+        self._next = time.monotonic() + _OBSERVATION_INTERVAL_SECONDS
+        await self._record_foreground(actual, cloud, client)
+        if not actual.matches_target(watts, slew):
+            return LocalWriteResult.MISMATCH
+        self._write_outcome = "confirmed"
+        return LocalWriteResult.CONFIRMED

@@ -3,6 +3,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
+
 import probatio
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD
@@ -104,6 +105,8 @@ from .envoy_history import (
     validate_selected_mappings,
 )
 from .const import (
+    OPT_LOCAL_GATEWAY_ENABLED,
+    OPT_LOCAL_GATEWAY_PIN,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
     OPT_EXPORT_LIMIT_DEFAULT_WATTS,
     OPT_EXPORT_LIMIT_SLEW_RATE,
@@ -326,6 +329,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 ),
             ): bool,
             probatio.Optional(
+                OPT_LOCAL_GATEWAY_ENABLED,
+                default=self._entry.options.get(OPT_LOCAL_GATEWAY_ENABLED, False),
+            ): bool,
+            probatio.Optional(
                 OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
                 default=self._entry.options.get(
                     OPT_EXPORT_LIMIT_CONTROLS_ENABLED, False
@@ -362,6 +369,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             for key in list(feature_fields)
             if key.schema
             in {
+                OPT_LOCAL_GATEWAY_ENABLED,
                 OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
                 OPT_GRID_PROFILE_CONTROLS_ENABLED,
                 OPT_MICROINVERTER_POWER_ENABLED,
@@ -996,8 +1004,15 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 return await self.async_step_export_limit_action()
         else:
             errors["base"] = "export_limit_disabled"
+        return self._export_retry_form(errors)
+
+    def _export_retry_form(self, errors: dict[str, str]) -> FlowResult:
+        """Recheck the export state before returning to the action menu."""
         return self.async_show_form(
-            step_id="export_limit", data_schema=probatio.Schema({}), errors=errors
+            step_id="export_limit",
+            data_schema=probatio.Schema({}),
+            errors=errors,
+            last_step=False,
         )
 
     async def async_step_export_limit_action(
@@ -1192,10 +1207,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 key = str(err.translation_key or "export_limit_unavailable")
                 errors["base"] = key
                 if key == "export_limit_changed":
+                    if self._entry.options.get(OPT_LOCAL_GATEWAY_ENABLED):
+                        self._export_snapshot = None
+                        self._export_slew = None
+                        return self._export_retry_form(errors)
                     self._export_snapshot = runtime.snapshot or self._export_snapshot
                     self._export_slew = None
             else:
-                status = runtime.request_status
+                status = runtime.reported_status
                 return self.async_show_form(
                     step_id="export_limit_submitted",
                     data_schema=probatio.Schema({}),
@@ -1575,6 +1594,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             option_data.pop(OPT_PRICING_EDITS_ENABLED, None)
             option_data.pop(OPT_WEATHER_ENABLED, None)
             option_data.pop(OPT_VPP_EVENTS_ENABLED, None)
+            option_data.pop(OPT_LOCAL_GATEWAY_ENABLED, None)
+            option_data.pop(OPT_LOCAL_GATEWAY_PIN, None)
             option_data.pop(OPT_EXPORT_LIMIT_CONTROLS_ENABLED, None)
             option_data.pop(OPT_GRID_PROFILE_CONTROLS_ENABLED, None)
             option_data.pop(OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED, None)
@@ -1716,6 +1737,13 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 ),
             )
         )
+        options[OPT_LOCAL_GATEWAY_ENABLED] = bool(
+            device_data.get(
+                OPT_LOCAL_GATEWAY_ENABLED, options.get(OPT_LOCAL_GATEWAY_ENABLED, False)
+            )
+        )
+        if not options[OPT_LOCAL_GATEWAY_ENABLED]:
+            options.pop(OPT_LOCAL_GATEWAY_PIN, None)
         options[OPT_EXPORT_LIMIT_CONTROLS_ENABLED] = bool(
             device_data.get(
                 OPT_EXPORT_LIMIT_CONTROLS_ENABLED,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import logging
@@ -47,6 +47,8 @@ from .cloud_retry import (
 )
 from .const import (
     DOMAIN,
+    OPT_LOCAL_GATEWAY_ENABLED,
+    OPT_LOCAL_GATEWAY_PIN,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
     OPT_EXPORT_LIMIT_SLEW_RATE,
     BATTERY_PROFILE_PENDING_TIMEOUT_S,
@@ -56,6 +58,13 @@ from .const import (
     OPT_SLOW_POLL_INTERVAL,
 )
 from .control_updates import FAILURE_DISPLAY_S
+from .local_gateway import (
+    GatewayConflict,
+    GatewayStatus,
+    GatewayWriteRejected,
+    LocalGateway,
+    LocalWriteResult,
+)
 from .device_types import member_is_retired
 from .runtime_helpers import normalize_poll_intervals
 from .repair_issues import entry_issue_kwargs
@@ -91,6 +100,9 @@ async def async_clear_export_limit_entry_access(
 ) -> None:
     """Remove the cached display and remembered submit denial."""
     hass.data.pop(f"{_STORAGE_PREFIX}.{entry_id}.submit_denied", None)
+    await Store[dict[str, float]](
+        hass, 1, f"{_STORAGE_PREFIX}.{entry_id}.gateway"
+    ).async_remove()
     await Store[dict[str, Any]](
         hass, 1, f"{_STORAGE_PREFIX}.{entry_id}.display"
     ).async_remove()
@@ -143,6 +155,23 @@ class ExportLimitSnapshot:
     slew: float
     site_config: bool = field(default=False, kw_only=True)
     serial_digest: str | None = field(default=None, kw_only=True, repr=False)
+
+    @classmethod
+    def from_site_limit(
+        cls, gateway: str, serial_digest: str | None, settings: SiteLimit
+    ) -> ExportLimitSnapshot:
+        """Preserve the form reference associated with the export flag, even while disabled."""
+        return cls(
+            gateway,
+            settings.enabled,
+            settings.export,
+            False,
+            3.0 if settings.export else 1.0,
+            settings.watts,
+            settings.slew,
+            site_config=True,
+            serial_digest=serial_digest,
+        )
 
     def matches_intent_gateway(self, intent: dict[str, Any]) -> bool:
         """Legacy reservations predate serial binding and only identify the site device."""
@@ -282,6 +311,8 @@ class ExportLimitRuntime:
         self._select_preflight_enabled: bool | None = None
         self._show_pending_selection = False
         self._loaded = False
+        self._changed_observation: dict[str, Any] | None = None
+        self._synced_snapshot: ExportLimitSnapshot | None = None
         self._wake = asyncio.Event()
         self._poll_due: float | None = None
         self._task: asyncio.Task[None] | None = None
@@ -304,11 +335,18 @@ class ExportLimitRuntime:
         self._listeners: dict[Callable[[], None], tuple[bool, bool]] = {}
         self._published_state: tuple[object, ...] | None = None
         self._published_readback: float | None = None
-        self._pending_issue_state: tuple[str, str] | None = None
+        self._pending_issue_state: tuple[str, str, str] | None = None
         entry = coordinator.config_entry
+        pin = entry.options.get(OPT_LOCAL_GATEWAY_PIN) if entry else None
+        self._local = (
+            LocalGateway(pin)
+            if entry and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+            else None
+        )
         storage_key = (
             f"{_STORAGE_PREFIX}.{getattr(entry, 'entry_id', coordinator.site_id)}"
         )
+        self._gateway_key = f"{storage_key}.gateway"
         self._display_store: Store[dict[str, Any]] = AcknowledgedStore(
             coordinator.hass, 1, f"{storage_key}.display", private=True
         )
@@ -333,6 +371,14 @@ class ExportLimitRuntime:
 
     @property
     def enabled(self) -> bool:
+        """Local comparison needs cloud readback but grants no control access."""
+        entry = self.coordinator.config_entry
+        return self.controls_enabled or bool(
+            entry and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+        )
+
+    @property
+    def controls_enabled(self) -> bool:
         entry = self.coordinator.config_entry
         return bool(
             entry and entry.options.get(OPT_EXPORT_LIMIT_CONTROLS_ENABLED, False)
@@ -342,7 +388,8 @@ class ExportLimitRuntime:
     def write_access_available(self) -> bool:
         """Disable the selector on stale readback or a rejected session."""
         return (
-            not self._readback_stale
+            self.controls_enabled
+            and not self._readback_stale
             and not self._submit_denied()
             and (
                 self._form_denied_revision is None
@@ -375,7 +422,8 @@ class ExportLimitRuntime:
         """Read failures do not invalidate an acknowledgement or reset its clock."""
         return bool(
             self.pending
-            and self._acknowledged_at
+            and not self.pending.get("local_mismatch")
+            and (self._acknowledged_at or self.pending.get("local_confirmed"))
             and time.time() - self.pending["started"] < OBSERVATION_SECONDS
         )
 
@@ -386,7 +434,9 @@ class ExportLimitRuntime:
     def _submit_denied(self) -> bool:
         denied = self.coordinator.hass.data.get(self._submit_denied_key)
         return (
-            denied is not None and denied == self.coordinator.client.credential_digest()
+            not self._local
+            and denied is not None
+            and denied == self.coordinator.client.credential_digest()
         )
 
     def _credential_revision(self) -> int:
@@ -404,8 +454,8 @@ class ExportLimitRuntime:
             and getattr(self.coordinator, "runtime_active", True)
         )
 
-    def _require_enabled(self) -> None:
-        if not self._is_active():
+    def _require_enabled(self, *, write: bool = False) -> None:
+        if not self._is_active() or (write and not self.controls_enabled):
             fail("export_limit_disabled")
 
     def async_add_listener(
@@ -425,6 +475,13 @@ class ExportLimitRuntime:
 
     def _publish(self, *, selection_only: bool = False) -> None:
         if not selection_only:
+            if self._local and self._local.last_reading and self._gateway_verified:
+                # Never restore stale agreement after a contradictory observation.
+                self._synced_snapshot = (
+                    self.snapshot
+                    if self._local.synchronized and self.request_status == "confirmed"
+                    else None
+                )
             self._sync_pending_issue()
         if self._stopped or not getattr(self.coordinator, "runtime_active", True):
             return
@@ -432,6 +489,10 @@ class ExportLimitRuntime:
         if not selection_only:
             state = (
                 self.snapshot,
+                self.display_snapshot,
+                self.reported_status,
+                self.cloud_sync_status,
+                self._local_attributes(),
                 self.write_access_available,
                 self.request_status,
                 self.rejection_visible,
@@ -472,7 +533,11 @@ class ExportLimitRuntime:
     def _repair_values(self, pending: dict[str, Any]) -> tuple[str, str]:
         """Keep the requested rate visible if it differs or feedback is missing."""
         requested = "—" if pending["watts"] is None else f"{pending['watts']} W"
-        requested_rate = f" ({str(pending['slew']).removesuffix('.0')} W/s)"
+        requested_rate = (
+            ""
+            if pending.get("local_write") and pending["watts"] is None
+            else f" ({str(pending['slew']).removesuffix('.0')} W/s)"
+        )
         snapshot = self.snapshot
         if (
             not snapshot
@@ -494,12 +559,12 @@ class ExportLimitRuntime:
     def _sync_pending_issue(self) -> None:
         # Reloads must not turn an ignored, still-unconfirmed request into a new
         # issue. Wait for durable intent to load before checking it again.
-        if self.enabled and (self._stopped or not self._loaded):
+        if self.controls_enabled and (self._stopped or not self._loaded):
             return
         entry = self.coordinator.config_entry
         issue_id = f"export_limit_pending_{getattr(entry, 'entry_id', self.coordinator.site_id)}"
         visible = bool(
-            self.enabled
+            self.controls_enabled
             and not self._stopped
             and self.pending
             and (
@@ -507,8 +572,15 @@ class ExportLimitRuntime:
                 or time.time() - self.pending["started"] >= OBSERVATION_SECONDS
             )
         )
+        issue_key = (
+            "export_limit_cloud_sync"
+            if self._local_verified
+            else "export_limit_pending"
+        )
         state = (
-            self._repair_values(self.pending) if visible and self.pending else ("", "")
+            (*self._repair_values(self.pending), issue_key)
+            if visible and self.pending
+            else ("", "", "")
         )
         if state == self._pending_issue_state:
             return
@@ -521,9 +593,17 @@ class ExportLimitRuntime:
                 **entry_issue_kwargs(entry),
                 is_fixable=False,
                 severity=ir.IssueSeverity.WARNING,
-                translation_key="export_limit_pending",
+                translation_key=issue_key,
                 translation_placeholders={
-                    "pending_timeout_minutes": str(int(OBSERVATION_SECONDS // 60)),
+                    **(
+                        {}
+                        if issue_key == "export_limit_cloud_sync"
+                        else {
+                            "pending_timeout_minutes": str(
+                                int(OBSERVATION_SECONDS // 60)
+                            )
+                        }
+                    ),
                     "requested": state[0],
                     "reported": state[1],
                 },
@@ -609,9 +689,16 @@ class ExportLimitRuntime:
     ) -> bool:
         """A saved default can verify a target-only retry, never a rate change."""
         return bool(
-            snapshot.slew == intent["slew"]
+            (intent.get("local_write") and intent["watts"] is None)
+            or snapshot.slew == intent["slew"]
             or (
-                intent.get("site_target_only") is True
+                intent.get("local_confirmed") is True
+                and snapshot.site_config
+                and snapshot.slew == 0
+            )
+            or (
+                not intent.get("local_write")
+                and intent.get("site_target_only") is True
                 and self._saved_site_rate(snapshot) == intent["slew"]
             )
         )
@@ -635,10 +722,165 @@ class ExportLimitRuntime:
             return max(deadline, float(rejected) + _REPEAT_RETRY_SECONDS)
         return deadline
 
-    def attributes(self) -> dict[str, object]:
+    @staticmethod
+    def _record_local_confirmation(
+        intent: dict[str, Any], gateway: LocalGateway
+    ) -> None:
+        intent.pop("local_mismatch", None)
+        intent["local_confirmed"] = True
+        intent["local_confirmed_at"] = datetime.fromtimestamp(
+            gateway.last_success, timezone.utc
+        ).isoformat()
+
+    def _record_local_mismatch(self, intent: dict[str, Any]) -> None:
+        """Keep contradictory readback authoritative across a restart."""
+        intent.pop("local_confirmed", None)
+        intent.pop("local_confirmed_at", None)
+        intent["local_mismatch"] = True
+        self._mark_unconfirmed()
+
+    def _publish_local(self) -> None:
+        """Keep a certificate alert until verified recovery or deliberate unpairing."""
+        if self._local and self._is_active():
+            status = self._local.status
+            issue_id = f"gateway_certificate_{self.coordinator.config_entry.entry_id}"
+            if status == GatewayStatus.CERTIFICATE_MISMATCH:
+                ir.async_create_issue(
+                    self.coordinator.hass,
+                    DOMAIN,
+                    issue_id,
+                    **entry_issue_kwargs(self.coordinator.config_entry),
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="gateway_certificate",
+                )
+            elif status in {
+                GatewayStatus.MATCHED,
+                GatewayStatus.DIFFERENT,
+            }:
+                ir.async_delete_issue(self.coordinator.hass, DOMAIN, issue_id)
+                self._reconcile_observation()
+            self._publish()
+
+    def _reconcile_observation(self) -> None:
+        """Fresh identity is needed to confirm. A contradiction can still revoke."""
+        # A lost POST response or an interrupted readback can leave a
+        # durable reservation. Reconcile by observing, never resending.
+        intent = self.pending
+        if (
+            intent
+            and self._local
+            and self._local.last_reading
+            and intent.get("local_write")
+            and self._local.last_success >= intent["started"]
+            and self.snapshot
+            and self.snapshot.matches_intent_gateway(intent)
+            and bool(intent.get("local_confirmed"))
+            != (self._confirmed_local is not None)
+        ):
+            if self._confirmed_local is not None:
+                self._record_local_confirmation(intent, self._local)
+                self._local.record_recovery()
+                if time.time() - intent["started"] < OBSERVATION_SECONDS:
+                    self.request_status = "pending"
+            else:
+                self._record_local_mismatch(intent)
+            self._changed_observation = intent
+            self._wake.set()
+
+    @property
+    def _local_verified(self) -> bool:
+        """A LAN outage does not revoke an identity-bound verification receipt."""
+        return bool(
+            self.pending
+            and self.pending.get("local_write")
+            and self.pending.get("local_confirmed") is True
+            and (
+                self.snapshot is None
+                or (
+                    self.snapshot.matches_intent_gateway(self.pending)
+                    and (
+                        self._local is None
+                        or self._local.last_reading is None
+                        or self._confirmed_local is not None
+                    )
+                )
+            )
+        )
+
+    def _local_attributes(self) -> dict[str, object]:
+        if self._local and self.snapshot and not self._readback_stale:
+            return self._local.attributes()
+        return {}
+
+    @property
+    def _confirmed_local(self) -> SiteLimit | None:
+        """Match a verified current local observation to the reserved intent."""
         snapshot = self.snapshot
-        saved_rate = self._saved_site_rate(snapshot)
+        local = self._local.last_reading if self._local else None
+        if (
+            snapshot
+            and local
+            and self.pending
+            and self.pending.get("local_write")
+            and (
+                self.pending.get("local_confirmed")
+                or (
+                    self._gateway_verified
+                    and self._local
+                    and self._local.last_success >= self.pending["started"]
+                )
+            )
+            and snapshot.matches_intent_gateway(self.pending)
+            and snapshot.serial_digest == _gateway_identity(local.serial)
+            and local.matches_target(self.pending["watts"], self.pending["slew"])
+        ):
+            return local
+        return None
+
+    @property
+    def display_snapshot(self) -> ExportLimitSnapshot | None:
+        """Show verified local changes while retaining independent cloud readback."""
+        snapshot = self.snapshot
+        local = self._confirmed_local
+        if snapshot and local:
+            return ExportLimitSnapshot.from_site_limit(
+                snapshot.gateway, snapshot.serial_digest, local
+            )
+        return snapshot
+
+    @property
+    def reported_status(self) -> str:
+        """Distinguish a verified local configuration from a cloud acknowledgement."""
+        if self._confirmed_local is not None:
+            return "local_confirmed"
+        return self.request_status
+
+    @property
+    def cloud_sync_status(self) -> str | None:
+        """Separate a pending receipt from agreement after settlement."""
+        if self._local_verified:
+            return "pending" if self.request_status == "pending" else "unconfirmed"
+        if (
+            not self._local
+            or self.request_status != "confirmed"
+            or not self._gateway_verified
+        ):
+            return None
+        if self._local.synchronized or (
+            self._synced_snapshot == self.snapshot and self._local.last_reading is None
+        ):
+            return "synced"
+        return "unconfirmed"
+
+    def attributes(self) -> dict[str, object]:
+        snapshot = self.display_snapshot
+        local = self._confirmed_local
+        inactive_local = local is not None and not local.enabled
+        saved_rate = None if inactive_local else self._saved_site_rate(snapshot)
         return {
+            **self._local_attributes(),
+            **({"cloud_sync_status": sync} if (sync := self.cloud_sync_status) else {}),
             "confirmed_watts": (
                 int(snapshot.watts)
                 if snapshot and snapshot.supported and snapshot.enabled
@@ -650,12 +892,13 @@ class ExportLimitRuntime:
                 if self.pending
                 else None
             ),
-            "request_status": self.request_status,
+            "request_status": self.reported_status,
             "submission_acknowledged_at": self._acknowledged_at,
             "cleared_requested_watts": (
                 self._cleared["watts"] if self._cleared else None
             ),
-            "awaiting_gateway_confirmation": self._submission_returned
+            "awaiting_gateway_confirmation": not self._local_verified
+            and self._submission_returned
             and self.pending is not None
             and self.request_status == "pending",
             "late_match_at": self._late_match_at,
@@ -676,7 +919,8 @@ class ExportLimitRuntime:
                 if snapshot and snapshot.site_config
                 else {}
             ),
-            "slew_rate": saved_rate or (snapshot.slew if snapshot else None),
+            "slew_rate": saved_rate
+            or (snapshot.slew if snapshot and not inactive_local else None),
             **(
                 {
                     "reported_slew_rate": (
@@ -698,6 +942,20 @@ class ExportLimitRuntime:
                 else {}
             ),
             "gateway_identity_verified": self._gateway_verified,
+            **(
+                {
+                    **(
+                        {"readback_source": "local_gateway"}
+                        if local is not None
+                        else {}
+                    ),
+                    "local_confirmed_at": (self.pending or {}).get(
+                        "local_confirmed_at"
+                    ),
+                }
+                if self._local_verified
+                else {}
+            ),
         }
 
     def read_health(self) -> dict[str, object]:
@@ -728,6 +986,18 @@ class ExportLimitRuntime:
         """Describe the independent reads without exposing the gateway or its settings."""
         return {
             "gateway_identity_verified": self._gateway_verified,
+            **(
+                {
+                    "local_health": {
+                        **self._local.diagnostics(),
+                        "write_enabled": self.controls_enabled,
+                        "request_status": self.reported_status,
+                        "cloud_sync_status": self.cloud_sync_status,
+                    }
+                }
+                if self._local
+                else {}
+            ),
             "portal_summary": self._portal_summary,
             **({"read_health": self.read_health()} if self.enabled else {}),
             **(
@@ -736,6 +1006,12 @@ class ExportLimitRuntime:
                 else {}
             ),
         }
+
+    async def _flush_observation(self) -> None:
+        """Save only observations that still belong to the current reservation."""
+        changed, self._changed_observation = self._changed_observation, None
+        if changed is not None and self.pending is changed:
+            await self._save_receipt(changed)
 
     async def _load(self) -> None:
         confirmed = self._confirmed_cleanup_key in self.coordinator.hass.data
@@ -753,7 +1029,14 @@ class ExportLimitRuntime:
                     translation_domain=DOMAIN,
                     translation_key="export_limit_unavailable",
                 ) from err
+        if self._local and (not self._loaded or self._local.deadline_restore_failed):
+            await self._local.restore_deadlines(
+                AcknowledgedStore(
+                    self.coordinator.hass, 1, self._gateway_key, private=True
+                )
+            )
         if self._loaded:
+            await self._flush_observation()
             return
         saved = await self._store.async_load()
         if isinstance(saved, dict):
@@ -773,12 +1056,26 @@ class ExportLimitRuntime:
                 and 0 <= intent["started"] <= _MAX_INTENT_TIMESTAMP
                 and type(intent.get("slew")) in (int, float)
                 and math.isfinite(intent["slew"])
-                and intent["slew"] > 0
+                and (
+                    intent["slew"] > 0
+                    or (
+                        intent["slew"] == 0
+                        and intent.get("local_write") is True
+                        and intent["watts"] is None
+                    )
+                )
                 and (
                     intent.get("watts") is None
                     or (type(intent["watts"]) is int and 0 <= intent["watts"] <= 100000)
                 )
             ):
+                # A malformed receipt must be reverified by a fresh observation.
+                if (
+                    intent.get("local_confirmed") is not True
+                    or intent.get("local_write") is not True
+                ):
+                    intent.pop("local_confirmed", None)
+                    intent.pop("local_confirmed_at", None)
                 self._acknowledged_at = intent.get("acknowledged_at")
                 if saved.get("pending") is None:
                     self._cleared = intent
@@ -1077,6 +1374,9 @@ class ExportLimitRuntime:
 
     def _expire_readback(self) -> None:
         self._clear_readback_expiry()
+        if self._local:
+            # A pending pairing must not outlive the inventory that authorised it.
+            self._local.clear(preserve_schedule=True)
         self.snapshot = None
         self._publish()
 
@@ -1211,16 +1511,8 @@ class ExportLimitRuntime:
             fail("export_limit_changed")
         gateway_id, serial_digest = identity or (None, None)
         if gateway_id is not None and isinstance(payload, SiteLimit):
-            self.snapshot = ExportLimitSnapshot(
-                gateway_id,
-                payload.enabled,
-                payload.export,
-                False,
-                3.0 if payload.export else 1.0,
-                payload.watts,
-                payload.slew,
-                site_config=True,
-                serial_digest=serial_digest,
+            self.snapshot = ExportLimitSnapshot.from_site_limit(
+                gateway_id, serial_digest, payload
             )
         elif gateway_id is not None:
             self.snapshot = parse_settings(
@@ -1248,12 +1540,23 @@ class ExportLimitRuntime:
             # An explicit read can succeed while automatic polling is deferred.
             if time.monotonic() < self._retry_at and not self._stopped:
                 self._schedule_readback_expiry()
+        if self._local and self.snapshot:
+            if isinstance(payload, SiteLimit) and self._is_active():
+                # Detached owner renewal is optional even after a foreground refresh.
+                with enlighten_optional_read_scope():
+                    self._local.observe(self.coordinator, payload, self._publish_local)
+                self._reconcile_observation()
+            else:
+                self._local.clear(preserve_schedule=True)
         snapshot, intent = self.snapshot, self.pending or self._cleared
         if snapshot is not None and intent is not None:
             # Only a target change made with an unchanged local default
             # can settle without provider confirmation of an explicit rate.
             matches = snapshot.matches_intent_gateway(intent)
             matches &= self._intent_rate_matches(snapshot, intent)
+            if self.pending and intent.get("local_write"):
+                # A cloud placeholder or stale echo cannot override gateway readback.
+                matches &= self._local_verified
             if intent["watts"] is None:
                 matches &= snapshot.supported and not snapshot.enabled
             else:
@@ -1276,6 +1579,7 @@ class ExportLimitRuntime:
                     self._cleared = updated
                 self._late_match_at = self._last_success_utc
             if matches and self.pending is not None:
+                self._synced_snapshot = self.snapshot if self._local_verified else None
                 await self._confirm_pending()
             elif expired and self.pending is not None:
                 self._mark_unconfirmed()
@@ -1334,7 +1638,7 @@ class ExportLimitRuntime:
     async def async_clear_unconfirmed(self, timestamp: str) -> dict[str, object]:
         """Retire only the selected local intent. No request is sent to cancel it."""
         async with self._lock:
-            self._require_enabled()
+            self._require_enabled(write=True)
             await self._load()
             pending = self.pending
             if pending is None or timestamp != self.pending_requested_at:
@@ -1342,7 +1646,7 @@ class ExportLimitRuntime:
             self._require_recovery_window(pending)
             if not await self._refresh_locked():
                 fail("export_limit_pending")
-            self._require_enabled()
+            self._require_enabled(write=True)
             if self.pending is None:
                 return self.attributes()
             if (
@@ -1368,7 +1672,7 @@ class ExportLimitRuntime:
     ) -> bool:
         """Acknowledge an expired intent for a gateway verified to be replaced."""
         async with self._lock:
-            self._require_enabled()
+            self._require_enabled(write=True)
             if self._write_retry_active():
                 return False
             await self._refresh_locked()
@@ -1393,7 +1697,7 @@ class ExportLimitRuntime:
                 or time.time() - pending["started"] < OBSERVATION_SECONDS
             ):
                 return False
-            self._require_enabled()
+            self._require_enabled(write=True)
             try:
                 await self._clear_intent("unconfirmed")
             except OSError as err:
@@ -1583,17 +1887,66 @@ class ExportLimitRuntime:
                 return cast(list[tuple[str, str]], fields), revision
         fail("export_limit_changed")
 
+    async def _reject_local(self, gateway: LocalGateway, error: Exception) -> NoReturn:
+        if not isinstance(error, GatewayConflict):
+            await gateway.foreground_failure(error)
+        self._publish_local()
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="export_limit_unavailable"
+        ) from None
+
+    async def _prepare_local(self, gateway: LocalGateway) -> SiteLimit:
+        try:
+            baseline = await gateway.prepare(self.coordinator.client)
+        except Exception as err:
+            await self._reject_local(gateway, err)
+        self._publish_local()
+        return baseline
+
+    def _effective_slew(
+        self, snapshot: ExportLimitSnapshot, local: SiteLimit | None
+    ) -> float:
+        """Disabled local limits have no active rate, even in a full document."""
+        if self._local and not snapshot.enabled:
+            return 0.0
+        if (
+            snapshot.slew == 0
+            and snapshot.enabled
+            and local
+            and local.enabled
+            and local.slew > 0
+            and snapshot.watts == local.watts
+            and snapshot.serial_digest == _gateway_identity(local.serial)
+            and self._gateway_verified
+        ):
+            return local.slew
+        return snapshot.slew
+
+    @property
+    def gateway_slew_rate(self) -> float | None:
+        snapshot = self.display_snapshot
+        local = self._local.last_reading if self._local else None
+        return self._effective_slew(snapshot, local) if snapshot else None
+
+    def _write_snapshot(self, baseline: SiteLimit | None) -> ExportLimitSnapshot:
+        snapshot = self.snapshot
+        if snapshot is None:
+            fail("export_limit_unavailable")
+        if baseline:
+            rate = self._effective_slew(snapshot, baseline)
+            return replace(snapshot, slew=validate_slew_rate(rate) if rate else 0.0)
+        return snapshot
+
     async def async_prepare(self) -> ExportLimitSnapshot:
-        """Check whether the current session can open the editable PEL form."""
+        """Check access to the selected write path."""
         async with self._lock:
-            self._require_enabled()
+            self._require_enabled(write=True)
             await self._refresh_locked()
             self._require_write_admission()
+            if self._local:
+                return self._write_snapshot(await self._prepare_local(self._local))
             await self._read_or_reject(self._read_form())
-            snapshot = self.snapshot
-            if snapshot is None:
-                fail("export_limit_unavailable")
-            return snapshot
+            return self._write_snapshot(None)
 
     async def async_apply_guarded(
         self,
@@ -1622,7 +1975,7 @@ class ExportLimitRuntime:
         self, *, from_select: bool, retry_pending_at: str | None
     ) -> AsyncIterator[None]:
         if from_select:
-            self._require_enabled()
+            self._require_enabled(write=True)
             self._require_write_admission()
             if (
                 self._applies_in_progress
@@ -1642,6 +1995,15 @@ class ExportLimitRuntime:
             if from_select and self._select_preflight_enabled is not None:
                 self._select_preflight_enabled = None
                 self._publish(selection_only=True)
+
+    async def _save_receipt(self, pending: dict[str, Any]) -> None:
+        self.pending = {**pending, "acknowledged_at": self._acknowledged_at}
+        try:
+            await self._store.async_save({"pending": self.pending})
+        except Exception:
+            # Retry metadata on the next locked read or unload, never the command.
+            self._changed_observation = self.pending
+            _LOGGER.warning("Could not save the Export Limit acknowledgement")
 
     async def _save_pending(self, pending: dict[str, Any]) -> None:
         """Publish the reservation in memory only after storage acknowledges it."""
@@ -1689,6 +2051,8 @@ class ExportLimitRuntime:
         pending = self.pending
         if (
             pending is None
+            or bool(pending.get("local_write")) != bool(self._local)
+            or pending.get("local_confirmed")
             or timestamp != self.pending_requested_at
             or pending["watts"] != watts
             or (slew_rate is not None and slew_rate != pending["slew"])
@@ -1723,7 +2087,7 @@ class ExportLimitRuntime:
         async with self._serialize_write(
             from_select=from_select, retry_pending_at=retry_pending_at
         ):
-            self._require_enabled()
+            self._require_enabled(write=True)
             await self._load()
             self._require_write_admission()
             if retry_pending_at is not None:
@@ -1753,10 +2117,13 @@ class ExportLimitRuntime:
                     or not self.snapshot.matches_intent_gateway(self.pending)
                     or (
                         slew_rate is None
+                        and not self._local
                         and not self._intent_rate_matches(self.snapshot, self.pending)
                     )
                 ):
                     fail("export_limit_changed")
+                if self._local:
+                    slew_rate = self.pending["slew"]
                 retry_target_only = (
                     allows_saved_rate
                     and self.snapshot.site_config
@@ -1771,9 +2138,17 @@ class ExportLimitRuntime:
             if time.time() < self._retry_after():
                 fail("export_limit_cooldown")
             # Acquire the token after any read-side session renewal.
-            fields, form_revision = await self._read_or_reject(self._read_form())
-            snapshot = self.snapshot
-            if snapshot is None or not snapshot.supported:
+            baseline = None
+            if self._local:
+                credential_revision = self._credential_revision()
+                baseline = await self._prepare_local(self._local)
+                fields: list[tuple[str, str]] = []
+            else:
+                fields, credential_revision = await self._read_or_reject(
+                    self._read_form()
+                )
+            snapshot = self._write_snapshot(baseline)
+            if not snapshot.supported:
                 fail("export_limit_unavailable")
             if (expected is not None and snapshot != expected) or (
                 expected_gateway is not None
@@ -1790,8 +2165,15 @@ class ExportLimitRuntime:
                     fail("export_limit_changed")
 
             check_default_slew()
+            if baseline and not baseline.enabled and watts is None:
+                # The local disable payload has no rate to update.
+                return self.attributes()
             requested_slew = snapshot.slew if slew_rate is None else slew_rate
-            if snapshot.site_config and snapshot.slew == 0:
+            if (
+                snapshot.site_config
+                and snapshot.slew == 0
+                and not (baseline and watts is None)
+            ):
                 # A zero portal value is not a usable write rate or evidence
                 # that an earlier rate change succeeded.
                 if allows_saved_rate and watts == (
@@ -1809,7 +2191,7 @@ class ExportLimitRuntime:
                 or (watts is not None and snapshot.enabled and snapshot.watts == watts)
             ):
                 return self.attributes()
-            if not _form_matches_snapshot(fields, snapshot):
+            if not baseline and not _form_matches_snapshot(fields, snapshot):
                 # Enphase can return a zero form default while the gateway has
                 # a positive slew rate. Preserve that rate only when every other
                 # form setting matches, then verify identity and settings again.
@@ -1825,7 +2207,9 @@ class ExportLimitRuntime:
                 if self.snapshot != snapshot:
                     fail("export_limit_changed")
                 # The read may renew the session, so acquire a fresh form token.
-                fields, form_revision = await self._read_or_reject(self._read_form())
+                fields, credential_revision = await self._read_or_reject(
+                    self._read_form()
+                )
                 if not _form_matches_snapshot(fields, snapshot, allow_zero_slew=True):
                     fail("export_limit_mismatch")
             pending: dict[str, Any] = {
@@ -1835,6 +2219,8 @@ class ExportLimitRuntime:
                 "slew": requested_slew,
                 "started": time.time(),
             }
+            if baseline:
+                pending["local_write"] = True
             # A fresh request after a local clear has independent consent, but
             # repeating the unresolved target still warrants the longer cooldown.
             if (
@@ -1870,11 +2256,22 @@ class ExportLimitRuntime:
             dispatched = False
             submitted_credentials: bytes | None = None
 
+            async def acknowledge() -> None:
+                self._submission_returned = True
+                self._acknowledged_at = datetime.fromtimestamp(
+                    time.time(), timezone.utc
+                ).isoformat()
+                await self._save_receipt(pending)
+
             def authorize() -> None:
                 nonlocal dispatched, submitted_credentials
-                self._require_enabled()
+                self._require_enabled(write=True)
+                if bool(self._local) != bool(
+                    self.coordinator.config_entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+                ):
+                    fail("export_limit_changed")
                 check_default_slew()
-                if form_revision != self._credential_revision():
+                if credential_revision != self._credential_revision():
                     fail("export_limit_changed")
                 if before_write is not None:
                     before_write()
@@ -1882,7 +2279,7 @@ class ExportLimitRuntime:
                 dispatched = True
 
             try:
-                self._require_enabled()
+                self._require_enabled(write=True)
                 # The provider's form targets the site, even when the caller
                 # omits an expected gateway. Verify both identifiers again after
                 # saving intent, even when the two reads use different providers.
@@ -1896,13 +2293,37 @@ class ExportLimitRuntime:
                     self._identity_failure("gateway_changed")
                     await self._save_display()
                     fail("export_limit_changed")
-                acknowledged = await self.coordinator.client.async_set_export_limit(
-                    fields, watts, requested_slew, before_write=authorize
-                )
+                acknowledged = False
+                if baseline and self._local:
+                    try:
+                        result = await self._local.write(
+                            self.coordinator.client,
+                            baseline,
+                            watts,
+                            requested_slew,
+                            authorize,
+                            acknowledge,
+                        )
+                    except (ServiceValidationError, GatewayWriteRejected):
+                        raise
+                    except Exception as err:
+                        await self._reject_local(self._local, err)
+                    if result is LocalWriteResult.CONFIRMED:
+                        self._record_local_confirmation(pending, self._local)
+                    elif result is LocalWriteResult.MISMATCH:
+                        self._record_local_mismatch(pending)
+                else:
+                    acknowledged = await self.coordinator.client.async_set_export_limit(
+                        fields, watts, requested_slew, before_write=authorize
+                    )
+            except GatewayWriteRejected as err:
+                await self._reject_write("export_limit_unavailable", err)
             except asyncio.CancelledError as err:
                 if dispatched:
                     response = err.__cause__
-                    if isinstance(response, UnclassifiedForbiddenResponse):
+                    if isinstance(response, GatewayWriteRejected):
+                        await self._handle_failed_submission_best_effort()
+                    elif isinstance(response, UnclassifiedForbiddenResponse):
                         self._record_rejected_write_retry(response, dispatched=True)
                         await self._handle_failed_submission_best_effort()
                     else:
@@ -1922,7 +2343,7 @@ class ExportLimitRuntime:
                 self._record_rejected_write_retry(err, dispatched=dispatched)
                 session_expired = self._session_expired(err)
                 if session_expired and (
-                    not dispatched or form_revision == self._credential_revision()
+                    not dispatched or credential_revision == self._credential_revision()
                 ):
                     await self._discard_display()
                     request_session_reauthentication(
@@ -1965,26 +2386,23 @@ class ExportLimitRuntime:
                     raise
                 self._mark_unconfirmed()
             else:
-                self.coordinator.hass.data.pop(self._submit_denied_key, None)
+                if not baseline:
+                    self.coordinator.hass.data.pop(self._submit_denied_key, None)
                 self._submission_returned = True
                 if acknowledged is True:
-                    self._acknowledged_at = datetime.fromtimestamp(
-                        time.time(), timezone.utc
-                    ).isoformat()
-                    self.pending = {**pending, "acknowledged_at": self._acknowledged_at}
-                    try:
-                        await self._store.async_save({"pending": self.pending})
-                    except Exception:
-                        # Metadata persistence cannot change the submission outcome.
-                        _LOGGER.warning(
-                            "Could not save the Export Limit acknowledgement"
-                        )
+                    await acknowledge()
+                elif pending.get("local_confirmed") or pending.get("local_mismatch"):
+                    await self._save_receipt(pending)
             finally:
                 self._prior_cleared = None
                 self._publish()
                 if self._task is not None and not self._read_error:
                     self._wake.set()
                 self._schedule()
+            if baseline:
+                # Let the poller reconcile the gateway report without delaying the caller.
+                self._wake.set()
+                return self.attributes()
             try:
                 if self._is_active():
                     await self._read()
@@ -2033,14 +2451,26 @@ class ExportLimitRuntime:
 
     async def async_wait_for_intent_transactions(self) -> None:
         """Drain shared intent work and a cancelled summary before replacement."""
+        if self._local:
+            await self._local.drain()
         if self._stopped and (summary := self._portal_summary_task) is not None:
             await asyncio.gather(summary, return_exceptions=True)
         async with self._lock:
+            await self._flush_observation()
             if self._unsent_cleanup_pending:
                 await self._handle_failed_submission_best_effort()
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
+        if self._local:
+            self._local.clear(preserve_schedule=True)
+            entry = self.coordinator.config_entry
+            if not entry.options.get(OPT_LOCAL_GATEWAY_ENABLED):
+                ir.async_delete_issue(
+                    self.coordinator.hass,
+                    DOMAIN,
+                    f"gateway_certificate_{entry.entry_id}",
+                )
         if self._readback_timer is not None:
             self._expire_readback()
         self._cancel_rejection_timer()

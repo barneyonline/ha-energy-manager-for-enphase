@@ -140,12 +140,14 @@ rules:
         - README.md
   dependency-transparency:
     status: done
-    comment: The manifest has no third-party requirements; network I/O is implemented with Home Assistant-provided aiohttp sessions.
+    comment: The manifest has no third-party requirements. HTTP uses Home Assistant-provided aiohttp sessions. Automatic gateway pairing inspects the leaf certificate over a credential-free asyncio TLS connection.
     references:
       code:
         - custom_components/enphase_ev/manifest.json
         - custom_components/enphase_ev/api.py
+        - custom_components/enphase_ev/api_client/local_gateway_surface.py
       tests:
+        - tests/components/enphase_ev/test_local_gateway.py
         - tests/components/enphase_ev/test_manifest.py
       docs:
         - README.md
@@ -380,7 +382,7 @@ rules:
         - docs/architecture.md
   discovery-update-info:
     status: n/a
-    comment: Cloud-only integration; it has no local discovery source whose network information can update existing entries.
+    comment: Optional local pairing uses the fixed envoy.local hostname. No Home Assistant discovery flow updates network addresses for existing entries.
     references:
       code:
         - custom_components/enphase_ev/manifest.json

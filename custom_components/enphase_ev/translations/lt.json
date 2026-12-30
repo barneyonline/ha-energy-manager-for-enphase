@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Išplėstinės funkcijos",
             "data": {
+              "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą",
               "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
-              "microinverter_power_enabled": "Įjungti mikroinverterių galią",
-              "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą"
+              "local_gateway_enabled": "Vietinė prieiga prie šliuzo",
+              "microinverter_power_enabled": "Įjungti mikroinverterių galią"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
               "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
-              "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
-              "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta."
+              "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą.",
+              "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta."
             }
           }
         },
         "data": {
-          "device_features": "Įrenginio funkcijos",
           "advanced_features": "Išplėstinės funkcijos",
-          "schedule_sync_enabled": "Įgalinti planuoklio palaikymą",
           "battery_schedules_enabled": "Įjungti baterijos planuoklį",
+          "device_features": "Įrenginio funkcijos",
           "directional_battery_energy_enabled": "Įjungti baterijos energijos srautus pagal kryptį",
           "directional_battery_power_enabled": "Įjungti baterijos galios srautus pagal kryptį",
-          "system_event_repair_issues": "Įgalinti sistemos įvykių taisymo pranešimus",
-          "pricing_edits_enabled": "Įjungti kainų redagavimą",
-          "weather_enabled": "Įjungti orus",
-          "nominal_voltage": "EV įkroviklio vardinė įtampa (V)",
+          "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą",
+          "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
+          "local_gateway_enabled": "Vietinė prieiga prie šliuzo",
           "microinverter_lifetime_energy_enabled": "Įjungti mikroinverterių viso veikimo energiją",
           "microinverter_power_enabled": "Įjungti mikroinverterių galią",
+          "nominal_voltage": "EV įkroviklio vardinė įtampa (V)",
+          "pricing_edits_enabled": "Įjungti kainų redagavimą",
+          "schedule_sync_enabled": "Įgalinti planuoklio palaikymą",
+          "system_event_repair_issues": "Įgalinti sistemos įvykių taisymo pranešimus",
           "vpp_events_enabled": "Įjungti VPP įvykius",
-          "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
-          "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą"
+          "weather_enabled": "Įjungti orus"
         },
         "data_description": {
-          "system_event_repair_issues": "Kuria Home Assistant taisymus aktyviems nuolatiniams Enphase pavojaus signalams. Pagal numatytuosius išjungta. Numatytoji reikšmė: Išjungta.",
-          "pricing_edits_enabled": "Tvarkyti „IQ Gateway“ elektros tarifus. Numatytoji reikšmė: Įjungta.",
-          "weather_enabled": "Gauna dabartinius vietovės orus iš „Enphase“ ir sukuria orų objektą tik tada, kai galinis taškas pasiekiamas. Numatytoji reikšmė: Išjungta.",
-          "nominal_voltage": "Tipinė kintamosios srovės maitinimo įtampa galiai įvertinti, kai tiesioginės įtampos nėra. Numatytoji reikšmė: Pagal įkroviklio telemetriją, kai ji pasiekiama; kitu atveju pagal Home Assistant regioną, su atsargine 230 V reikšme.",
-          "schedule_sync_enabled": "Tvarkykite „IQ EV Charger“ tvarkaraščius. Numatytoji reikšmė: Įjungta.",
           "battery_schedules_enabled": "Tvarkykite „IQ Battery“ tvarkaraščius. Numatytoji reikšmė: Įjungta.",
           "directional_battery_energy_enabled": "Energijos skydelyje rodomas sukauptas energijos kiekis iš tinklo ir saulės modulių į bateriją bei iš baterijos į namus ir tinklą. Pagal numatytuosius nustatymus įjungta.",
           "directional_battery_power_enabled": "Prideda keturis IQ Battery galios jutiklius vatais, rodančius įkrovimą iš tinklo ir saulės modulių bei iškrovimą į namus ir tinklą. Įverčiai yra Enphase debesijos ataskaitų intervalų vidurkiai ir gali vėluoti, palyginti su šliuzo rodmenimis. Pagal numatytuosius nustatymus išjungta.",
+          "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
+          "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
+          "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą.",
           "microinverter_lifetime_energy_enabled": "Įjungia visus kiekvieno mikroinverterio viso veikimo energijos jutiklius. Numatytoji reikšmė: Išjungta.",
           "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
+          "nominal_voltage": "Tipinė kintamosios srovės maitinimo įtampa galiai įvertinti, kai tiesioginės įtampos nėra. Numatytoji reikšmė: Pagal įkroviklio telemetriją, kai ji pasiekiama; kitu atveju pagal Home Assistant regioną, su atsargine 230 V reikšme.",
+          "pricing_edits_enabled": "Tvarkyti „IQ Gateway“ elektros tarifus. Numatytoji reikšmė: Įjungta.",
+          "schedule_sync_enabled": "Tvarkykite „IQ EV Charger“ tvarkaraščius. Numatytoji reikšmė: Įjungta.",
+          "system_event_repair_issues": "Kuria Home Assistant taisymus aktyviems nuolatiniams Enphase pavojaus signalams. Pagal numatytuosius išjungta. Numatytoji reikšmė: Išjungta.",
           "vpp_events_enabled": "Gauna VPP/ELRP tvarkaraščius iš „Enphase“ ir kuria įvykių esybes tik užregistruotoms vietoms. Pagal numatytuosius nustatymus išjungta. Numatytoji reikšmė: Išjungta.",
-          "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
-          "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta."
+          "weather_enabled": "Gauna dabartinius vietovės orus iš „Enphase“ ir sukuria orų objektą tik tada, kai galinis taškas pasiekiamas. Numatytoji reikšmė: Išjungta."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Užklausos būsena",
             "state": {
-              "idle": "Nėra",
-              "pending": "Laukiama patvirtinimo",
               "confirmed": "Konfigūracija patvirtinta",
-              "unconfirmed": "Nepatvirtinta",
-              "rejected": "Atmesta"
+              "idle": "Nėra",
+              "local_confirmed": "Šliuzas patvirtino, laukiama „Enlighten“",
+              "pending": "Laukiama patvirtinimo",
+              "rejected": "Atmesta",
+              "unconfirmed": "Nepatvirtinta"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Aktyvus didelio poveikio Enphase sistemos įvykis",
       "description": "Vietoje {site_id} yra aktyvus {severity} įvykis, veikiantis {device_type}, pirmą kartą praneštas {event_date}. Išsamią informaciją ir rekomenduojamą veiksmą rasite Enlighten. Šis taisymas automatiškai pašalinamas, kai Enphase praneša, kad įvykis išspręstas."
     },
+    "export_limit_cloud_sync": {
+      "title": "Šliuzas patvirtino, laukiama „Enlighten“",
+      "description": "„IQ Gateway“ patvirtino {requested}. „Enlighten“ rodo {reported}. Tikrinimas tęsiamas pakartotinai nesiunčiant komandos. (— = Išjungta, ? = Nežinoma)"
+    },
     "export_limit_pending": {
       "title": "Eksporto ribos pakeitimas nepatvirtintas",
-      "description": "Pakeitimas nepatvirtintas po {pending_timeout_minutes} minučių. Tikrinimas tęsiamas. Patikrinkite šliuzo nustatymus. Įrašymas automatiškai nekartojamas. Prašyta {requested}, pranešta {reported}. (— = Išjungta, ? = Nežinoma) Atnaujinkite, bandykite dar kartą arba naudokite “Išvalyti nepatvirtintą eksporto ribos užklausą”. Išvalomas tik vietinis stebėjimas. Enphase gali pritaikyti pakeitimą vėliau."
+      "description": "Pakeitimas nepatvirtintas po {pending_timeout_minutes} minučių. Tikrinimas tęsiamas. Patikrinkite šliuzo nustatymus. Įrašymas automatiškai nekartojamas. Prašyta {requested}, pranešta {reported}. (— = Išjungta, ? = Nežinoma) Atnaujinkite arba naudokite “Išvalyti nepatvirtintą eksporto ribos užklausą”. Išvalomas tik vietinis stebėjimas. Enphase gali pritaikyti pakeitimą vėliau."
     },
     "evse_status_unavailable": {
       "title": "Įkroviklio būsena nepasiekiama",
       "description": "Objekto {site_id} įkroviklio būsena grąžino HTTP {status}. Įkroviklio rodmenys ir valdymas nepasiekiami, kol bus gauta nauja būsena. Kitas bandymas: {next_retry}. Kiti galiniai taškai toliau apklausiami nepriklausomai."
+    },
+    "gateway_certificate": {
+      "title": "Pasikeitė šliuzo sertifikatas",
+      "description": "Nuskaitymas sustabdytas. Prieš išjungdami ir vėl įjungdami parinktį patikrinkite pakeitimą."
     },
     "storm_guard_stuck_profile": {
       "title": "Atmetus „Storm Guard“ įspėjimą, akumuliatoriaus profilis, regis, užstrigo",

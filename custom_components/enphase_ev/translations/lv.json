@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Papildu funkcijas",
             "data": {
+              "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību",
               "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
-              "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu",
-              "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību"
+              "local_gateway_enabled": "Lokāla piekļuve vārtejai",
+              "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
               "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
-              "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
-              "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts."
+              "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju.",
+              "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts."
             }
           }
         },
         "data": {
-          "device_features": "Ierīču funkcijas",
           "advanced_features": "Papildu funkcijas",
-          "schedule_sync_enabled": "Iespējot plānotāja atbalstu",
           "battery_schedules_enabled": "Iespējot akumulatora plānotāju",
+          "device_features": "Ierīču funkcijas",
           "directional_battery_energy_enabled": "Iespējot akumulatora enerģijas uzskaiti pa virzieniem",
           "directional_battery_power_enabled": "Iespējot akumulatora jaudas uzskaiti pa virzieniem",
-          "system_event_repair_issues": "Iespējot sistēmas notikumu labošanas paziņojumus",
-          "pricing_edits_enabled": "Iespējot cenu rediģēšanu",
-          "weather_enabled": "Iespējot laikapstākļus",
-          "nominal_voltage": "EV lādētāja nominālais spriegums (V)",
+          "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību",
+          "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
+          "local_gateway_enabled": "Lokāla piekļuve vārtejai",
           "microinverter_lifetime_energy_enabled": "Iespējot mikroinvertoru kopējo enerģiju",
           "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu",
+          "nominal_voltage": "EV lādētāja nominālais spriegums (V)",
+          "pricing_edits_enabled": "Iespējot cenu rediģēšanu",
+          "schedule_sync_enabled": "Iespējot plānotāja atbalstu",
+          "system_event_repair_issues": "Iespējot sistēmas notikumu labošanas paziņojumus",
           "vpp_events_enabled": "Iespējot VPP notikumus",
-          "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
-          "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību"
+          "weather_enabled": "Iespējot laikapstākļus"
         },
         "data_description": {
-          "system_event_repair_issues": "Izveido Home Assistant labojumus aktīviem Enphase pastāvīgajiem trauksmes signāliem. Pēc noklusējuma izslēgts. Noklusējums: Izslēgts.",
-          "pricing_edits_enabled": "Pārvaldīt IQ Gateway elektroenerģijas tarifus. Noklusējums: Ieslēgts.",
-          "weather_enabled": "Iegūst pašreizējos vietas laikapstākļus no Enphase un izveido laikapstākļu entītiju tikai tad, ja galapunkts ir pieejams. Noklusējums: Izslēgts.",
-          "nominal_voltage": "Tipisks maiņstrāvas padeves spriegums jaudas novērtēšanai, ja aktuālais spriegums nav pieejams. Noklusējums: No lādētāja telemetrijas, ja tā ir pieejama; citādi atbilstoši Home Assistant reģionam, ar rezerves vērtību 230 V.",
-          "schedule_sync_enabled": "Pārvaldiet IQ EV Charger grafikus. Noklusējums: Ieslēgts.",
           "battery_schedules_enabled": "Pārvaldiet IQ Battery grafikus. Noklusējums: Ieslēgts.",
           "directional_battery_energy_enabled": "Enerģijas panelī rāda uzkrātos enerģijas kopapjomus no elektrotīkla un saules paneļiem uz akumulatoru un no akumulatora uz mājokli un elektrotīklu. Pēc noklusējuma iespējots.",
           "directional_battery_power_enabled": "Pievieno četrus IQ Battery jaudas sensorus vatos, kas rāda uzlādi no elektrotīkla un saules paneļiem un izlādi uz mājokli un elektrotīklu. Aplēses ir Enphase mākoņa pārskatu intervālu vidējās vērtības un var aizkavēties salīdzinājumā ar vārtejas rādījumiem. Pēc noklusējuma izslēgts.",
+          "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
+          "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
+          "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju.",
           "microinverter_lifetime_energy_enabled": "Iespējo visus katra mikroinvertora kopējās enerģijas sensorus. Noklusējums: Izslēgts.",
           "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
+          "nominal_voltage": "Tipisks maiņstrāvas padeves spriegums jaudas novērtēšanai, ja aktuālais spriegums nav pieejams. Noklusējums: No lādētāja telemetrijas, ja tā ir pieejama; citādi atbilstoši Home Assistant reģionam, ar rezerves vērtību 230 V.",
+          "pricing_edits_enabled": "Pārvaldīt IQ Gateway elektroenerģijas tarifus. Noklusējums: Ieslēgts.",
+          "schedule_sync_enabled": "Pārvaldiet IQ EV Charger grafikus. Noklusējums: Ieslēgts.",
+          "system_event_repair_issues": "Izveido Home Assistant labojumus aktīviem Enphase pastāvīgajiem trauksmes signāliem. Pēc noklusējuma izslēgts. Noklusējums: Izslēgts.",
           "vpp_events_enabled": "Iegūst VPP/ELRP grafikus no Enphase un izveido notikumu entītijas tikai reģistrētām vietām. Pēc noklusējuma izslēgts. Noklusējums: Izslēgts.",
-          "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
-          "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts."
+          "weather_enabled": "Iegūst pašreizējos vietas laikapstākļus no Enphase un izveido laikapstākļu entītiju tikai tad, ja galapunkts ir pieejams. Noklusējums: Izslēgts."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Pieprasījuma statuss",
             "state": {
-              "idle": "Nav",
-              "pending": "Gaida apstiprinājumu",
               "confirmed": "Konfigurācija apstiprināta",
-              "unconfirmed": "Neapstiprināts",
-              "rejected": "Noraidīts"
+              "idle": "Nav",
+              "local_confirmed": "Vārteja apstiprināja, gaida Enlighten",
+              "pending": "Gaida apstiprinājumu",
+              "rejected": "Noraidīts",
+              "unconfirmed": "Neapstiprināts"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Aktīvs augstas ietekmes Enphase sistēmas notikums",
       "description": "Vietā {site_id} ir aktīvs {severity} notikums, kas ietekmē {device_type} un pirmoreiz ziņots {event_date}. Informāciju un ieteicamo rīcību skatiet Enlighten. Šis labojums tiek automātiski noņemts, kad Enphase ziņo, ka notikums ir atrisināts."
     },
+    "export_limit_cloud_sync": {
+      "title": "Vārteja apstiprināja, gaida Enlighten",
+      "description": "IQ Gateway apstiprināja {requested}. Enlighten rāda {reported}. Pārbaudes turpinās, atkārtoti nesūtot komandu. (— = Atspējots, ? = Nezināms)"
+    },
     "export_limit_pending": {
       "title": "Eksporta ierobežojuma izmaiņa nav apstiprināta",
-      "description": "Izmaiņa nav apstiprināta pēc {pending_timeout_minutes} minūtēm. Pārbaudes turpinās. Pārbaudiet vārtejas iestatījumus. Ierakstīšana netiks automātiski atkārtota. Pieprasīts {requested}, ziņots {reported}. (— = Atspējots, ? = Nezināms) Atsvaidziniet, mēģiniet vēlreiz vai izmantojiet “Notīrīt neapstiprinātu eksporta ierobežojuma pieprasījumu”. Tiek notīrīta tikai vietējā izsekošana. Enphase joprojām var piemērot izmaiņas vēlāk."
+      "description": "Izmaiņa nav apstiprināta pēc {pending_timeout_minutes} minūtēm. Pārbaudes turpinās. Pārbaudiet vārtejas iestatījumus. Ierakstīšana netiks automātiski atkārtota. Pieprasīts {requested}, ziņots {reported}. (— = Atspējots, ? = Nezināms) Atsvaidziniet vai izmantojiet “Notīrīt neapstiprinātu eksporta ierobežojuma pieprasījumu”. Tiek notīrīta tikai vietējā izsekošana. Enphase joprojām var piemērot izmaiņas vēlāk."
     },
     "evse_status_unavailable": {
       "title": "Lādētāja statuss nav pieejams",
       "description": "Objekta {site_id} lādētāja statuss atgrieza HTTP {status}. Rādījumi un vadība nav pieejami, līdz tiek saņemts aktuāls statuss. Nākamais mēģinājums: {next_retry}. Pārējo galapunktu aptauja turpinās neatkarīgi."
+    },
+    "gateway_certificate": {
+      "title": "Mainīts vārtejas sertifikāts",
+      "description": "Nolasīšana apturēta. Pirms opcijas izslēgšanas un atkārtotas ieslēgšanas pārbaudiet izmaiņas."
     },
     "storm_guard_stuck_profile": {
       "title": "Šķiet, ka akumulatora profils ir iestrēdzis pēc atteikšanās no Storm Guard brīdinājuma",

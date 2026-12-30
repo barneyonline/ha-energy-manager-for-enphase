@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Speciális funkciók",
             "data": {
+              "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése",
               "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
-              "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése",
-              "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése"
+              "local_gateway_enabled": "Helyi hozzáférés az átjáróhoz",
+              "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése"
             },
             "data_description": {
+              "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
               "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
-              "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
-              "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva."
+              "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek.",
+              "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva."
             }
           }
         },
         "data": {
-          "device_features": "Eszközfunkciók",
           "advanced_features": "Speciális funkciók",
-          "schedule_sync_enabled": "Ütemező támogatás engedélyezése",
           "battery_schedules_enabled": "Az akkumulátor ütemező engedélyezése",
+          "device_features": "Eszközfunkciók",
           "directional_battery_energy_enabled": "Akkumulátor-energia megjelenítése irány szerint",
           "directional_battery_power_enabled": "Akkumulátor-teljesítmény megjelenítése irány szerint",
-          "system_event_repair_issues": "Rendszeresemény-javítási értesítések engedélyezése",
-          "pricing_edits_enabled": "Árak szerkesztésének engedélyezése",
-          "weather_enabled": "Időjárás engedélyezése",
-          "nominal_voltage": "EV-töltő névleges feszültsége (V)",
+          "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése",
+          "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
+          "local_gateway_enabled": "Helyi hozzáférés az átjáróhoz",
           "microinverter_lifetime_energy_enabled": "Mikroinverterek teljes élettartam-energiájának engedélyezése",
           "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése",
+          "nominal_voltage": "EV-töltő névleges feszültsége (V)",
+          "pricing_edits_enabled": "Árak szerkesztésének engedélyezése",
+          "schedule_sync_enabled": "Ütemező támogatás engedélyezése",
+          "system_event_repair_issues": "Rendszeresemény-javítási értesítések engedélyezése",
           "vpp_events_enabled": "VPP-események engedélyezése",
-          "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
-          "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése"
+          "weather_enabled": "Időjárás engedélyezése"
         },
         "data_description": {
-          "system_event_repair_issues": "Home Assistant javításokat hoz létre az aktív Enphase állandó riasztásokhoz. Alapértelmezés szerint kikapcsolva. Alapértelmezés: Kikapcsolva.",
-          "pricing_edits_enabled": "Az IQ Gateway villamosenergia-díjainak kezelése. Alapértelmezés: Bekapcsolva.",
-          "weather_enabled": "Lekéri a helyszín aktuális időjárását az Enphase-től, és csak akkor hoz létre időjárás-entitást, ha a végpont elérhető. Alapértelmezés: Kikapcsolva.",
-          "nominal_voltage": "A teljesítmény becsléséhez használt tipikus váltóáramú tápfeszültség, ha nincs élő feszültségadat. Alapértelmezés: A töltő telemetriájából, ha elérhető; egyébként a Home Assistant régiója alapján, 230 V tartalékértékkel.",
-          "schedule_sync_enabled": "Az IQ EV Charger ütemezéseinek kezelése. Alapértelmezés: Bekapcsolva.",
           "battery_schedules_enabled": "Az IQ Battery ütemezéseinek kezelése. Alapértelmezés: Bekapcsolva.",
           "directional_battery_energy_enabled": "Az Energia irányítópulton megjeleníti a hálózatból és a napelemekből az akkumulátorba, illetve az akkumulátorból az otthonba és a hálózatba jutó összesített energiát. Alapértelmezetten engedélyezve.",
           "directional_battery_power_enabled": "Négy, wattban mérő IQ Battery teljesítményérzékelőt ad hozzá a hálózatról és a napelemekről történő töltéshez, valamint az otthon és a hálózat felé történő kisütéshez. A becslések az Enphase felhő jelentési időszakainak átlagai, és késhetnek az átjáró méréseihez képest. Alapértelmezetten kikapcsolva.",
+          "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
+          "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
+          "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek.",
           "microinverter_lifetime_energy_enabled": "Engedélyezi az összes mikroinverterenkénti élettartamenergia-érzékelőt. Alapértelmezés: Kikapcsolva.",
           "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
+          "nominal_voltage": "A teljesítmény becsléséhez használt tipikus váltóáramú tápfeszültség, ha nincs élő feszültségadat. Alapértelmezés: A töltő telemetriájából, ha elérhető; egyébként a Home Assistant régiója alapján, 230 V tartalékértékkel.",
+          "pricing_edits_enabled": "Az IQ Gateway villamosenergia-díjainak kezelése. Alapértelmezés: Bekapcsolva.",
+          "schedule_sync_enabled": "Az IQ EV Charger ütemezéseinek kezelése. Alapértelmezés: Bekapcsolva.",
+          "system_event_repair_issues": "Home Assistant javításokat hoz létre az aktív Enphase állandó riasztásokhoz. Alapértelmezés szerint kikapcsolva. Alapértelmezés: Kikapcsolva.",
           "vpp_events_enabled": "Lekéri a VPP/ELRP ütemezéseket az Enphase-től, és csak a részt vevő helyszínekhez hoz létre eseményentitásokat. Alapértelmezés szerint kikapcsolva. Alapértelmezés: Kikapcsolva.",
-          "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
-          "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva."
+          "weather_enabled": "Lekéri a helyszín aktuális időjárását az Enphase-től, és csak akkor hoz létre időjárás-entitást, ha a végpont elérhető. Alapértelmezés: Kikapcsolva."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Kérés állapota",
             "state": {
-              "idle": "Nincs",
-              "pending": "Megerősítésre vár",
               "confirmed": "Konfiguráció megerősítve",
-              "unconfirmed": "Nem megerősített",
-              "rejected": "Elutasítva"
+              "idle": "Nincs",
+              "local_confirmed": "Az átjáró megerősítette, várakozás az Enlightenre",
+              "pending": "Megerősítésre vár",
+              "rejected": "Elutasítva",
+              "unconfirmed": "Nem megerősített"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Aktív, nagy hatású Enphase rendszeresemény",
       "description": "A(z) {site_id} helyszínen aktív {severity} esemény érinti ezt: {device_type}; első jelentése: {event_date}. A részletekért és a javasolt műveletért tekintse meg az Enlightent. Ez a javítás automatikusan eltűnik, amikor az Enphase megoldottként jelenti az eseményt."
     },
+    "export_limit_cloud_sync": {
+      "title": "Az átjáró megerősítette, várakozás az Enlightenre",
+      "description": "Az IQ Gateway megerősítette a következő értéket: {requested}. Az Enlighten által jelzett érték: {reported}. Az ellenőrzés a parancs újbóli elküldése nélkül folytatódik. (— = Letiltva, ? = Ismeretlen)"
+    },
     "export_limit_pending": {
       "title": "A betáplálási korlát módosítása nincs megerősítve",
-      "description": "A módosítás {pending_timeout_minutes} perc után sincs megerősítve. Az ellenőrzések folytatódnak. Ellenőrizze az átjáró beállításait. Az írás nem ismétlődik meg automatikusan. Kért érték {requested}, jelentett érték {reported}. (— = Letiltva, ? = Ismeretlen) Frissítsen, próbálja újra vagy válassza ezt a műveletet “Nem megerősített betáplálási korlát kérésének törlése”. Csak a helyi nyomon követés szűnik meg. Az Enphase később még alkalmazhatja a módosítást."
+      "description": "A módosítás {pending_timeout_minutes} perc után sincs megerősítve. Az ellenőrzések folytatódnak. Ellenőrizze az átjáró beállításait. Az írás nem ismétlődik meg automatikusan. Kért érték {requested}, jelentett érték {reported}. (— = Letiltva, ? = Ismeretlen) Frissítsen vagy válassza ezt a műveletet “Nem megerősített betáplálási korlát kérésének törlése”. Csak a helyi nyomon követés szűnik meg. Az Enphase később még alkalmazhatja a módosítást."
     },
     "evse_status_unavailable": {
       "title": "A töltő állapota nem érhető el",
       "description": "A(z) {site_id} helyszín töltőállapota HTTP {status} választ adott. A töltő adatai és vezérlése nem érhetők el a friss állapot visszatéréséig. Következő próbálkozás: {next_retry}. A többi végpont lekérdezése egymástól függetlenül folytatódik."
+    },
+    "gateway_certificate": {
+      "title": "Az átjáró tanúsítványa megváltozott",
+      "description": "Az olvasás leállt. Ellenőrizze a változást a beállítás ki- és visszakapcsolása előtt."
     },
     "storm_guard_stuck_profile": {
       "title": "Úgy tűnik, az akkumulátorprofil beragadt egy Storm Guard-riasztás elutasítása után",

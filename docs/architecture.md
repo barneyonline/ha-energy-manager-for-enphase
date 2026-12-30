@@ -180,12 +180,13 @@ The default-off VPP Events device feature is one of those topology options. Its
 reload clears the VPP cache before optional warmup so disabling the feature cannot
 publish preserved event state or make requests to the VPP service.
 Export Limit controls are a default-off topology option. Toggling them reloads
-the entry to start or stop the dedicated PEL runtime and reconcile its entities.
+the entry to reconcile the dedicated PEL runtime and its entities. Local gateway
+access also keeps the runtime active for read-only comparison.
 The runtime persists pending intent, never form tokens, and resumes readback
 after reload. It polls at the configured fast interval for ten minutes after a
 write, then at the standard interval; an unconfirmed-request repair survives
 reload and is cleared on matching readback, disabling the feature or entry removal.
-Polling, write preparation and confirmation all use Activation v5
+Cloud polling, write preparation and cloud confirmation use Activation v5
 `system_config` with a separate OAuth token. The integration reads the
 export target from `pel_settings_config.data` and requires one gateway
 serial in `site_pel_settings_config` matching current dashboard inventory.
@@ -199,9 +200,9 @@ changes. Temporary network and server errors during Activation authentication
 retain retry information and allow the same bounded stale display as other
 temporary read failures.
 
-A zero slew rate
-can support display but cannot confirm a positive pending rate. Changes
-then require an explicit positive rate or a saved default. With a saved
+A zero cloud slew rate can support display but cannot independently verify
+a positive pending rate. Cloud writes then require an explicit positive rate
+or a saved default. Local writes can preserve a verified positive gateway rate. With a saved
 default, `slew_rate` exposes the effective rate for control clients while
 `reported_slew_rate` retains the API zero for active limits. The compact
 disabled response contains only `enable: false`, so the reported rate
@@ -210,8 +211,8 @@ saved source and mark the rate unverified. A target-only request using
 that default can settle on fresh, matching gateway identity and target
 feedback while the default is unchanged. Retries retain that distinction.
 Explicit rate changes and requests originating on the legacy path still
-require a matching reported rate. Preparation and submission check the
-actual editable Enlighten form. The integration submits the native form
+require a matching reported rate. For cloud writes, preparation and submission
+check the actual editable Enlighten form. The integration submits the native form
 once by POST with `_method=put`, using the form token and session cookies.
 It neither follows redirects nor replays the write. Only a matching
 configuration read can confirm the request. Enphase decides permission on submission
@@ -280,12 +281,14 @@ The admin actions `set_export_limit` and `disable_export_limit` accept an option
 `retry_pending_at` matching the sensor’s exact UTC `pending_requested_at`. Under
 the entry lock the runtime checks the ten-minute observation window, cooldown,
 action and watts. It reads fresh settings and the active gateway. A late match
-confirms the original without another submission. Otherwise the gateway and
-effective slew must match the pending request. For a target-only request
+confirms the original without another submission. A retry requires the same
+gateway and write path. Local retries reuse the original requested rate and
+require a matching active rate on device readback. For cloud retries, the
+effective slew must match the pending request. For a cloud target-only request
 with a zero site configuration rate, the unchanged saved default can satisfy
 this check. Only retries that continue to use the saved default for a target-only
 request can confirm without a reported rate.
-Normal form and submission checks still apply. The runtime saves `retry_of`
+Cloud retries still require form and submission checks. The runtime saves `retry_of`
 with the new pending timestamp before sending. Each reservation invalidates
 the previous timestamp and starts
 a new ten-minute observation window. Retry reservations block further writes for
@@ -325,7 +328,7 @@ and nonzero limits: 0 W requests no grid export, and a positive value sets the
 maximum permitted export power. Both proceed through the same confirmation step.
 The menu shows the pending request’s wattage or Disabled while a request remains,
 and None when it has been cleared, regardless of the last request status.
-All Export Limit writes automatically reconcile an installer form's zero slew-rate
+Cloud Export Limit writes automatically reconcile an installer form's zero slew-rate
 default when every other form setting matches fresh gateway readback and the
 requested rate preserves the gateway's positive slew rate. Before submitting,
 the shared runtime resolves the current gateway identity, verifies the snapshot
@@ -439,9 +442,114 @@ charger roster is authoritative after reload. Other families wait for their own
 inventory confirmation. A failed charger cleanup retries on a subsequent
 coordinator publication with renewed ownership and membership checks.
 
+### Local gateway export control
+
+Enable **Configure → Features → Advanced Features → Local gateway access**
+and save. This switch is off by default. Home Assistant must resolve
+`envoy.local` on a trusted network with one active IQ Gateway for the site.
+
+| Local gateway access | Export Limit Controls | Behaviour |
+| --- | --- | --- |
+| Off | Off | Export monitoring and controls are off |
+| Off | On | Existing cloud reads and writes |
+| On | Off | Compare local and cloud settings, with no write access |
+| On | On | Send export changes directly to the paired gateway and check Enlighten for synchronisation |
+
+After a verified cloud read, the integration automatically checks the
+certificate validity dates and compares the serial in the certificate
+and local device information with the Enlighten inventory. It saves the
+first matching certificate fingerprint before requesting an owner token.
+There is no pairing prompt. This is trust on first use. A device on an
+untrusted network could impersonate the gateway by copying its serial.
+If discovery fails, the integration retries on a later eligible read.
+
+Inspect **Export Limit** in Developer Tools → States. A successful
+observation shows `matched` or `different` for the enabled state and
+absolute wattage, the gateway's own `slew_rate`, a separate
+`slew_rate_matches` flag and a Unix timestamp in `sampled_at`. A disabled
+gateway returns null watts and rate. A zero rate reported by the cloud
+can differ from the local rate even when both report zero export.
+`checking` means a comparison is outstanding. For `unavailable`, check
+name resolution, network connectivity, account access and gateway
+support. For `certificate_mismatch`, verify the device before pairing again.
+
+A changed certificate blocks local reads and raises a Home Assistant
+Repairs warning. Turning off **Local gateway access** and saving forgets
+the certificate without changing the export limit. Verify any replacement
+independently before turning the option back on.
+
+Background comparisons run outside the cloud request lock at most once
+per minute for the same credentials and gateway. Writes use the existing
+selector, services and confirmation flow. They require a fresh cloud
+inventory and a matching local target. A cloud slew rate of zero is a
+placeholder. The gateway's positive rate can be preserved when no rate
+is supplied. Unknown settings formats and conflicting targets block writes.
+
+The runtime reserves the request before sending one pinned
+`POST /ivp/ss/dpel`. It rechecks device identity, credentials and the
+local baseline before dispatch. A fresh GET must match the requested
+enable state, watts and active slew rate. If the first read still has
+the old settings, the integration reads again after one second.
+A lost response never triggers another POST.
+
+The Export Limit sensor shows the verified gateway value immediately,
+with `request_status: local_confirmed`, `readback_source: local_gateway`
+and `cloud_sync_status: pending`. The outstanding request prevents
+duplicate writes while the gateway reports its settings to Enphase.
+The existing poller checks Enlighten in the background. When the cloud
+target matches, the reservation clears and the status becomes
+`confirmed`. A cloud rate of zero cannot verify the rate independently.
+If the cloud falls behind, synchronisation becomes `unconfirmed` and
+the integration continues checking. It never sends a second command
+through Enlighten. Configuration readback alone cannot establish
+whether surplus production was curtailed.
+
+The reader pins HTTPS for both `GET /info.xml` and `GET /ivp/ss/dpel`.
+It matches the local serial against the verified cloud inventory before
+asking Enlighten for an owner token using `GET /entrez-auth-token` with
+`serial_num`. Only the fixed cloud origin receives the session cookie.
+The local gateway receives only the serial-bound bearer credential on
+the settings request. Redirects and environment proxies are disabled.
+The reader checks the ES256 token format, owner role, serial and expiry.
+The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
+one hour of expiry. Access denial invalidates it. Issuance attempts are
+separated by at least five minutes and respect longer provider delays.
+A reload or changed credential revision invalidates the cached token.
+
+#### Local recovery and diagnostics
+
+A transient renewal failure leaves a previously verified owner credential
+usable for the same gateway until its last 60 seconds. Missing, malformed,
+expired or rejected credentials cannot authorise a new request. If a gateway
+rejects cached access, the reader can renew once and repeat the settings
+GET when issuance is allowed. A rejection of newly issued access stops
+that attempt. The integration never replays a POST to recover access.
+
+Failed background comparisons wait at least 60, 120, 240 and then 300
+seconds between attempts. The next eligible cloud poll starts the read.
+Longer provider delays take precedence. A successful observation resets
+the failure count. A pending local write can be recovered after a lost
+response or restart by observing the same gateway, requested target and
+active slew rate. The local confirmation time remains separate from a
+submission acknowledgement. The existing cloud poller settles the request.
+
+Download integration diagnostics and inspect
+`coordinator.export_limit.local_health` for the last failure stage,
+consecutive failures, next eligible check, renewal status and cooldown,
+remaining owner access, most recent write outcome and cloud sync status.
+Times are Unix seconds and durations are in seconds. A `confirmed_late`
+outcome means a later read matched the request. It cannot establish which
+client changed the device. Health data excludes raw exception messages,
+gateway identifiers, certificate fingerprints, cookies and tokens.
+
 ## Endpoint retry persistence
 
-For each endpoint family with a backoff schedule, the entry discovery snapshot
+Local gateway access uses a separate per-entry store for the observation
+failure count, next comparison, owner issuance cooldown and device deadline.
+These delays survive reloads, including after denied access. No credentials,
+device identifiers, raw errors or HTTP response bodies are saved there.
+
+For cloud discovery endpoint families with backoff, the entry discovery snapshot
 stores the UTC retry deadline, failure count, support state and HTTP status
 (429 or 5xx) or a transport marker for timeouts and client connection errors.
 Setup converts unexpired deadlines to monotonic waits and keeps the failure

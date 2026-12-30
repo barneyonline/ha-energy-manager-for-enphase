@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Funcții avansate",
             "data": {
+              "export_limit_controls_enabled": "Activați comenzile pentru limita de injecție",
               "grid_profile_controls_enabled": "Activează comenzile profilului de rețea pentru instalator",
-              "microinverter_power_enabled": "Activează puterea microinvertoarelor",
-              "export_limit_controls_enabled": "Activați comenzile pentru limita de injecție"
+              "local_gateway_enabled": "Acces local la gateway",
+              "microinverter_power_enabled": "Activează puterea microinvertoarelor"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat.",
               "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
-              "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat.",
-              "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat."
+              "local_gateway_enabled": "Acordă automat încredere primului IQ Gateway corespunzător din rețea și citește limita de export. Dezactivarea șterge certificatul. Când controlul limitei de export este activ, modificările sunt trimise direct la gateway.",
+              "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat."
             }
           }
         },
         "data": {
-          "device_features": "Funcții ale dispozitivului",
           "advanced_features": "Funcții avansate",
-          "schedule_sync_enabled": "Activați asistența pentru programator",
           "battery_schedules_enabled": "Activați planificatorul bateriei",
+          "device_features": "Funcții ale dispozitivului",
           "directional_battery_energy_enabled": "Activează energia bateriei pe direcții",
           "directional_battery_power_enabled": "Activează puterea bateriei pe direcții",
-          "system_event_repair_issues": "Activează notificările de reparație pentru evenimentele sistemului",
-          "pricing_edits_enabled": "Activează editarea prețurilor",
-          "weather_enabled": "Activează vremea",
-          "nominal_voltage": "Tensiunea nominală a încărcătorului EV (V)",
+          "export_limit_controls_enabled": "Activați comenzile pentru limita de injecție",
+          "grid_profile_controls_enabled": "Activează comenzile profilului de rețea pentru instalator",
+          "local_gateway_enabled": "Acces local la gateway",
           "microinverter_lifetime_energy_enabled": "Activează energia totală a microinvertoarelor",
           "microinverter_power_enabled": "Activează puterea microinvertoarelor",
+          "nominal_voltage": "Tensiunea nominală a încărcătorului EV (V)",
+          "pricing_edits_enabled": "Activează editarea prețurilor",
+          "schedule_sync_enabled": "Activați asistența pentru programator",
+          "system_event_repair_issues": "Activează notificările de reparație pentru evenimentele sistemului",
           "vpp_events_enabled": "Activează evenimentele VPP",
-          "grid_profile_controls_enabled": "Activează comenzile profilului de rețea pentru instalator",
-          "export_limit_controls_enabled": "Activați comenzile pentru limita de injecție"
+          "weather_enabled": "Activează vremea"
         },
         "data_description": {
-          "system_event_repair_issues": "Creează reparații Home Assistant pentru alarmele Enphase permanente active. Dezactivat implicit. Implicit: Dezactivat.",
-          "pricing_edits_enabled": "Gestionează tarifele de electricitate IQ Gateway. Implicit: Activat.",
-          "weather_enabled": "Preia vremea curentă a locației de la Enphase și creează o entitate meteo numai când punctul final este disponibil. Implicit: Dezactivat.",
-          "nominal_voltage": "Tensiunea tipică de alimentare CA folosită pentru estimarea puterii când tensiunea în timp real nu este disponibilă. Implicit: Din telemetria încărcătorului, când este disponibilă; altfel în funcție de regiunea Home Assistant, cu o valoare de rezervă de 230 V.",
-          "schedule_sync_enabled": "Gestionați programele IQ EV Charger. Implicit: Activat.",
           "battery_schedules_enabled": "Gestionați programele IQ Battery. Implicit: Activat.",
           "directional_battery_energy_enabled": "Afișează în panoul Energie totalurile cumulate de la rețea și panourile solare către baterie și de la baterie către locuință și rețea. Activat implicit.",
           "directional_battery_power_enabled": "Adaugă patru senzori de putere pentru IQ Battery în wați, pentru încărcarea de la rețea și panourile solare și descărcarea către locuință și rețea. Estimările sunt medii pe intervalele de raportare din cloudul Enphase și pot avea întârzieri față de citirile gateway-ului. Dezactivat implicit.",
+          "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat.",
+          "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
+          "local_gateway_enabled": "Acordă automat încredere primului IQ Gateway corespunzător din rețea și citește limita de export. Dezactivarea șterge certificatul. Când controlul limitei de export este activ, modificările sunt trimise direct la gateway.",
           "microinverter_lifetime_energy_enabled": "Activează toți senzorii de energie totală pentru fiecare microinvertor. Implicit: Dezactivat.",
           "microinverter_power_enabled": "Activează toți senzorii de putere pentru fiecare microinvertor când telemetria instalatorului este disponibilă. Necesită acces de instalator. Implicit: Dezactivat.",
+          "nominal_voltage": "Tensiunea tipică de alimentare CA folosită pentru estimarea puterii când tensiunea în timp real nu este disponibilă. Implicit: Din telemetria încărcătorului, când este disponibilă; altfel în funcție de regiunea Home Assistant, cu o valoare de rezervă de 230 V.",
+          "pricing_edits_enabled": "Gestionează tarifele de electricitate IQ Gateway. Implicit: Activat.",
+          "schedule_sync_enabled": "Gestionați programele IQ EV Charger. Implicit: Activat.",
+          "system_event_repair_issues": "Creează reparații Home Assistant pentru alarmele Enphase permanente active. Dezactivat implicit. Implicit: Dezactivat.",
           "vpp_events_enabled": "Preia programările VPP/ELRP de la Enphase și creează entități de eveniment numai pentru locațiile înscrise. Dezactivat în mod implicit. Implicit: Dezactivat.",
-          "grid_profile_controls_enabled": "Răsfoiți și aplicați profiluri de rețea. Implicit: Dezactivat.",
-          "export_limit_controls_enabled": "Configurați limitele de injecție ale sistemului. Implicit: Dezactivat."
+          "weather_enabled": "Preia vremea curentă a locației de la Enphase și creează o entitate meteo numai când punctul final este disponibil. Implicit: Dezactivat."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Starea solicitării",
             "state": {
-              "idle": "Niciuna",
-              "pending": "În așteptarea confirmării",
               "confirmed": "Configurație confirmată",
-              "unconfirmed": "Neconfirmat",
-              "rejected": "Respins"
+              "idle": "Niciuna",
+              "local_confirmed": "Confirmat de gateway, se așteaptă Enlighten",
+              "pending": "În așteptarea confirmării",
+              "rejected": "Respins",
+              "unconfirmed": "Neconfirmat"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Eveniment de sistem Enphase cu impact ridicat activ",
       "description": "Instalația {site_id} are un eveniment {severity} activ care afectează {device_type}, raportat prima dată la {event_date}. Consultați Enlighten pentru detalii și acțiunea recomandată. Această reparație se elimină automat când Enphase raportează că evenimentul este rezolvat."
     },
+    "export_limit_cloud_sync": {
+      "title": "Confirmat de gateway, se așteaptă Enlighten",
+      "description": "IQ Gateway a confirmat {requested}. Enlighten raportează {reported}. Verificările continuă fără a retrimite comanda. (— = Dezactivat, ? = Necunoscut)"
+    },
     "export_limit_pending": {
       "title": "Modificarea limitei de injecție este neconfirmată",
-      "description": "Modificarea nu este confirmată după {pending_timeout_minutes} minute. Verificările continuă. Verificați configurația gateway-ului. Scrierea nu va fi repetată automat. Solicitat {requested}, raportat {reported}. (— = Dezactivat, ? = Necunoscut) Actualizați, reîncercați sau folosiți “Șterge cererea neconfirmată de limitare a exportului”. Se șterge doar urmărirea locală. Enphase poate aplica modificarea mai târziu."
+      "description": "Modificarea nu este confirmată după {pending_timeout_minutes} minute. Verificările continuă. Verificați configurația gateway-ului. Scrierea nu va fi repetată automat. Solicitat {requested}, raportat {reported}. (— = Dezactivat, ? = Necunoscut) Actualizați sau folosiți “Șterge cererea neconfirmată de limitare a exportului”. Se șterge doar urmărirea locală. Enphase poate aplica modificarea mai târziu."
     },
     "evse_status_unavailable": {
       "title": "Starea încărcătorului nu este disponibilă",
       "description": "Starea încărcătorului pentru locația {site_id} a returnat HTTP {status}. Citirile și comenzile nu sunt disponibile până la primirea unei stări actualizate. Următoarea încercare: {next_retry}. Celelalte puncte finale sunt interogate în continuare independent."
+    },
+    "gateway_certificate": {
+      "title": "Certificatul gateway-ului s-a schimbat",
+      "description": "Citirea s-a oprit. Verifică schimbarea înainte de a dezactiva și reactiva opțiunea."
     },
     "storm_guard_stuck_profile": {
       "title": "Profilul bateriei pare blocat după refuzarea unei alerte Storm Guard",

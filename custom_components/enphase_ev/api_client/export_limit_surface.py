@@ -21,6 +21,7 @@ from ..const import BASE_URL
 from ..device_types import member_is_retired
 from .common import (
     authorize_write_headers,
+    _timed_enlighten_read_request_guard,
     check_enlighten_read_admission,
     check_guarded_read_response,
     guarded_read_allows_reauth,
@@ -34,7 +35,11 @@ from .errors import (
     Unauthorized,
     make_response_error,
 )
-from .request_surface import _probe_html_login, is_login_redirect
+from .request_surface import (
+    _probe_html_login,
+    _single_attempt_middleware,
+    is_login_redirect,
+)
 
 if TYPE_CHECKING:
     from ..api import EnphaseEVClient
@@ -350,6 +355,28 @@ class SiteLimit:
     watts: float
     slew: float
 
+    def same_limit(self, other: SiteLimit) -> bool:
+        """Compare enabled state and active watts independently of slew."""
+        return self.enabled == other.enabled and (
+            not self.enabled or self.watts == other.watts
+        )
+
+    def same_active_settings(self, other: SiteLimit) -> bool:
+        """Only an enabled limit has an active rate to compare."""
+        return self.same_limit(other) and (not self.enabled or self.slew == other.slew)
+
+    def agrees_with_cloud(self, cloud: SiteLimit) -> bool:
+        """A zero cloud rate is a placeholder, a positive one must match."""
+        return self.same_limit(cloud) and (
+            not self.enabled or cloud.slew in (0, self.slew)
+        )
+
+    def matches_target(self, watts: int | None, slew: float) -> bool:
+        """Disabled settings have no active wattage or rate."""
+        if watts is None:
+            return not self.enabled
+        return self.enabled and self.watts == watts and self.slew == slew
+
 
 def parse_site_limit(payload: Any) -> SiteLimit:
     """Keep compliance PEL flags separate from the actual site limit."""
@@ -357,9 +384,17 @@ def parse_site_limit(payload: Any) -> SiteLimit:
         settings = payload["pel_settings_config"]["data"]
         (gateway,) = payload["site_pel_settings_config"]["data"]["gateway_settings"]
         serial = gateway["envoy_serial_num"]
-        enabled = settings["enable"]
         if not isinstance(serial, str) or not serial.strip() or payload.get("errors"):
             raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise OptionalEndpointUnavailable("Invalid site export settings") from None
+    return parse_limit_data(serial, settings)
+
+
+def parse_limit_data(serial: str, settings: Any) -> SiteLimit:
+    """Validate absolute export settings shared by Activation and gateway DPEL."""
+    try:
+        enabled = settings["enable"]
         if enabled is False and len(settings) == 1:
             # The inactive v5 response omits every target field. Require the
             # matching inactive installer form defaults before a future write.
@@ -705,3 +740,53 @@ async def write_settings(
         response.location in ("/public/not_found", f"{BASE_URL}/public/not_found"),
     )
     return acknowledged
+
+
+async def read_gateway_document(response: aiohttp.ClientResponse) -> bytes:
+    """Cap the decompressed gateway or owner response before parsing XML or JSON."""
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(8192):
+        body.extend(chunk)
+        if len(body) > 65536:
+            raise ValueError("Oversized gateway document")
+    return bytes(body)
+
+
+class OwnerAccessDenied(ValueError):
+    """The issuer refused to provide a gateway credential."""
+
+
+async def gateway_owner_body(
+    client: EnphaseEVClient,
+    serial: str,
+    require_current: Callable[[], None],
+    on_headers: Callable[[int, float], None],
+) -> bytes:
+    """Keep Enlighten credentials on the fixed owner-token origin."""
+    if not client._cookie:
+        raise ValueError
+    url = BASE_URL + "/entrez-auth-token"
+    async with (
+        _timed_enlighten_read_request_guard("GET", url),
+        client.gateway_session(guarded=True) as session,
+    ):
+        check_enlighten_read_admission()
+        require_current()
+        async with session.get(
+            url,
+            params={"serial_num": serial},
+            trace_request_ctx=require_current,
+            middlewares=(_single_attempt_middleware(),),
+            headers={"Cookie": client._cookie},
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=client._timeout),
+        ) as response:
+            on_headers(
+                response.status,
+                retry_after_seconds(response.headers.get("Retry-After")) or 0,
+            )
+            if response.status in (408, 429) or 500 <= response.status < 600:
+                raise ConnectionError
+            if response.status != 200:
+                raise OwnerAccessDenied
+            return await read_gateway_document(response)
