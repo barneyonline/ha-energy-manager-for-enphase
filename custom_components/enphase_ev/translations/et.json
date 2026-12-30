@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Autentimisseaded pole saadaval, kui Enphase'i teenus on maas."
     },
+    "battery_override_unconfirmed": {
+      "message": "Režiim on kinnitamata. Enne uut katset kontrolli lüüsi."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Aku profiili uuendused pole selle konto jaoks lubatud."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine",
               "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
+              "local_battery_control": "Aku kohalik juhtimine (katseline)",
               "local_gateway_enabled": "Kohalik juurdepääs lüüsile",
               "microinverter_power_enabled": "Luba mikroinverterite võimsus"
             },
             "data_description": {
               "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
               "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
+              "local_battery_control": "Kasutab dokumenteerimata API-t. Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava.",
               "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi.",
               "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Luba aku võimsuse näitamine suuna järgi",
           "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine",
           "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
+          "local_battery_control": "Aku kohalik juhtimine (katseline)",
           "local_gateway_enabled": "Kohalik juurdepääs lüüsile",
           "microinverter_lifetime_energy_enabled": "Luba mikroinverterite koguenergia",
           "microinverter_power_enabled": "Luba mikroinverterite võimsus",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Lisab neli IQ Battery võimsusandurit vattides, et näidata laadimist elektrivõrgust ja päikesepaneelidest ning tühjenemist koju ja elektrivõrku. Hinnangud on Enphase’i pilve aruandevahemike keskmised ja võivad lüüsi näitudega võrreldes viibida. Vaikimisi välja lülitatud.",
           "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
           "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
+          "local_battery_control": "Kasutab dokumenteerimata API-t. Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava.",
           "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi.",
           "microinverter_lifetime_energy_enabled": "Lubab kõik iga mikroinverteri koguenergia andurid. Vaikimisi: Keelatud.",
           "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Enne järgmist muudatust oota ekspordipiirangu anduri väljal retry_not_before näidatud ajani.",
       "export_limit_invalid_slew": "Sisestage positiivne arv kuni kahe komakohaga.",
       "grid_profile_session_expired": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti.",
-      "export_limit_session_expired": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti."
+      "export_limit_session_expired": "Enlighteni seanss on aegunud või tagasi lükatud. Avage Autentimine, autentige uuesti ja proovige uuesti.",
+      "local_battery_requires_gateway": "Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava."
     },
     "abort": {
       "migration_no_envoy_sources": "Ühtegi Enphase Envoy energiaandurit pole migratsiooniks saadaval.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import ja eksport",
           "importonly": "Ainult import",
           "exportonly": "Ainult eksport",
+          "local_mode_0": "Kohalik · Taasta ajakava",
+          "local_mode_1": "Kohalik · Nullbilanss",
+          "local_mode_2": "Kohalik · Lae võrgust",
+          "local_mode_3": "Kohalik · Tühjenda võrku",
+          "local_mode_4": "Kohalik · Ära tühjenda",
+          "local_mode_5": "Kohalik · Tühjenda tarbimiseks",
           "manual_charging": "Käsitsi",
           "scheduled_charging": "Ajastatud",
           "green_charging": "Roheline",

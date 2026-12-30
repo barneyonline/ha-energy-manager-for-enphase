@@ -8,7 +8,7 @@ from homeassistant.helpers.translation import (
     async_get_translations,
 )
 
-from .const import DOMAIN
+from .const import BatteryOverride, DOMAIN
 from .runtime_helpers import coerce_optional_text as _coerce_text
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -144,6 +144,21 @@ def _friendly_label_text(value: object) -> str | None:
     if text.islower():
         return " ".join(word.capitalize() for word in text.split())
     return text
+
+
+def local_mode_label(mode: BatteryOverride, hass: HomeAssistant) -> str:
+    """Disambiguate gateway overrides from the saved cloud profile."""
+    names = {
+        BatteryOverride.RELEASE: "Release override",
+        BatteryOverride.ZERO_NET: "Zero net",
+        BatteryOverride.CHARGE_FROM_GRID: "Charge from grid",
+        BatteryOverride.DISCHARGE_TO_GRID: "Discharge to grid",
+        BatteryOverride.NO_DISCHARGE: "No discharge",
+        BatteryOverride.DISCHARGE_TO_LOAD: "Discharge to load",
+    }
+    return _shared_label(
+        f"local_mode_{max(0,mode)}", f"Local · {names[mode]}", hass=hass
+    )
 
 
 def battery_profile_label(profile: object, *, hass: Any | None = None) -> str | None:

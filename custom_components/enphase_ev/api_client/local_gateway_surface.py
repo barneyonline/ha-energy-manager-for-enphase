@@ -250,3 +250,25 @@ class PinnedGateway:
             allow_redirects=False,
         ) as response:
             yield GatewayResponse.from_http(response)
+
+    async def scheduler_request(
+        self, token: str, guard: Callable[[], None], mode: int | None = None
+    ) -> dict[str, object]:
+        """Send one pinned scheduler request without redirects or automatic write retries."""
+        request = self.session.get if mode is None else self.session.post
+        async with request(
+            f"{_GATEWAY}/ivp/sc/sched",
+            ssl=self.pin,
+            timeout=aiohttp.ClientTimeout(total=8),
+            trace_request_ctx=guard,
+            headers={"Authorization": f"Bearer {token}"},
+            allow_redirects=False,
+            **({} if mode is None else {"json": {"acb_debug_mode": mode}}),
+        ) as response:
+            await self.on_response(GatewayResponse.from_http(response))
+            if response.status != 200:
+                raise ValueError
+            data = json.loads(await read_gateway_document(response))
+            if not isinstance(data, dict) or data.get("err"):
+                raise ValueError
+            return data

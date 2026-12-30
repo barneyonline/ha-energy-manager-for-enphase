@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Authentication settings are unavailable while the Enphase service is down."
     },
+    "battery_override_unconfirmed": {
+      "message": "Battery override unconfirmed. Check the gateway before retrying."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Battery profile updates are not permitted for this account."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Enable Export Limit Controls",
               "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
+              "local_battery_control": "Local battery control (experimental)",
               "local_gateway_enabled": "Local gateway access",
               "microinverter_power_enabled": "Enable Microinverter Power"
             },
             "data_description": {
               "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled.",
               "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
+              "local_battery_control": "Uses an undocumented API. Requires Local gateway access. Overrides persist after shutdown. Release before disabling.",
               "local_gateway_enabled": "Automatically trust the first matching IQ Gateway on your network and read its export limit. Turning this off forgets the certificate. With Export Limit Controls enabled, changes go directly to the gateway.",
               "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Enable Directional Battery Power",
           "export_limit_controls_enabled": "Enable Export Limit Controls",
           "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
+          "local_battery_control": "Local battery control (experimental)",
           "local_gateway_enabled": "Local gateway access",
           "microinverter_lifetime_energy_enabled": "Enable Microinverter Lifetime Energy",
           "microinverter_power_enabled": "Enable Microinverter Power",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Add four IQ Battery power sensors in watts for charging from the grid and solar, and discharging to the home and grid. Estimates are averaged over Enphase cloud report intervals and can lag gateway readings. Off by default.",
           "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled.",
           "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
+          "local_battery_control": "Uses an undocumented API. Requires Local gateway access. Overrides persist after shutdown. Release before disabling.",
           "local_gateway_enabled": "Automatically trust the first matching IQ Gateway on your network and read its export limit. Turning this off forgets the certificate. With Export Limit Controls enabled, changes go directly to the gateway.",
           "microinverter_lifetime_energy_enabled": "Enable individual lifetime energy sensors for each microinverter. Default: Disabled.",
           "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Wait until the time shown in retry_not_before on the Export Limit sensor before submitting another change.",
       "export_limit_invalid_slew": "Enter a positive number with up to two decimal places.",
       "grid_profile_session_expired": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again.",
-      "export_limit_session_expired": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again."
+      "export_limit_session_expired": "The Enlighten session has expired or was rejected. Open Configure → Authentication, select Start reauthentication, complete the login, then try again.",
+      "local_battery_requires_gateway": "Requires Local gateway access. Overrides persist after shutdown. Release before disabling."
     },
     "abort": {
       "migration_no_envoy_sources": "No Enphase Envoy energy sensors are available to migrate.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import and Export",
           "importonly": "Import Only",
           "exportonly": "Export Only",
+          "local_mode_0": "Local · Release override",
+          "local_mode_1": "Local · Zero net",
+          "local_mode_2": "Local · Charge from grid",
+          "local_mode_3": "Local · Discharge to grid",
+          "local_mode_4": "Local · No discharge",
+          "local_mode_5": "Local · Discharge to load",
           "manual_charging": "Manual",
           "scheduled_charging": "Scheduled",
           "green_charging": "Green",

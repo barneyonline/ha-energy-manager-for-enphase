@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Ustawienia uwierzytelniania są niedostępne, gdy usługa Enphase jest niedostępna."
     },
+    "battery_override_unconfirmed": {
+      "message": "Nie potwierdzono trybu. Przed kolejną próbą sprawdź bramę."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Aktualizacje profilu baterii nie są dozwolone dla tego konta."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Włącz sterowanie limitem oddawania energii",
               "grid_profile_controls_enabled": "Włącz sterowanie profilem sieci dla instalatora",
+              "local_battery_control": "Lokalne sterowanie akumulatorem (eksperymentalne)",
               "local_gateway_enabled": "Lokalny dostęp do bramy",
               "microinverter_power_enabled": "Włącz moc mikroinwerterów"
             },
             "data_description": {
               "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone.",
               "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
+              "local_battery_control": "Korzysta z nieudokumentowanego API. Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem.",
               "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy.",
               "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Włącz pomiar mocy akumulatora według kierunku",
           "export_limit_controls_enabled": "Włącz sterowanie limitem oddawania energii",
           "grid_profile_controls_enabled": "Włącz sterowanie profilem sieci dla instalatora",
+          "local_battery_control": "Lokalne sterowanie akumulatorem (eksperymentalne)",
           "local_gateway_enabled": "Lokalny dostęp do bramy",
           "microinverter_lifetime_energy_enabled": "Włącz energię całkowitą mikroinwerterów",
           "microinverter_power_enabled": "Włącz moc mikroinwerterów",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Dodaje cztery czujniki mocy IQ Battery w watach dla ładowania z sieci i paneli słonecznych oraz rozładowywania do domu i sieci. Szacunki to średnie z okresów raportowania w chmurze Enphase i mogą być opóźnione względem odczytów bramki. Domyślnie wyłączone.",
           "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone.",
           "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
+          "local_battery_control": "Korzysta z nieudokumentowanego API. Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem.",
           "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy.",
           "microinverter_lifetime_energy_enabled": "Włącza wszystkie czujniki energii całkowitej poszczególnych mikroinwerterów. Domyślnie: Wyłączone.",
           "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Przed kolejną zmianą poczekaj do godziny wskazanej w polu retry_not_before czujnika limitu eksportu.",
       "export_limit_invalid_slew": "Wprowadź liczbę dodatnią z maksymalnie dwoma miejscami po przecinku.",
       "grid_profile_session_expired": "Sesja Enlighten wygasła lub została odrzucona. Otwórz Uwierzytelnianie, uwierzytelnij się ponownie i spróbuj jeszcze raz.",
-      "export_limit_session_expired": "Sesja Enlighten wygasła lub została odrzucona. Otwórz Uwierzytelnianie, uwierzytelnij się ponownie i spróbuj jeszcze raz."
+      "export_limit_session_expired": "Sesja Enlighten wygasła lub została odrzucona. Otwórz Uwierzytelnianie, uwierzytelnij się ponownie i spróbuj jeszcze raz.",
+      "local_battery_requires_gateway": "Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem."
     },
     "abort": {
       "migration_no_envoy_sources": "Brak dostępnych sensorów energii Enphase Envoy do migracji.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import i eksport",
           "importonly": "Tylko import",
           "exportonly": "Tylko eksport",
+          "local_mode_0": "Lokalnie · Przywróć harmonogram",
+          "local_mode_1": "Lokalnie · Bilans zerowy",
+          "local_mode_2": "Lokalnie · Ładowanie z sieci",
+          "local_mode_3": "Lokalnie · Rozładowanie do sieci",
+          "local_mode_4": "Lokalnie · Bez rozładowania",
+          "local_mode_5": "Lokalnie · Rozładowanie na potrzeby własne",
           "manual_charging": "Ręczny",
           "scheduled_charging": "Zaplanowany",
           "green_charging": "Zielony",

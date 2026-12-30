@@ -1260,3 +1260,674 @@ async def test_delayed_enable_ignores_inactive_baseline_fields(hass):
         assert result == LocalWriteResult.CONFIRMED
         sleep.assert_awaited_once_with(1)
         device.session.post.assert_called_once()
+
+
+def scheduler(mode=-1, **fields):
+    return response(
+        json.dumps(
+            {
+                "acb_debug_mode": mode,
+                "acb_current_mode": 1,
+                "Charge From Grid Allowed": True,
+                "sched_mode_key": [
+                    "ID - Idle",
+                    "ZN - Zero Net",
+                    "CG - Charge From Grid",
+                    "DG - Discharge to Grid",
+                    "ND - No Discharge",
+                    "DL - Discharge to Load",
+                ],
+                **fields,
+            }
+        )
+    )
+
+
+async def test_existing_battery_controls(
+    hass, config_entry, coordinator_factory, caplog
+):
+    from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+    from custom_components.enphase_ev.select import SystemProfileSelect
+    from custom_components.enphase_ev.switch import ChargeFromGridSwitch
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_BATTERY_CONTROL,
+    )
+
+    device = await _prepared_gateway(hass)
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={OPT_LOCAL_GATEWAY_ENABLED: True, OPT_LOCAL_BATTERY_CONTROL: True},
+    )
+    coord.client = device.client
+    coord.battery_runtime._record_grid_mode("ImportExport")
+    coord._battery_charge_from_grid = True
+    coord._battery_user_is_owner = True
+    coord._battery_profile = "self-consumption"
+    with patch(
+        "custom_components.enphase_ev.export_limit_runtime.LocalGateway",
+        return_value=device.gateway,
+    ):
+        coord.export_limit_runtime = ExportLimitRuntime(coord)
+    control = coord.export_limit_runtime.local_battery
+    profile = SystemProfileSelect(coord)
+    switch = ChargeFromGridSwitch(coord)
+    session = device.session
+    session.get.side_effect = [
+        scheduler(),
+        scheduler(),
+        scheduler(2),
+        scheduler(2),
+        scheduler(),
+        scheduler(),
+        scheduler(4),
+        scheduler(4),
+        scheduler(),
+        scheduler(99),
+        response(status=403),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    assert not switch.available
+    assert switch.is_on is None
+    assert control.modes == {}
+    assert profile.options == []
+    assert not profile.available
+    assert profile.current_option is None
+    for entity in (profile, switch):
+        entity.hass = hass
+        entity.async_write_ha_state = Mock()
+        await entity.async_added_to_hass()
+    await asyncio.sleep(0)
+    assert switch.available
+    assert switch.is_on is False
+    assert "Local · Charge from grid" in profile.options
+    with patch.object(
+        coord.battery_runtime, "async_set_system_profile", new_callable=AsyncMock
+    ) as cloud:
+        await profile.async_select_option("Self-Consumption")
+        cloud.assert_awaited_once_with("self-consumption")
+    coord._battery_charge_from_grid = False
+    assert "Local · Charge from grid" not in profile.options
+    with pytest.raises(ValueError):
+        control._authorize(2, dispatch=False)
+    coord._battery_charge_from_grid = True
+    await switch.async_turn_on()
+    assert profile.current_option == "Local · Charge from grid"
+    assert profile.extra_state_attributes["acb_debug_mode"] == 2
+    assert switch.extra_state_attributes["acb_current_mode"] == 1
+    assert switch.is_on
+    assert profile.available
+    assert switch.async_write_ha_state.called
+    assert profile.async_write_ha_state.called
+    args, kw = session.post.call_args
+    assert args == ("https://envoy.local/ivp/sc/sched",)
+    assert kw["json"] == {"acb_debug_mode": 2}
+    assert kw["ssl"].fingerprint == bytes.fromhex(PIN)
+    assert kw["allow_redirects"] is False
+    assert kw["headers"] == {"Authorization": f"Bearer {device.gateway._owner.token}"}
+    coord._storm_alert_active = True
+    assert profile.options == ["Local · Release override", "Local · Charge from grid"]
+    with pytest.raises(ServiceValidationError):
+        await profile.async_select_option("Savings")
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await switch.async_turn_off()
+    assert switch.is_on is False
+    assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+    coord._storm_alert_active = False
+    session.post.return_value = response('{"acb_debug_mode":4}')
+    await profile.async_select_option("Local · No discharge")
+    assert profile.current_option == "Local · No discharge"
+    await switch.async_turn_off()
+    assert session.post.call_count == 3
+    assert profile.current_option == "Local · No discharge"
+    await control.refresh()
+    assert profile.current_option == "Self-Consumption"
+    await control.refresh()
+    assert profile.options == ["Local · Release override"]
+    assert profile.current_option is None
+    with pytest.raises(HomeAssistantError):
+        await profile.async_select_option("Local · Release override")
+    assert not switch.available
+    await control.refresh()
+    for entity in (switch, profile):
+        entity._call_on_remove_callbacks()
+    coord.export_limit_runtime.stop()
+    assert "override may remain active" in caplog.text
+    control.stop()
+    await control.refresh()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "invalid",
+        "missing",
+        "label",
+        "foreign",
+        "stale",
+        "ack",
+        "repeat",
+        "expired",
+        "error",
+        "retry",
+        "boolean",
+    ],
+)
+async def test_battery_override_guards(hass, case):
+    device = await _prepared_gateway(hass)
+    gateway, session = device.gateway, device.session
+    first = scheduler()
+    if case == "invalid":
+        first = scheduler(acb_current_mode=True)
+    elif case == "missing":
+        gateway.clear()
+    elif case == "label":
+        first = scheduler(sched_mode_key=["Idle", "Zero Net", "HEMS Charge From Grid"])
+    elif case == "foreign":
+        first = scheduler(7)
+    elif case == "expired":
+        gateway._owner = replace(gateway._owner, expires=0)
+    elif case == "error":
+        first = scheduler(err="error")
+    elif case == "retry":
+        first = response(status=429)
+    session.get.side_effect = [first, scheduler(-1 if case == "stale" else 2)]
+    session.post.return_value = response(
+        json.dumps(
+            {"acb_debug_mode": True if case == "boolean" else 4 if case == "ack" else 2}
+        )
+    )
+    if case == "repeat":
+
+        def duplicate(*args, trace_request_ctx, **kwargs):
+            trace_request_ctx()
+            trace_request_ctx()
+
+        session.post.side_effect = duplicate
+    with pytest.raises(ValueError):
+        await gateway.battery_scheduler(device.client, Mock(), 2)
+    assert session.post.call_count == int(case in ("stale", "ack", "repeat", "boolean"))
+
+
+async def test_scheduler_conflict_and_lost_response(hass):
+    device = await _prepared_gateway(hass)
+    session = device.session
+    session.get.side_effect = [scheduler(4), scheduler(), scheduler(), scheduler(2)]
+
+    def failed(*args, trace_request_ctx, **kwargs):
+        if session.post.call_count == 2:
+            trace_request_ctx()
+        raise TimeoutError
+
+    session.post.side_effect = failed
+    control = device.gateway.battery_scheduler
+    with pytest.raises(ValueError):
+        await control(device.client, Mock(), 2, expected=-1)
+    session.post.assert_not_called()
+    with pytest.raises(TimeoutError):
+        await control(device.client, Mock(), 2)
+    with pytest.raises(ValueError):
+        await control(device.client, Mock(), 2)
+    assert session.post.call_count == 2
+    assert session.get.call_args.args[0].endswith("/ivp/sc/sched")
+
+
+async def test_local_overrides_with_locked_ai_settings(
+    hass, config_entry, coordinator_factory
+):
+    """D8.3.6023 reports Zero Net while Enlighten manages the saved AI profile."""
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_BATTERY_CONTROL,
+    )
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+    from custom_components.enphase_ev.number import BatteryReserveNumber
+    from custom_components.enphase_ev.select import SystemProfileSelect
+    from custom_components.enphase_ev.switch import (
+        ChargeFromGridSwitch,
+        ChargeFromGridScheduleSwitch,
+        DischargeToGridScheduleSwitch,
+        RestrictBatteryDischargeScheduleSwitch,
+    )
+
+    device = await _prepared_gateway(hass)
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    coord.client = device.client
+    coord._battery_user_is_owner = True
+    payload = {
+        "profile": "ai_optimisation",
+        "batteryBackupPercentage": 20,
+        "siteProfileStatus": "READY",
+        "isBatteryChangePending": False,
+        "systemTask": False,
+        "cfgControl": {
+            "show": True,
+            "locked": True,
+            "enabled": True,
+            "scheduleSupported": False,
+        },
+        "dtgControl": {
+            "show": True,
+            "locked": True,
+            "enabled": True,
+            "scheduleSupported": False,
+        },
+        "rbdControl": {
+            "show": True,
+            "locked": True,
+            "enabled": False,
+            "scheduleSupported": False,
+        },
+    }
+    coord.battery_runtime.parse_battery_profile_payload(payload)
+    coord.battery_runtime.parse_battery_settings_payload(
+        {
+            **payload,
+            "batteryGridMode": "ImportExport",
+            "chargeFromGrid": True,
+            "chargeFromGridScheduleEnabled": False,
+        }
+    )
+    assert coord.battery_ai_optimisation_blocks_writes
+    assert coord.battery_cfg_control_locked
+    assert not coord.charge_from_grid_control_available
+    profile = SystemProfileSelect(coord)
+    switch = ChargeFromGridSwitch(coord)
+    reserve = BatteryReserveNumber(coord)
+    schedules = [
+        ChargeFromGridScheduleSwitch(coord),
+        DischargeToGridScheduleSwitch(coord),
+        RestrictBatteryDischargeScheduleSwitch(coord),
+    ]
+    options = {OPT_LOCAL_GATEWAY_ENABLED: True}
+    hass.config_entries.async_update_entry(config_entry, options=options)
+    coord.export_limit_runtime = ExportLimitRuntime(coord)
+    assert coord.export_limit_runtime.local_battery is None
+    assert switch.extra_state_attributes["read_only"] is True
+    assert "Local · No discharge" not in profile.options
+    hass.config_entries.async_update_entry(
+        config_entry, options={**options, OPT_LOCAL_BATTERY_CONTROL: True}
+    )
+    with patch(
+        "custom_components.enphase_ev.export_limit_runtime.LocalGateway",
+        return_value=device.gateway,
+    ):
+        coord.export_limit_runtime = ExportLimitRuntime(coord)
+    control = coord.export_limit_runtime.local_battery
+    session = device.session
+    session.get.side_effect = [
+        scheduler(),
+        scheduler(),
+        scheduler(2),
+        scheduler(2),
+        scheduler(4),
+        scheduler(4),
+        scheduler(),
+    ]
+    await control.refresh()
+    assert profile.current_option == "AI Optimisation"
+    assert switch.available and not switch.is_on
+    assert switch.extra_state_attributes["gateway_charge_from_grid_allowed"] is True
+    assert "Local · Discharge to grid" in profile.options
+    coord._battery_grid_mode = "ImportOnly"
+    assert "Local · Discharge to grid" not in profile.options
+    coord._battery_grid_mode = "ImportExport"
+    coord._battery_user_is_owner = False
+    assert not switch.available
+    assert list(control.modes) == ["Local · Release override"]
+    coord._battery_user_is_owner = True
+    assert reserve.native_value == 20
+    assert [s.is_on for s in schedules] == [False, True, False]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    await switch.async_turn_on()
+    assert switch.is_on
+    assert profile.current_option == "Local · Charge from grid"
+    assert profile.extra_state_attributes["cloud_system_profile"] == "ai_optimisation"
+    session.post.return_value = response('{"acb_debug_mode":4}')
+    await profile.async_select_option("Local · No discharge")
+    assert reserve.native_value == 20
+    assert all(s.extra_state_attributes["read_only"] for s in schedules)
+    assert [s.is_on for s in schedules] == [False, True, False]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await profile.async_select_option("Local · Release override")
+    assert profile.current_option == "AI Optimisation"
+    assert [call.kwargs["json"] for call in session.post.call_args_list] == [
+        {"acb_debug_mode": mode} for mode in (2, 4, -1)
+    ]
+    assert all(
+        call.args[0] == "https://envoy.local/ivp/sc/sched"
+        for call in session.post.call_args_list
+    )
+    assert coord.battery_ai_optimisation_blocks_writes
+    for permission in [False, None, 1]:
+        session.get.side_effect = [
+            scheduler(**{"Charge From Grid Allowed": permission})
+        ]
+        await control.refresh()
+        assert not switch.available
+        assert "Local · Charge from grid" not in profile.options
+    session.get.side_effect = [
+        scheduler(),
+        scheduler(**{"Charge From Grid Allowed": False}),
+    ]
+    await control.refresh()
+    assert switch.available
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_on()
+    assert session.post.call_count == 3
+
+
+@pytest.fixture
+async def local_controls(hass, config_entry, coordinator_factory):
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_BATTERY_CONTROL,
+    )
+    from custom_components.enphase_ev.local_battery import LocalBattery
+    from custom_components.enphase_ev.select import SystemProfileSelect
+    from custom_components.enphase_ev.switch import ChargeFromGridSwitch
+
+    device = await _prepared_gateway(hass)
+    coord = coordinator_factory()
+    coord.config_entry = config_entry
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={OPT_LOCAL_GATEWAY_ENABLED: True, OPT_LOCAL_BATTERY_CONTROL: True},
+    )
+    coord.client = device.client
+    coord._battery_user_is_owner = True
+    coord.battery_runtime._record_grid_mode("ImportExport")
+    coord._battery_charge_from_grid = True
+    coord._battery_profile = "self-consumption"
+    control = LocalBattery(coord, device.gateway)
+    coord.export_limit_runtime.local_battery = control
+    return (
+        control,
+        device.session,
+        SystemProfileSelect(coord),
+        ChargeFromGridSwitch(coord),
+    )
+
+
+async def test_changed_mode_label_blocks_switch_release(local_controls):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, profile, switch = local_controls
+
+    def changed():
+        return scheduler(
+            2, sched_mode_key=["ID - Idle", "ZN - Zero Net", "HEMS Charge From Grid"]
+        )
+
+    session.get.side_effect = [scheduler(2), changed(), changed(), scheduler()]
+    await control.refresh()
+    assert switch.available and switch.is_on
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_off()
+    session.post.assert_not_called()
+    assert not switch.available and switch.is_on is None
+    assert profile.options == ["Local · Release override"]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await profile.async_select_option("Local · Release override")
+    assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+
+
+async def test_scheduler_loss_and_recovery(local_controls, caplog):
+    import logging
+
+    control, session, profile, switch = local_controls
+    caplog.set_level(logging.INFO, logger="custom_components.enphase_ev.local_battery")
+    session.get.side_effect = [
+        scheduler(4),
+        TimeoutError("secret"),
+        response(status=500),
+        scheduler(),
+        scheduler(),
+    ]
+    await control.refresh()
+    assert profile.current_option == "Local · No discharge"
+    await control.refresh()
+    await control.refresh()
+    assert not profile.available and not switch.available
+    await control.refresh()
+    await control.refresh()
+    assert caplog.text.count("battery scheduler unavailable") == 1
+    assert caplog.text.count("battery scheduler available again") == 1
+    assert caplog.text.count("override changed unexpectedly") == 1
+    assert "secret" not in caplog.text
+    assert profile.current_option == "Self-Consumption"
+    session.post.assert_not_called()
+
+
+async def test_release_available_during_system_task(local_controls):
+    from custom_components.enphase_ev.select import _retain_system_profile
+
+    control, session, profile, _ = local_controls
+    control.coord._battery_system_task = True
+    with patch(
+        "custom_components.enphase_ev.select._type_available", return_value=True
+    ):
+        assert _retain_system_profile(control.coord)
+    session.get.side_effect = [scheduler(4), scheduler(4), scheduler()]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await control.refresh()
+    assert profile.available
+    assert set(profile.options) == {"Local · No discharge", "Local · Release override"}
+    await profile.async_select_option("Local · Release override")
+    assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+
+
+async def test_cancelled_override_invalidates_old_reading(local_controls, caplog):
+    control, session, profile, switch = local_controls
+    session.get.side_effect = [scheduler(), scheduler(), asyncio.CancelledError()]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    await control.refresh()
+    with pytest.raises(asyncio.CancelledError):
+        await switch.async_turn_on()
+    assert not profile.available
+    assert switch.is_on is None
+    control.stop()
+    assert "override may remain active" in caplog.text
+
+
+async def test_local_profile_keeps_cloud_eligibility(local_controls):
+    from homeassistant.exceptions import ServiceValidationError
+
+    control, session, profile, _ = local_controls
+    session.get.side_effect = [scheduler()]
+    await control.refresh()
+    assert "Self-Consumption" in profile.options
+    control.coord._battery_system_task = True
+    assert "Self-Consumption" not in profile.options
+    assert profile.current_option is None
+    with pytest.raises(ServiceValidationError):
+        await profile.async_select_option("Self-Consumption")
+    control.coord._battery_system_task = False
+    control.coord._battery_user_is_owner = False
+    control.coord._battery_user_is_installer = False
+    assert control.coord.battery_write_access is False
+    assert "Self-Consumption" not in profile.options
+    assert profile.current_option is None
+    session.post.assert_not_called()
+
+
+@pytest.mark.parametrize("stop", [True, False])
+async def test_scheduler_poll_teardown(local_controls, stop):
+    control, session, _, _ = local_controls
+    entered = asyncio.Event()
+    listener = Mock()
+    session.get.side_effect = [scheduler(2)]
+    await control.refresh()
+    previous = control.state
+
+    async def blocked(*args, **kwargs):
+        entered.set()
+        await asyncio.Future()
+
+    with patch.object(
+        control.gateway, "battery_scheduler", side_effect=blocked
+    ) as read:
+        remove = control.subscribe(listener)
+        control._poll()
+        await entered.wait()
+        task = control._poll_task
+        if stop:
+            control.stop()
+            control._poll()
+        else:
+            remove()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        if stop:
+            assert control.state is previous
+            remove()
+        read.assert_awaited_once()
+        listener.assert_not_called()
+
+
+async def test_busy_gateway_keeps_grid_switch_on_reload(local_controls):
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+    from custom_components.enphase_ev.switch import (
+        ChargeFromGridSwitch,
+        async_setup_entry,
+    )
+
+    control, session, _, _ = local_controls
+    coord = control.coord
+    coord._battery_system_task = True
+    coord._devices_inventory_ready = True
+    entry = coord.config_entry
+    entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    added = []
+    with patch(
+        "custom_components.enphase_ev.switch._type_available", return_value=True
+    ):
+        await async_setup_entry(
+            coord.hass, entry, lambda entities, **kwargs: added.extend(entities)
+        )
+    (switch,) = [entity for entity in added if isinstance(entity, ChargeFromGridSwitch)]
+    session.get.side_effect = [scheduler(2), scheduler(2), scheduler()]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await control.refresh()
+    assert switch.available and switch.is_on
+    await switch.async_turn_off()
+    assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+
+
+async def test_switch_off_detects_already_lost_override(local_controls, caplog):
+    control, session, _, switch = local_controls
+    session.get.side_effect = [scheduler(2), scheduler(), scheduler()]
+    await control.refresh()
+    assert switch.is_on
+    await switch.async_turn_off()
+    assert switch.is_on is False
+    await control.refresh()
+    session.post.assert_not_called()
+    assert caplog.text.count("override changed unexpectedly") == 1
+
+
+async def test_shutdown_warns_after_last_entity_removed(hass, local_controls, caplog):
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    control, session, _, _ = local_controls
+    session.get.side_effect = [scheduler(2), scheduler(2)]
+    for _ in range(2):
+        remove = control.subscribe(Mock())
+        await control._poll_task
+        remove()
+    assert "override may remain active" not in caplog.text
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    control.stop()
+    assert caplog.text.count("override may remain active") == 1
+
+
+async def test_retired_coordinator_ignores_completed_scheduler_read(local_controls):
+    control, session, _, _ = local_controls
+    listener = Mock()
+    session.get.side_effect = [scheduler(2)]
+    await control.refresh()
+    previous = control.state
+
+    async def retire_before_return(*args, **kwargs):
+        control.coord._runtime_stopped = True
+        return previous._replace(override=-1), False
+
+    with patch.object(
+        control.gateway, "battery_scheduler", side_effect=retire_before_return
+    ):
+        remove = control.subscribe(listener)
+        await control._poll_task
+        assert control.state is previous
+        listener.assert_not_called()
+        remove()
+        control.stop()
+
+
+@pytest.mark.parametrize("reason", ["failed", "expired", "unknown"])
+async def test_grid_overrides_require_fresh_permissions(local_controls, reason):
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.enphase_ev.const import BatteryOverride
+
+    control, session, profile, switch = local_controls
+    session.get.side_effect = [
+        scheduler(),
+        scheduler(),
+        scheduler(),
+        scheduler(2),
+        scheduler(2),
+        scheduler(),
+    ]
+    await control.refresh()
+    assert switch.available
+    assert "Local · Discharge to grid" in profile.options
+    runtime = control.coord.battery_runtime
+    if reason == "failed":
+        runtime.settings_read_failed = True
+    elif reason == "expired":
+        runtime.grid_mode_verified_at = datetime.now(UTC) - timedelta(days=1)
+    else:
+        runtime.grid_mode_verified_at = None
+    assert not switch.available
+    assert "Local · Discharge to grid" not in profile.options
+    for mode in (BatteryOverride.CHARGE_FROM_GRID, BatteryOverride.DISCHARGE_TO_GRID):
+        with pytest.raises(HomeAssistantError):
+            await control.set_override(mode)
+    session.post.assert_not_called()
+    await control.refresh()
+    assert switch.available and switch.is_on
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await switch.async_turn_off()
+    assert control.released
+
+
+async def test_denied_override_does_not_warn_at_shutdown(local_controls, caplog):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, switch = local_controls
+    session.get.side_effect = [scheduler(), scheduler()]
+    await control.refresh()
+    control.coord._battery_system_task = True
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_on()
+    session.post.assert_not_called()
+    control.stop()
+    assert "override may remain active" not in caplog.text
+
+
+async def test_nested_ack_still_verifies_override(local_controls):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, switch = local_controls
+    session.get.side_effect = [scheduler(), scheduler(), scheduler(2)]
+    session.post.return_value = response("[" * 5000 + "]" * 5000)
+    await control.refresh()
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_on()
+    session.post.assert_called_once()
+    assert switch.is_on

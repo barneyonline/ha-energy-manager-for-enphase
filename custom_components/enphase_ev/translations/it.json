@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Le impostazioni di autenticazione non sono disponibili mentre il servizio Enphase non è operativo."
     },
+    "battery_override_unconfirmed": {
+      "message": "Modalità non confermata. Controlla il gateway prima di riprovare."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Gli aggiornamenti del profilo batteria non sono consentiti per questo account."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Abilita i controlli del limite di immissione",
               "grid_profile_controls_enabled": "Abilita i controlli del profilo di rete per installatori",
+              "local_battery_control": "Controllo locale della batteria (sperimentale)",
               "local_gateway_enabled": "Accesso locale al gateway",
               "microinverter_power_enabled": "Abilita potenza dei microinverter"
             },
             "data_description": {
               "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato.",
               "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
+              "local_battery_control": "Usa un’API non documentata. Richiede accesso locale al gateway. La modalità resta attiva dopo lo spegnimento. Ripristina il programma prima di disattivare.",
               "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway.",
               "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Abilita la potenza della batteria per direzione",
           "export_limit_controls_enabled": "Abilita i controlli del limite di immissione",
           "grid_profile_controls_enabled": "Abilita i controlli del profilo di rete per installatori",
+          "local_battery_control": "Controllo locale della batteria (sperimentale)",
           "local_gateway_enabled": "Accesso locale al gateway",
           "microinverter_lifetime_energy_enabled": "Abilita energia totale dei microinverter",
           "microinverter_power_enabled": "Abilita potenza dei microinverter",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Aggiunge quattro sensori di potenza in watt per IQ Battery per la carica dalla rete e dai pannelli solari e la scarica verso la casa e la rete. Le stime sono medie sugli intervalli di report del cloud Enphase e possono essere in ritardo rispetto alle letture del gateway. Disattivata per impostazione predefinita.",
           "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato.",
           "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
+          "local_battery_control": "Usa un’API non documentata. Richiede accesso locale al gateway. La modalità resta attiva dopo lo spegnimento. Ripristina il programma prima di disattivare.",
           "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway.",
           "microinverter_lifetime_energy_enabled": "Abilita tutti i sensori di energia totale per ciascun microinverter. Predefinito: Disattivato.",
           "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Prima di inviare un’altra modifica, attendi l’ora indicata in retry_not_before sul sensore del limite di immissione.",
       "export_limit_invalid_slew": "Inserisci un numero positivo con al massimo due decimali.",
       "grid_profile_session_expired": "La sessione Enlighten è scaduta o è stata rifiutata. Apri Autenticazione, avvia una nuova autenticazione e riprova.",
-      "export_limit_session_expired": "La sessione Enlighten è scaduta o è stata rifiutata. Apri Autenticazione, avvia una nuova autenticazione e riprova."
+      "export_limit_session_expired": "La sessione Enlighten è scaduta o è stata rifiutata. Apri Autenticazione, avvia una nuova autenticazione e riprova.",
+      "local_battery_requires_gateway": "Richiede accesso locale al gateway. La modalità resta attiva dopo lo spegnimento. Ripristina il programma prima di disattivare."
     },
     "abort": {
       "migration_no_envoy_sources": "Non sono disponibili sensori energia Enphase Envoy da migrare.",
@@ -2155,6 +2163,12 @@
           "importexport": "Importazione ed esportazione",
           "importonly": "Solo importazione",
           "exportonly": "Solo esportazione",
+          "local_mode_0": "Locale · Ripristina programma",
+          "local_mode_1": "Locale · Bilancio zero",
+          "local_mode_2": "Locale · Carica dalla rete",
+          "local_mode_3": "Locale · Scarica in rete",
+          "local_mode_4": "Locale · Nessuna scarica",
+          "local_mode_5": "Locale · Scarica per i consumi",
           "manual_charging": "Manuale",
           "scheduled_charging": "Programmato",
           "green_charging": "Verde",

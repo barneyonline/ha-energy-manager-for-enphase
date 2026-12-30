@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Autentiseringsinnstillinger er ikke tilgjengelige mens Enphase-tjenesten er nede."
     },
+    "battery_override_unconfirmed": {
+      "message": "Modusen er ikke bekreftet. Kontroller gatewayen før du prøver igjen."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Oppdateringer av batteriprofil er ikke tillatt for denne kontoen."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Aktiver styring av eksportgrenser",
               "grid_profile_controls_enabled": "Aktiver installatørstyring av nettprofil",
+              "local_battery_control": "Lokal batteristyring (eksperimentell)",
               "local_gateway_enabled": "Lokal tilgang til gateway",
               "microinverter_power_enabled": "Aktiver mikroinvertereffekt"
             },
             "data_description": {
               "export_limit_controls_enabled": "Konfigurer systemets eksportgrenser. Standard: Deaktivert.",
               "grid_profile_controls_enabled": "Bla gjennom og bruk nettprofiler. Standard: Deaktivert.",
+              "local_battery_control": "Bruker et udokumentert API. Krever lokal gatewaytilgang. Modusen fortsetter etter avslutning. Gjenoppta tidsplanen før deaktivering.",
               "local_gateway_enabled": "Stol automatisk på den første samsvarende IQ Gateway i nettverket og les eksportgrensen. Deaktivering fjerner sertifikatet. Når styring av eksportgrensen er aktivert, sendes endringer direkte til gatewayen.",
               "microinverter_power_enabled": "Aktiverer alle effektsensorer per mikroinverter når installatørtelemetri er tilgjengelig. Krever installatørtilgang. Standard: Deaktivert."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Aktiver batterieffekt etter retning",
           "export_limit_controls_enabled": "Aktiver styring av eksportgrenser",
           "grid_profile_controls_enabled": "Aktiver installatørstyring av nettprofil",
+          "local_battery_control": "Lokal batteristyring (eksperimentell)",
           "local_gateway_enabled": "Lokal tilgang til gateway",
           "microinverter_lifetime_energy_enabled": "Aktiver mikroinverternes levetidsenergi",
           "microinverter_power_enabled": "Aktiver mikroinvertereffekt",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Legger til fire effektsensorer i watt for IQ Battery for lading fra strømnettet og solcellene og utlading til hjemmet og strømnettet. Anslagene er gjennomsnitt over rapporteringsintervallene fra Enphase-skyen og kan være forsinket sammenlignet med målingene fra gatewayen. Av som standard.",
           "export_limit_controls_enabled": "Konfigurer systemets eksportgrenser. Standard: Deaktivert.",
           "grid_profile_controls_enabled": "Bla gjennom og bruk nettprofiler. Standard: Deaktivert.",
+          "local_battery_control": "Bruker et udokumentert API. Krever lokal gatewaytilgang. Modusen fortsetter etter avslutning. Gjenoppta tidsplanen før deaktivering.",
           "local_gateway_enabled": "Stol automatisk på den første samsvarende IQ Gateway i nettverket og les eksportgrensen. Deaktivering fjerner sertifikatet. Når styring av eksportgrensen er aktivert, sendes endringer direkte til gatewayen.",
           "microinverter_lifetime_energy_enabled": "Aktiverer alle sensorer for levetidsenergi per mikroinverter. Standard: Deaktivert.",
           "microinverter_power_enabled": "Aktiverer alle effektsensorer per mikroinverter når installatørtelemetri er tilgjengelig. Krever installatørtilgang. Standard: Deaktivert.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Vent med neste endring til tidspunktet i retry_not_before på sensoren for eksportgrensen.",
       "export_limit_invalid_slew": "Skriv inn et positivt tall med opptil to desimaler.",
       "grid_profile_session_expired": "Enlighten-økten er utløpt eller avvist. Åpne Autentisering, start ny autentisering og prøv igjen.",
-      "export_limit_session_expired": "Enlighten-økten er utløpt eller avvist. Åpne Autentisering, start ny autentisering og prøv igjen."
+      "export_limit_session_expired": "Enlighten-økten er utløpt eller avvist. Åpne Autentisering, start ny autentisering og prøv igjen.",
+      "local_battery_requires_gateway": "Krever lokal gatewaytilgang. Modusen fortsetter etter avslutning. Gjenoppta tidsplanen før deaktivering."
     },
     "abort": {
       "migration_no_envoy_sources": "Ingen Enphase Envoy-energisensorer er tilgjengelige for migrering.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import og eksport",
           "importonly": "Kun import",
           "exportonly": "Kun eksport",
+          "local_mode_0": "Lokalt · Gjenoppta tidsplan",
+          "local_mode_1": "Lokalt · Nullbalanse",
+          "local_mode_2": "Lokalt · Lad fra nettet",
+          "local_mode_3": "Lokalt · Lad ut til nettet",
+          "local_mode_4": "Lokalt · Ingen utlading",
+          "local_mode_5": "Lokalt · Lad ut til forbruk",
           "manual_charging": "Manuell",
           "scheduled_charging": "Planlagt",
           "green_charging": "Grønn",

@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Autentifikavimo nustatymai nepasiekiami, kol Enphase paslauga neveikia."
     },
+    "battery_override_unconfirmed": {
+      "message": "Režimas nepatvirtintas. Prieš bandydami dar kartą patikrinkite tinklų sietuvą."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Šiai paskyrai akumuliatoriaus profilio atnaujinimai neleidžiami."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą",
               "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
+              "local_battery_control": "Vietinis akumuliatoriaus valdymas (eksperimentinis)",
               "local_gateway_enabled": "Vietinė prieiga prie šliuzo",
               "microinverter_power_enabled": "Įjungti mikroinverterių galią"
             },
             "data_description": {
               "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
               "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
+              "local_battery_control": "Naudoja nedokumentuotą API. Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį.",
               "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą.",
               "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Įjungti baterijos galios srautus pagal kryptį",
           "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą",
           "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
+          "local_battery_control": "Vietinis akumuliatoriaus valdymas (eksperimentinis)",
           "local_gateway_enabled": "Vietinė prieiga prie šliuzo",
           "microinverter_lifetime_energy_enabled": "Įjungti mikroinverterių viso veikimo energiją",
           "microinverter_power_enabled": "Įjungti mikroinverterių galią",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Prideda keturis IQ Battery galios jutiklius vatais, rodančius įkrovimą iš tinklo ir saulės modulių bei iškrovimą į namus ir tinklą. Įverčiai yra Enphase debesijos ataskaitų intervalų vidurkiai ir gali vėluoti, palyginti su šliuzo rodmenimis. Pagal numatytuosius nustatymus išjungta.",
           "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
           "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
+          "local_battery_control": "Naudoja nedokumentuotą API. Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį.",
           "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą.",
           "microinverter_lifetime_energy_enabled": "Įjungia visus kiekvieno mikroinverterio viso veikimo energijos jutiklius. Numatytoji reikšmė: Išjungta.",
           "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Prieš kitą pakeitimą palaukite iki laiko, nurodyto eksporto ribos jutiklio lauke retry_not_before.",
       "export_limit_invalid_slew": "Įveskite teigiamą skaičių su ne daugiau kaip dviem dešimtainiais skaitmenimis.",
       "grid_profile_session_expired": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą.",
-      "export_limit_session_expired": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą."
+      "export_limit_session_expired": "Enlighten seansas baigėsi arba buvo atmestas. Atidarykite Autentifikavimas, autentifikuokitės iš naujo ir bandykite dar kartą.",
+      "local_battery_requires_gateway": "Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį."
     },
     "abort": {
       "migration_no_envoy_sources": "Nėra Enphase Envoy energijos jutiklių, kuriuos būtų galima migruoti.",
@@ -2155,6 +2163,12 @@
           "importexport": "Importas ir eksportas",
           "importonly": "Tik importas",
           "exportonly": "Tik eksportas",
+          "local_mode_0": "Vietinis · Atkurti tvarkaraštį",
+          "local_mode_1": "Vietinis · Nulinis balansas",
+          "local_mode_2": "Vietinis · Įkrauti iš tinklo",
+          "local_mode_3": "Vietinis · Iškrauti į tinklą",
+          "local_mode_4": "Vietinis · Neiškrauti",
+          "local_mode_5": "Vietinis · Iškrauti vartojimui",
           "manual_charging": "Rankinis",
           "scheduled_charging": "Suplanuota",
           "green_charging": "Žalias",

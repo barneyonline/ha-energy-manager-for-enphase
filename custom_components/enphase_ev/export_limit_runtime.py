@@ -47,6 +47,7 @@ from .cloud_retry import (
 )
 from .const import (
     DOMAIN,
+    OPT_LOCAL_BATTERY_CONTROL,
     OPT_LOCAL_GATEWAY_ENABLED,
     OPT_LOCAL_GATEWAY_PIN,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
@@ -58,6 +59,7 @@ from .const import (
     OPT_SLOW_POLL_INTERVAL,
 )
 from .control_updates import FAILURE_DISPLAY_S
+from .local_battery import LocalBattery
 from .local_gateway import (
     GatewayConflict,
     GatewayStatus,
@@ -341,6 +343,11 @@ class ExportLimitRuntime:
         self._local = (
             LocalGateway(pin)
             if entry and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+            else None
+        )
+        self.local_battery = (
+            LocalBattery(coordinator, self._local)
+            if self._local and entry and entry.options.get(OPT_LOCAL_BATTERY_CONTROL)
             else None
         )
         storage_key = (
@@ -2462,6 +2469,8 @@ class ExportLimitRuntime:
 
     def stop(self) -> asyncio.Task[None] | None:
         self._stopped = True
+        if self.local_battery:
+            self.local_battery.stop()
         if self._local:
             self._local.clear(preserve_schedule=True)
             entry = self.coordinator.config_entry

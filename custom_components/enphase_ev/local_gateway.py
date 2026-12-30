@@ -17,7 +17,7 @@ from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavaila
 from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
 from homeassistant.helpers.storage import Store
-from .const import OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
+from .const import BatteryOverride, OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
 
 _LOGGER = logging.getLogger(__name__)
 _OWNER_RENEWAL_COOLDOWN_SECONDS = 300
@@ -54,6 +54,14 @@ class GatewayWriteRejected(ValueError):
 
 class GatewayConflict(ValueError):
     """The verified settings cannot safely be overwritten."""
+
+
+class SchedulerConflict(GatewayConflict):
+    """Keep a verified reading available even if a command could not be confirmed."""
+
+    def __init__(self, reading: BatteryScheduler) -> None:
+        super().__init__()
+        self.reading = reading
 
 
 class LocalGateway:
@@ -599,3 +607,127 @@ class LocalGateway:
             return LocalWriteResult.MISMATCH
         self._write_outcome = "confirmed"
         return LocalWriteResult.CONFIRMED
+
+    async def battery_scheduler(
+        self,
+        client: EnphaseEVClient,
+        authorize: Callable[[int, bool], None],
+        mode: int | None = None,
+        *,
+        release_only: int | None = None,
+        expected: int | None = None,
+    ) -> tuple[BatteryScheduler, bool]:
+        """Return verified state and whether a write was confirmed. Never replay a POST."""
+        scope, owner = self._scope, self._owner
+        if not scope or not self._fingerprint or owner.serial != scope.serial:
+            raise ValueError
+
+        def guard() -> None:
+            if (
+                self._scope != scope
+                or client.credential_revision != scope.revision
+                or self._owner is not owner
+                or not owner.usable
+                or time.monotonic() < self._device_after
+            ):
+                raise ValueError
+
+        guard()
+        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
+        async with client.gateway_session(guarded=True) as session:
+            gateway = surface.PinnedGateway(session, pin, self._device_response)
+            state = BatteryScheduler.parse(
+                await gateway.scheduler_request(owner.token, guard)
+            )
+            guard()
+            if mode is None or (
+                release_only is not None and state.override != release_only
+            ):
+                return state, False
+            if (
+                expected is not None
+                and expected != state.override
+                and release_only is None
+            ) or (release_only is not None and release_only not in state.supported):
+                raise SchedulerConflict(state)
+            if mode != BatteryOverride.RELEASE and (
+                mode not in state.supported
+                or (
+                    mode == BatteryOverride.CHARGE_FROM_GRID
+                    and state.charge_from_grid_allowed is not True
+                )
+                or state.override not in (BatteryOverride.RELEASE, *state.supported)
+            ):
+                raise SchedulerConflict(state)
+            sent = False
+
+            def before_write() -> None:
+                nonlocal sent
+                guard()
+                if sent:
+                    raise GatewayConflict
+                authorize(mode, True)
+                sent = True
+
+            authorize(mode, False)
+            try:
+                ack = await gateway.scheduler_request(owner.token, before_write, mode)
+            except (aiohttp.ClientError, OSError, ValueError, RecursionError):
+                if not sent:
+                    raise
+                # A lost acknowledgement must never cause another write.
+                ack = {}
+            guard()
+            actual = BatteryScheduler.parse(
+                await gateway.scheduler_request(owner.token, guard)
+            )
+            guard()
+            if (
+                type(ack.get("acb_debug_mode")) is not int
+                or ack["acb_debug_mode"] != mode
+                or actual.override != mode
+                or (mode != BatteryOverride.RELEASE and mode not in actual.supported)
+            ):
+                raise SchedulerConflict(actual)
+            return actual, True
+
+
+class BatteryScheduler(NamedTuple):
+    """Separate a persistent override from the currently executing mode."""
+
+    override: int
+    current: int
+    supported: tuple[BatteryOverride, ...]
+    charge_from_grid_allowed: bool | None
+
+    @classmethod
+    def parse(cls, data: dict[str, object]) -> BatteryScheduler:
+        override, current = data.get("acb_debug_mode"), data.get("acb_current_mode")
+        labels = data.get("sched_mode_key")
+        if (
+            type(override) is not int
+            or not -1 <= override <= 255
+            or type(current) is not int
+            or not 0 <= current <= 255
+            or not isinstance(labels, list)
+            or not labels
+        ):
+            raise ValueError
+        expected = {
+            BatteryOverride.ZERO_NET: "ZN - Zero Net",
+            BatteryOverride.CHARGE_FROM_GRID: "CG - Charge From Grid",
+            BatteryOverride.DISCHARGE_TO_GRID: "DG - Discharge to Grid",
+            BatteryOverride.NO_DISCHARGE: "ND - No Discharge",
+            BatteryOverride.DISCHARGE_TO_LOAD: "DL - Discharge to Load",
+        }
+        supported = tuple(
+            mode
+            for mode, name in expected.items()
+            if mode < len(labels)
+            and isinstance(label := labels[mode], str)
+            and label.strip().casefold() in (name.casefold(), name[5:].casefold())
+        )
+        allowed = data.get("Charge From Grid Allowed")
+        return cls(
+            override, current, supported, allowed if isinstance(allowed, bool) else None
+        )

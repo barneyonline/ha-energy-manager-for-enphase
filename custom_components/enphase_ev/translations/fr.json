@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Les paramètres d’authentification ne sont pas disponibles tant que le service Enphase est indisponible."
     },
+    "battery_override_unconfirmed": {
+      "message": "Mode non confirmé. Vérifiez la passerelle avant de réessayer."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Les mises à jour du profil de batterie ne sont pas autorisées pour ce compte."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Activer les commandes de limite d’injection",
               "grid_profile_controls_enabled": "Activer les contrôles du profil réseau installateur",
+              "local_battery_control": "Commande locale de la batterie (expérimentale)",
               "local_gateway_enabled": "Accès local à la passerelle",
               "microinverter_power_enabled": "Activer la puissance des micro-onduleurs"
             },
             "data_description": {
               "export_limit_controls_enabled": "Configurer les limites d’injection du système. Par défaut: Désactivé.",
               "grid_profile_controls_enabled": "Parcourir et appliquer les profils réseau. Par défaut: Désactivé.",
+              "local_battery_control": "Utilise une API non documentée. Nécessite un accès local à la passerelle. Le mode persiste après l’arrêt. Rétablissez le programme avant de désactiver.",
               "local_gateway_enabled": "Faire automatiquement confiance à la première passerelle IQ Gateway correspondante du réseau et lire sa limite d’injection. La désactivation efface le certificat. Si le contrôle de la limite d’injection est activé, les modifications sont envoyées directement à la passerelle.",
               "microinverter_power_enabled": "Active tous les capteurs de puissance par micro-onduleur lorsque la télémétrie installateur est disponible. Nécessite un accès installateur. Par défaut: Désactivé."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Activer le suivi directionnel de la puissance de la batterie",
           "export_limit_controls_enabled": "Activer les commandes de limite d’injection",
           "grid_profile_controls_enabled": "Activer les contrôles du profil réseau installateur",
+          "local_battery_control": "Commande locale de la batterie (expérimentale)",
           "local_gateway_enabled": "Accès local à la passerelle",
           "microinverter_lifetime_energy_enabled": "Activer l’énergie totale des micro-onduleurs",
           "microinverter_power_enabled": "Activer la puissance des micro-onduleurs",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Ajoute quatre capteurs de puissance en watts pour l’IQ Battery, qui mesurent la charge depuis le réseau et les panneaux solaires ainsi que la décharge vers le logement et le réseau. Les estimations sont des moyennes sur les intervalles des rapports du cloud Enphase et peuvent être décalées par rapport aux relevés de la passerelle. Désactivé par défaut.",
           "export_limit_controls_enabled": "Configurer les limites d’injection du système. Par défaut: Désactivé.",
           "grid_profile_controls_enabled": "Parcourir et appliquer les profils réseau. Par défaut: Désactivé.",
+          "local_battery_control": "Utilise une API non documentée. Nécessite un accès local à la passerelle. Le mode persiste après l’arrêt. Rétablissez le programme avant de désactiver.",
           "local_gateway_enabled": "Faire automatiquement confiance à la première passerelle IQ Gateway correspondante du réseau et lire sa limite d’injection. La désactivation efface le certificat. Si le contrôle de la limite d’injection est activé, les modifications sont envoyées directement à la passerelle.",
           "microinverter_lifetime_energy_enabled": "Active tous les capteurs d’énergie totale par micro-onduleur. Par défaut: Désactivé.",
           "microinverter_power_enabled": "Active tous les capteurs de puissance par micro-onduleur lorsque la télémétrie installateur est disponible. Nécessite un accès installateur. Par défaut: Désactivé.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Avant toute nouvelle modification, attendez l’heure indiquée dans retry_not_before sur le capteur de limite d’injection.",
       "export_limit_invalid_slew": "Saisissez un nombre positif avec au plus deux décimales.",
       "grid_profile_session_expired": "La session Enlighten a expiré ou a été refusée. Ouvrez Authentification, relancez l’authentification, puis réessayez.",
-      "export_limit_session_expired": "La session Enlighten a expiré ou a été refusée. Ouvrez Authentification, relancez l’authentification, puis réessayez."
+      "export_limit_session_expired": "La session Enlighten a expiré ou a été refusée. Ouvrez Authentification, relancez l’authentification, puis réessayez.",
+      "local_battery_requires_gateway": "Nécessite un accès local à la passerelle. Le mode persiste après l’arrêt. Rétablissez le programme avant de désactiver."
     },
     "abort": {
       "migration_no_envoy_sources": "Aucun capteur d’énergie Enphase Envoy n’est disponible pour la migration.",
@@ -2155,6 +2163,12 @@
           "importexport": "Importation et exportation",
           "importonly": "Importation uniquement",
           "exportonly": "Exportation uniquement",
+          "local_mode_0": "Local · Rétablir le programme",
+          "local_mode_1": "Local · Bilan nul",
+          "local_mode_2": "Local · Charger depuis le réseau",
+          "local_mode_3": "Local · Décharger vers le réseau",
+          "local_mode_4": "Local · Aucune décharge",
+          "local_mode_5": "Local · Décharger pour la consommation",
           "manual_charging": "Manuel",
           "scheduled_charging": "Planifié",
           "green_charging": "Vert",

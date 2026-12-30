@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Authenticatie-instellingen zijn niet beschikbaar zolang de Enphase-service niet beschikbaar is."
     },
+    "battery_override_unconfirmed": {
+      "message": "Modus niet bevestigd. Controleer de gateway voordat je het opnieuw probeert."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Updates van het batterijprofiel zijn niet toegestaan voor dit account."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen",
               "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
+              "local_battery_control": "Lokale batterijregeling (experimenteel)",
               "local_gateway_enabled": "Lokale toegang tot de gateway",
               "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen"
             },
             "data_description": {
               "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
               "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
+              "local_battery_control": "Gebruikt een ongedocumenteerde API. Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling.",
               "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway.",
               "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Batterijvermogen per richting inschakelen",
           "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen",
           "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
+          "local_battery_control": "Lokale batterijregeling (experimenteel)",
           "local_gateway_enabled": "Lokale toegang tot de gateway",
           "microinverter_lifetime_energy_enabled": "Levensduurenergie van micro-omvormers inschakelen",
           "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Voegt vier vermogenssensoren in watt toe voor het laden van de IQ Battery via het net en de zonnepanelen en het ontladen naar het huis en het net. De schattingen zijn gemiddelden over de rapportage-intervallen van de Enphase-cloud en kunnen achterlopen op de metingen van de gateway. Standaard uitgeschakeld.",
           "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
           "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
+          "local_battery_control": "Gebruikt een ongedocumenteerde API. Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling.",
           "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway.",
           "microinverter_lifetime_energy_enabled": "Schakelt alle levensduurenergiesensoren per micro-omvormer in. Standaard: Uitgeschakeld.",
           "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Wacht met de volgende wijziging tot het tijdstip in retry_not_before op de sensor voor de terugleverlimiet.",
       "export_limit_invalid_slew": "Voer een positief getal met maximaal twee decimalen in.",
       "grid_profile_session_expired": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw.",
-      "export_limit_session_expired": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw."
+      "export_limit_session_expired": "De Enlighten-sessie is verlopen of geweigerd. Open Authenticatie, meld u opnieuw aan en probeer het opnieuw.",
+      "local_battery_requires_gateway": "Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling."
     },
     "abort": {
       "migration_no_envoy_sources": "Er zijn geen Enphase Envoy-energiesensoren beschikbaar om te migreren.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import en export",
           "importonly": "Alleen import",
           "exportonly": "Alleen export",
+          "local_mode_0": "Lokaal · Schema hervatten",
+          "local_mode_1": "Lokaal · Nul op de meter",
+          "local_mode_2": "Lokaal · Laden van het net",
+          "local_mode_3": "Lokaal · Ontladen naar het net",
+          "local_mode_4": "Lokaal · Niet ontladen",
+          "local_mode_5": "Lokaal · Ontladen voor eigen verbruik",
           "manual_charging": "Handmatig",
           "scheduled_charging": "Gepland",
           "green_charging": "Groen",
