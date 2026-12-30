@@ -580,7 +580,7 @@ class EvseRuntime:
     def evse_power_read_status_available(self, serial: str) -> bool:
         """Require fresh status and independent power evidence outside reload."""
         channel = (self.coordinator.data or {}).get(serial, {})
-        if EVSE_RESTORED_POWER_UNTIL in channel:
+        if self._reload_needs_fresh_status and EVSE_RESTORED_POWER_UNTIL in channel:
             return self.coordinator.runtime_active and read_deadline_active(
                 channel[EVSE_RESTORED_POWER_UNTIL]
             )

@@ -4817,6 +4817,42 @@ async def test_meter_deadline_survives_stale_summary_and_reload(
         await power.async_remove()
 
 
+async def test_restored_power_requires_fresh_status_after_confirmation(
+    charging_polls, coordinator_factory
+):
+    """A repeated meter report must not bypass status expiry after reload."""
+    from custom_components.enphase_ev.const import (
+        EVSE_POWER_VALID_UNTIL,
+        EVSE_STATUS_VALID_UNTIL,
+    )
+    from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord, serial, start, poll, advance, _ = charging_polls
+    await poll(0, 0)
+    row = await poll(300, 300)
+    deadline = row[EVSE_POWER_VALID_UNTIL]
+    advance(310)
+    restored = coordinator_factory(client=coord.client)
+    try:
+        ReloadSnapshot.capture(coord).apply(restored)
+        power = EnphasePowerSensor(restored, serial)
+        assert power.available and power.native_value == 3600
+        advance(330)
+        await restored.async_refresh()
+        assert restored.last_update_success
+        assert not restored.evse_runtime.reload_status_pending
+        confirmed = restored.data[serial]
+        assert confirmed[EVSE_POWER_VALID_UNTIL] == deadline
+        assert confirmed[EVSE_STATUS_VALID_UNTIL] == start + timedelta(seconds=450)
+        assert confirmed[EVSE_STATUS_VALID_UNTIL] < deadline
+        assert power.available and power.native_value == 3600
+        advance(450)
+        assert not power.available
+    finally:
+        restored.mark_runtime_stopped()
+
+
 async def test_meter_deadline_after_summary_failure(charging_polls):
     from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
 
