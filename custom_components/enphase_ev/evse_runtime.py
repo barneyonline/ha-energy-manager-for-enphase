@@ -4152,13 +4152,28 @@ class EvseRuntime:
         previous_data = previous_entry or {}
         restored = EVSE_RESTORED_POWER_UNTIL in previous_data
         last_energy_ts = previous.get("derived_last_energy_ts")
+        started = (
+            previous_data.get("actual_charging") is False
+            and payload.get("actual_charging") is True
+        )
+        # A delayed summary can advance the meter clock but still predate
+        # charging. Keep the start fixed across polls until the first sample.
+        charging_since = (
+            payload.get("sampled_at_ts")
+            if started
+            else previous.get("derived_pending_charge_start_ts")
+        )
         sample_ts = (
             lifetime.sampled_at.timestamp()
             if lifetime is not None and lifetime.sampled_at is not None
             else None
         )
-        if sample_ts is None or (
-            isinstance(last_energy_ts, (int, float)) and sample_ts <= last_energy_ts
+        if (
+            sample_ts is None
+            or (
+                isinstance(last_energy_ts, (int, float)) and sample_ts <= last_energy_ts
+            )
+            or (isinstance(charging_since, (int, float)) and sample_ts < charging_since)
         ):
             lifetime = None
         if restored and not has_live_charging_state and lifetime is None:
@@ -4176,10 +4191,6 @@ class EvseRuntime:
             # A fresh charging status can change power without sampling the meter.
             # Keep the meter clock to reject replayed reports, but never start
             # a charging window from an idle counter on a status-only transition.
-            started = (
-                previous_data.get("actual_charging") is False
-                and payload.get("actual_charging") is True
-            )
             snapshot["derived_last_lifetime_kwh"] = (
                 None if started else previous["derived_last_lifetime_kwh"]
             )
@@ -4197,6 +4208,11 @@ class EvseRuntime:
         observed_idle = (
             has_live_charging_state and payload.get("actual_charging") is False
         )
+        if lifetime is None and charging_since is not None and not observed_idle:
+            snapshot["derived_pending_charge_start_ts"] = charging_since
+        else:
+            snapshot.pop("derived_pending_charge_start_ts", None)
+            payload.pop("derived_pending_charge_start_ts", None)
         if observed_idle:
             payload[EVSE_OBSERVED_IDLE] = True
         elif (
