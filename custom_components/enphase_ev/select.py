@@ -205,7 +205,8 @@ async def async_setup_entry(
         retain_battery_schedule_editor = _retain_battery_schedule_editor(coord, entry)
         export_runtime = getattr(coord, "export_limit_runtime", None)
         retain_export_limit = (
-            isinstance(export_runtime, ExportLimitRuntime) and export_runtime.enabled
+            isinstance(export_runtime, ExportLimitRuntime)
+            and export_runtime.controls_enabled
         )
         if retain_export_limit and not export_limit_added:
             async_add_entities([ExportLimitSelect(coord)], update_before_add=False)
@@ -359,7 +360,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
     @property
     def current_option(self) -> str | None:
         runtime = cast(ExportLimitRuntime, self._coord.export_limit_runtime)
-        snapshot = runtime.snapshot
+        snapshot = runtime.display_snapshot
         if snapshot is None or not snapshot.supported:
             return None
         requested = runtime.requested_limit_enabled
@@ -370,15 +371,13 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
     def extra_state_attributes(self) -> dict[str, object]:
         entry = self._coord.config_entry
         options = entry.options if entry is not None else {}
-        snapshot = self._coord.export_limit_runtime.snapshot
+        runtime = self._coord.export_limit_runtime
         override = options.get(OPT_EXPORT_LIMIT_SLEW_RATE)
         return {
             "last_successful_readback": self._coord.export_limit_runtime.last_readback,
             "default_limit_watts": options.get(OPT_EXPORT_LIMIT_DEFAULT_WATTS, 0),
             "default_slew_rate": (
-                override
-                if override is not None
-                else snapshot.slew if snapshot else None
+                override if override is not None else runtime.gateway_slew_rate
             ),
             "slew_rate_source": "saved_override" if override is not None else "gateway",
         }

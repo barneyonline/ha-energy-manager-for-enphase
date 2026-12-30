@@ -2520,7 +2520,18 @@ def test_features_and_session_guidance_are_localized() -> None:
             "grid_profile_controls_enabled",
             "microinverter_power_enabled",
             "export_limit_controls_enabled",
+            "local_gateway_enabled",
         }
+        assert "local_gateway_fingerprint" not in steps["features"]["data"]
+        assert data["issues"]["gateway_certificate"]["description"]
+        assert set(
+            PLACEHOLDER_RE.findall(
+                data["issues"]["export_limit_cloud_sync"]["description"]
+            )
+        ) == {"requested", "reported"}
+        assert data["entity"]["sensor"]["export_limit"]["state_attributes"][
+            "request_status"
+        ]["state"]["local_confirmed"]
         assert steps["init"]["menu_options"]["features"]
         assert steps["init"]["menu_option_descriptions"]["features"]
         message = data["options"]["abort"]["grid_profile_session_expired"]

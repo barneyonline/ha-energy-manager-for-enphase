@@ -1,0 +1,1262 @@
+"""Local export reads, writes and owner credential boundaries."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+import time
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
+import aiohttp
+import pytest
+
+from custom_components.enphase_ev.api import EnphaseEVClient
+from custom_components.enphase_ev.api_client.export_limit_surface import (
+    SiteLimit,
+    export_limit_write_trace,
+)
+from custom_components.enphase_ev.const import BASE_URL, OPT_LOCAL_GATEWAY_PIN
+from custom_components.enphase_ev.diagnostics import _redact_diagnostics_payload
+from custom_components.enphase_ev.local_gateway import (
+    GatewayScope,
+    LocalWriteResult,
+    LocalGateway,
+)
+from custom_components.enphase_ev.api_client.local_gateway_surface import (
+    parse_owner_token,
+)
+
+SERIAL = "123456789012"
+PIN = "ab" * 32
+CLOUD = SiteLimit(SERIAL, True, True, 0.0, 0.0)
+INFO = f"<envoy><device><sn>{SERIAL}</sn></device></envoy>".encode()
+BODY = {
+    "filename": "site_settings",
+    "dynamic_pel_settings": {
+        "enable": True,
+        "export_limit": True,
+        "enable_dynamic_limiting": False,
+        "limit_value_W": 0.0,
+        "slew_rate": 6980.0,
+    },
+}
+
+
+def owner(**changes):
+    claims = {
+        "iss": "Entrez",
+        "aud": SERIAL,
+        "enphaseUser": "owner",
+        "exp": int(time.time()) + 86400,
+        **changes,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    header = (
+        base64.urlsafe_b64encode(b'{"alg":"ES256","typ":"JWT"}').decode().rstrip("=")
+    )
+    signature = base64.urlsafe_b64encode(bytes(64)).decode().rstrip("=")
+    return json.dumps({"token": f"{header}.{encoded}.{signature}"})
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"aud": "other"},
+        {"iss": "elsewhere"},
+        {"enphaseUser": "installer"},
+        {"exp": False},
+        {"exp": 10**400},
+        {"exp": 1},
+    ],
+)
+def test_invalid_owner(changes):
+    with pytest.raises(ValueError):
+        parse_owner_token(owner(**changes), SERIAL)
+
+
+def _gateway_coordinator(hass, client):
+    return SimpleNamespace(hass=hass, client=client, inventory_view=SimpleNamespace())
+
+
+def response(content=b"", status=200):
+    r = MagicMock(
+        status=status, headers={"Retry-After": "600"} if status in (429, 503) else {}
+    )
+    r.content.iter_chunked.return_value.__aiter__.return_value = [
+        content.encode() if isinstance(content, str) else content
+    ]
+    r.text = AsyncMock(return_value=content)
+    r.__aenter__.return_value = r
+    return r
+
+
+def _gateway_session():
+    session = MagicMock(trust_env=False, cookie_jar=aiohttp.DummyCookieJar())
+    session.trace_configs = [export_limit_write_trace()]
+    session.get = MagicMock()
+    session.get.client = EnphaseEVClient(
+        session, "123", None, "session", cookie_header_session=session
+    )
+    return session
+
+
+@pytest.fixture
+async def http():
+    return _gateway_session().get
+
+
+async def test_gateway_rejects_environment_proxy(http):
+    http.client._cookie_header_session.trust_env = True
+    with pytest.raises(ValueError):
+        await LocalGateway(PIN).read(SERIAL, http.client)
+    http.assert_not_called()
+
+
+async def test_scoped_reads_and_renewal(http):
+    g = LocalGateway(PIN)
+    jwt = owner()
+    local = response(json.dumps(BODY))
+    http.side_effect = [
+        response(INFO),
+        response(jwt),
+        local,
+        response(INFO),
+        local,
+        response(INFO),
+        response(owner()),
+        local,
+    ]
+    assert await g.read(SERIAL, http.client) == replace(CLOUD, slew=6980.0)
+    assert await g.read(SERIAL, http.client) == replace(CLOUD, slew=6980.0)
+    g._owner = replace(g._owner, expires=int(time.time()) + 120)
+    g._mint_after = 0
+    await g.read(SERIAL, http.client)
+    calls = http.call_args_list
+    assert len(calls) == 8
+    for index, call in enumerate(calls):
+        assert call.kwargs["allow_redirects"] is False
+        if index in (1, 6):
+            assert call.args == (BASE_URL + "/entrez-auth-token",)
+            assert call.kwargs["headers"] == {"Cookie": "session"}
+            assert call.kwargs["params"] == {"serial_num": SERIAL}
+            assert "ssl" not in call.kwargs
+        else:
+            assert call.kwargs["ssl"].fingerprint == bytes.fromhex(PIN)
+            if index in (0, 3, 5):
+                assert call.args == ("https://envoy.local/info.xml",)
+                assert "headers" not in call.kwargs
+            else:
+                assert call.args == ("https://envoy.local/ivp/ss/dpel",)
+                assert set(call.kwargs["headers"]) == {"Authorization"}
+
+
+@pytest.mark.parametrize("serial,pin", [("bad", PIN), (SERIAL, ""), (SERIAL, "aa")])
+async def test_bad_identity_before_network(http, serial, pin):
+    with pytest.raises(ValueError):
+        await LocalGateway(pin).read(serial, http.client)
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body,status",
+    [
+        (b"x" * 65537, 200),
+        (b"<!DOCTYPE x>", 200),
+        (INFO, 302),
+        (b"<d/>", 200),
+        (INFO.replace(SERIAL.encode(), b"other"), 200),
+    ],
+)
+async def test_untrusted_gateway(http, body, status):
+    http.return_value = response(body, status)
+    with pytest.raises(ValueError):
+        await LocalGateway(PIN).read(SERIAL, http.client)
+    assert http.call_count == 1
+
+
+async def test_denied_issuance(http):
+    g = LocalGateway(PIN)
+    http.side_effect = [
+        response(INFO),
+        response(INFO),
+        response(status=429),
+        response(INFO),
+    ]
+    for cookie in ("", "session", "session"):
+        if cookie and http.call_count == 1:
+            g._mint_after = 0
+        with pytest.raises(ValueError):
+            http.client._cookie = cookie
+            await g.read(SERIAL, http.client)
+    assert g._mint_after > time.monotonic() + 500
+    assert http.call_count == 4
+    with pytest.raises(ValueError):
+        parse_owner_token('{"token":"unexpected"}', SERIAL)
+
+
+@pytest.mark.parametrize("code", [401, 403, 302])
+async def test_auth_failure_does_not_replay(http, code):
+    g = LocalGateway(PIN)
+    http.side_effect = [response(INFO), response(owner()), response(status=code)]
+    with pytest.raises(ValueError):
+        await g.read(SERIAL, http.client)
+    assert http.call_count == 3
+    assert bool(g._owner.token) == (code == 302)
+
+
+@pytest.mark.parametrize("data", [{"filename": "wrong"}, dict(BODY, err="unexpected")])
+async def test_bad_site_settings(http, data):
+    http.side_effect = [response(INFO), response(owner()), response(json.dumps(data))]
+    with pytest.raises(ValueError):
+        await LocalGateway(PIN).read(SERIAL, http.client)
+
+
+@pytest.mark.parametrize(
+    "value,status",
+    [
+        (CLOUD, "matched"),
+        (replace(CLOUD, enabled=False), "different"),
+        (replace(CLOUD, watts=1.0), "different"),
+        (
+            aiohttp.ServerFingerprintMismatch(b"a", b"b", "host", 443),
+            "certificate_mismatch",
+        ),
+        (TimeoutError("secret"), "unavailable"),
+    ],
+)
+async def test_observe(hass, value, status):
+    g = LocalGateway(PIN)
+    coord = _gateway_coordinator(
+        hass=hass, client=SimpleNamespace(credential_revision=1, _cookie="secret")
+    )
+    notify = Mock()
+    with patch.object(g, "read", new=AsyncMock(side_effect=[value])) as read:
+        g.observe(coord, CLOUD, notify)
+        g.observe(coord, CLOUD, notify)
+        await g._task
+        g.observe(coord, CLOUD, notify)
+        read.assert_awaited_once()
+    assert g.attributes()["local_gateway"]["status"] == status
+    assert "secret" not in str(g.attributes())
+    notify.assert_called_once()
+    g.clear()
+    assert g.attributes() == {}
+
+
+async def test_cancel_and_changed_credentials(hass):
+    g = LocalGateway(PIN)
+    coord = _gateway_coordinator(
+        hass=hass, client=SimpleNamespace(credential_revision=1, _cookie="secret")
+    )
+    publish = Mock()
+    with patch.object(g, "read", side_effect=lambda *_: CLOUD):
+        await g._compare(coord, GatewayScope(SERIAL, 1), publish)
+        g._scope = (SERIAL, 0)
+        g._cloud = CLOUD
+        await g._compare(coord, GatewayScope(SERIAL, 0), publish)
+    publish.assert_not_called()
+    blocked = asyncio.Event()
+
+    async def slow_read(*_):
+        await blocked.wait()
+        return CLOUD
+
+    with patch.object(g, "read", side_effect=slow_read):
+        g.observe(coord, CLOUD, publish)
+        task = g._task
+        await asyncio.sleep(0)
+        g.clear()
+        await g.drain()
+        assert task.cancelled()
+        publish.assert_not_called()
+
+
+def test_certificate_is_not_in_shared_diagnostics():
+    result = _redact_diagnostics_payload(
+        {"entry_options": {OPT_LOCAL_GATEWAY_PIN: PIN}}
+    )
+    assert PIN not in str(result)
+
+
+async def test_disabled_local_limit_is_distinct_from_zero(hass, http):
+    observer = LocalGateway(PIN)
+    device = _gateway_coordinator(hass, client=http.client)
+    http.side_effect = [
+        response(INFO),
+        response(owner()),
+        response(json.dumps(dict(BODY, dynamic_pel_settings={"enable": False}))),
+    ]
+    observer.observe(device, replace(CLOUD, enabled=False, export=False), Mock())
+    await observer._task
+    result = observer.attributes()["local_gateway"]
+    assert result["status"] == "matched"
+    assert result["enabled"] is False
+    assert result["watts"] is result["slew_rate"] is result["slew_rate_matches"] is None
+    observer.clear()
+
+
+@pytest.mark.parametrize("case", ["valid", "expired", "other", "mismatch", "malformed"])
+async def test_credential_free_pairing_discovery(http, case):
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        discover_gateway,
+    )
+
+    writer = MagicMock()
+    writer.wait_closed = AsyncMock()
+    writer.get_extra_info.return_value.getpeercert.return_value = b"leaf"
+    cert = Mock()
+    name = "other" if case == "other" else f"{SERIAL}.model._mDevice.enphaseenergy.com"
+    cert.subject.get_attributes_for_oid.return_value = [SimpleNamespace(value=name)]
+    now = datetime.now(UTC)
+    cert.not_valid_before_utc = now - timedelta(days=2)
+    cert.not_valid_after_utc = now + timedelta(days=-1 if case == "expired" else 1)
+    http.return_value = response(INFO if case != "mismatch" else b"<root/>")
+    with (
+        patch("asyncio.open_connection", return_value=(None, writer)),
+        patch(
+            "cryptography.x509.load_der_x509_certificate",
+            return_value=cert,
+            side_effect=ValueError if case == "malformed" else None,
+        ),
+    ):
+        if case == "valid":
+            candidate = await discover_gateway(
+                LocalGateway(None)._device_response, http.client
+            )
+            assert candidate.serial == SERIAL
+            assert candidate.fingerprint == sha256(b"leaf").hexdigest()
+        else:
+            with pytest.raises(ValueError):
+                await discover_gateway(LocalGateway(None)._device_response, http.client)
+    writer.close.assert_called_once()
+    writer.wait_closed.assert_awaited_once()
+    if case in ("valid", "mismatch"):
+        http.assert_called_once()
+        assert http.call_args.args == ("https://envoy.local/info.xml",)
+        assert "headers" not in http.call_args.kwargs
+        assert http.call_args.kwargs["ssl"].fingerprint == sha256(b"leaf").digest()
+        assert http.call_args.kwargs["allow_redirects"] is False
+    else:
+        http.assert_not_called()
+
+
+async def _prepared_gateway(
+    hass,
+    *,
+    enabled=True,
+    watts=250,
+    known_schema=True,
+    document_date="2026-01-01 00:00:00",
+    stale_reads=0,
+    status=200,
+    expire=False,
+    lose_response=False,
+):
+    base = replace(
+        CLOUD, enabled=enabled, export=enabled, slew=6980.0 if enabled else 0.0
+    )
+
+    def settings(limit):
+        data = dict(BODY, version="00.01.01", date=document_date)
+        if not limit.enabled:
+            data["dynamic_pel_settings"] = {"enable": False}
+        else:
+            data["dynamic_pel_settings"] = dict(
+                BODY["dynamic_pel_settings"],
+                limit_value_W=limit.watts,
+                slew_rate=limit.slew,
+            )
+        if not known_schema:
+            data["version"] = "unknown"
+        return response(json.dumps(data))
+
+    target = replace(
+        base,
+        enabled=watts is not None,
+        export=watts is not None,
+        watts=float(watts or 0),
+        slew=6980.0 if watts is not None else 0.0,
+    )
+    g = LocalGateway(PIN)
+    s = _gateway_session()
+    client = s.get.client
+    coord = _gateway_coordinator(hass, client=client)
+    s.get = MagicMock(
+        side_effect=[
+            response(INFO),
+            response(owner()),
+            settings(base),
+            response(INFO),
+            settings(base),
+            response(INFO),
+            settings(base if stale_reads else target),
+            response(INFO),
+            settings(base if stale_reads > 1 else target),
+        ]
+    )
+    s.post = MagicMock(return_value=response(status=status))
+
+    def post(*args, trace_request_ctx, **kwargs):
+        if expire:
+            g._owner = replace(g._owner, expires=time.time() + 60)
+        trace_request_ctx()
+        if lose_response:
+            raise TimeoutError
+        return s.post.return_value
+
+    s.post.side_effect = post
+    g.observe(coord, base, Mock())
+    await g._task
+    return SimpleNamespace(
+        gateway=g,
+        session=s,
+        client=client,
+        coordinator=coord,
+        baseline=base,
+        target=target,
+        watts=watts,
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "invalid",
+        "invalid_date",
+        "changed",
+        "offline",
+        "bad_scope",
+        "rate",
+        "watts",
+        "unverified",
+        "unpaired",
+    ],
+)
+async def test_refuse_unverified_baseline(hass, case):
+    device = await _prepared_gateway(
+        hass,
+        known_schema=case != "invalid",
+        **({"document_date": None} if case == "invalid_date" else {}),
+    )
+    if case == "unpaired":
+        device.gateway._fingerprint = None
+    if case == "offline":
+        device.gateway._task = None
+        device.gateway._cloud = None
+    if case == "bad_scope":
+        device.client.credential_revision = 1
+    if case == "rate":
+        device.gateway._cloud = replace(device.baseline, slew=100.0)
+    if case == "watts":
+        device.gateway._cloud = replace(device.baseline, watts=1.0)
+    if case == "unverified":
+        device.gateway._cloud = replace(device.baseline, enabled=False)
+    authorize = Mock()
+    with pytest.raises(ValueError):
+        await device.gateway.write(
+            device.client,
+            (
+                replace(device.baseline, slew=100.0)
+                if case == "changed"
+                else device.baseline
+            ),
+            device.watts,
+            6980.0,
+            authorize,
+            AsyncMock(),
+        )
+    device.session.post.assert_not_called()
+    authorize.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["retired", "stale", "mid_read", "throttled", "denied", "expiry"]
+)
+async def test_interrupted_write_never_replays(hass, case):
+    device = await _prepared_gateway(
+        hass,
+        stale_reads=int(case == "retired"),
+        expire=case == "expiry",
+        status={"throttled": 429, "denied": 403}.get(case, 200),
+    )
+    authorize = Mock()
+    if case == "stale":
+        authorize.side_effect = lambda: setattr(device.client, "credential_revision", 1)
+    if case == "mid_read":
+        original = device.gateway.read
+
+        async def retire_after_get(*args):
+            result = await original(*args)
+            if device.session.post.called:
+                device.gateway.clear()
+            return result
+
+        device.gateway.read = retire_after_get
+    with patch(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep",
+        new=AsyncMock(side_effect=lambda _: device.gateway.clear()),
+    ):
+        with pytest.raises(ValueError):
+            await device.gateway.write(
+                device.client,
+                device.baseline,
+                device.watts,
+                6980.0,
+                authorize,
+                AsyncMock(),
+            )
+    device.session.post.assert_called_once()
+    if case == "throttled":
+        assert device.gateway.diagnostics()["next_check_in_seconds"] > 590
+        assert device.gateway.diagnostics()["last_write"] == "rejected"
+    if case == "stale":
+        assert device.session.get.call_count == 5
+
+
+@pytest.mark.parametrize("case", ["enable", "disable", "timeout", "delayed", "wrong"])
+async def test_single_pinned_write_and_device_readback(hass, case):
+    device = await _prepared_gateway(
+        hass,
+        enabled=case != "enable",
+        watts=None if case == "disable" else 250,
+        stale_reads={"wrong": 2, "delayed": 1}.get(case, 0),
+        lose_response=case == "timeout",
+    )
+    authorize = Mock()
+    clock = SimpleNamespace(
+        monotonic=Mock(return_value=time.monotonic()), time=time.time
+    )
+    with (
+        patch("custom_components.enphase_ev.local_gateway.time", clock),
+        patch(
+            "custom_components.enphase_ev.local_gateway.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as delay,
+    ):
+        assert await device.gateway.write(
+            device.client, device.baseline, device.watts, 6980.0, authorize, AsyncMock()
+        ) is (
+            LocalWriteResult.MISMATCH if case == "wrong" else LocalWriteResult.CONFIRMED
+        )
+        assert device.gateway.diagnostics()["next_check_in_seconds"] == 60
+        assert delay.await_count == int(case in {"wrong", "delayed"})
+    authorize.assert_called_once()
+    device.session.post.assert_called_once()
+    args = device.session.post.call_args
+    assert args.args == ("https://envoy.local/ivp/ss/dpel",)
+    assert args.kwargs["allow_redirects"] is False
+    assert args.kwargs["ssl"].fingerprint == bytes.fromhex(PIN)
+    assert set(args.kwargs["headers"]) == {"Authorization"}
+    body = args.kwargs["json"]
+    assert body["filename"] == "site_settings" and body["version"] == "00.01.01"
+    assert body["dynamic_pel_settings"] == (
+        {"enable": False}
+        if device.watts is None
+        else dict(BODY["dynamic_pel_settings"], limit_value_W=device.watts)
+    )
+    if case != "wrong":
+        assert device.gateway.last_reading == device.target
+        device.gateway.observe(device.coordinator, device.target, Mock())
+        assert device.gateway.attributes()["local_gateway"]["status"] == "matched"
+        device.gateway._next = 0
+        with patch.object(device.gateway, "read", return_value=device.baseline):
+            device.gateway.observe(device.coordinator, device.target, Mock())
+            await device.gateway._task
+        assert device.gateway.last_reading == device.baseline
+
+
+@pytest.mark.parametrize("code", [401, 403])
+async def test_cached_access_rejection_renews_once(http, code):
+    g = LocalGateway(PIN)
+    original = owner()
+    fresh = owner(exp=int(time.time()) + 43200)
+    http.side_effect = [
+        response(INFO),
+        response(original),
+        response(json.dumps(BODY)),
+        response(INFO),
+        response(status=code),
+        response(fresh),
+        response(json.dumps(BODY)),
+    ]
+    await g.read(SERIAL, http.client)
+    g._mint_after = 0
+    assert (await g.read(SERIAL, http.client)).watts == 0
+    assert http.call_count == 7
+    assert http.call_args.kwargs["headers"] == {
+        "Authorization": "Bearer " + json.loads(fresh)["token"]
+    }
+    assert g.diagnostics()["renewal_status"] == "valid"
+    assert g.diagnostics()["owner_access_remaining_seconds"] > 42000
+    assert g.diagnostics()["renewal_cooldown_seconds"] > 290
+    output = json.dumps(g.diagnostics())
+    for private in (SERIAL, PIN, "private-session", json.loads(fresh)["token"]):
+        assert private not in output
+    g.clear()
+    assert g.diagnostics()["owner_access_remaining_seconds"] == 0
+
+
+@pytest.mark.parametrize("problem", [TimeoutError("private-session"), 408, 429, 503])
+async def test_early_renewal_outage_uses_only_unexpired_owner_access(http, problem):
+    g = LocalGateway(PIN)
+    http.side_effect = [
+        response(INFO),
+        response(owner(exp=int(time.time()) + 900)),
+        response(json.dumps(BODY)),
+        response(INFO),
+        response(status=problem) if isinstance(problem, int) else problem,
+        response(json.dumps(BODY)),
+        response(INFO),
+        response(json.dumps(BODY)),
+        response(INFO),
+    ]
+    await g.read(SERIAL, http.client)
+    g._mint_after = 0
+    for _ in range(2):
+        assert (await g.read(SERIAL, http.client)).watts == 0
+    assert g.diagnostics()["renewal_status"] == "deferred"
+    g._owner = replace(g._owner, expires=int(time.time()) + 30)
+    with pytest.raises(ValueError):
+        await g.read(SERIAL, http.client)
+    assert not g._owner.token and http.call_count == 9
+    assert "private-session" not in str(g.diagnostics())
+
+
+@pytest.fixture
+async def denied_renewal(http):
+    g = LocalGateway(PIN)
+    http.side_effect = [
+        response(INFO),
+        response(owner(exp=int(time.time()) + 120)),
+        response(json.dumps(BODY)),
+        response(INFO),
+        response(status=403),
+    ]
+    await g.read(SERIAL, http.client)
+    g._mint_after = 0
+    return g
+
+
+async def test_owner_denial_drops_previous_token(http, denied_renewal):
+    g = denied_renewal
+    with pytest.raises(ValueError):
+        await g.read(SERIAL, http.client)
+    assert not g._owner.token
+    assert g.diagnostics()["renewal_status"] == "denied"
+    assert http.call_count == 5
+
+
+async def test_local_backoff_and_recovery_health(hass):
+    coord = _gateway_coordinator(
+        hass=hass,
+        client=SimpleNamespace(credential_revision=1, _cookie="private-session"),
+    )
+    g = LocalGateway(PIN)
+    clock = SimpleNamespace(monotonic=Mock(return_value=100.0), time=time.time)
+    with (
+        patch("custom_components.enphase_ev.local_gateway.time", clock),
+        patch.object(
+            g, "read", side_effect=[TimeoutError("private-session")] * 4 + [CLOUD]
+        ) as read,
+    ):
+        for count, delay in enumerate((60, 120, 240, 300), 1):
+            g._next = 0
+            g.observe(coord, CLOUD, Mock())
+            await g._task
+            g.observe(coord, CLOUD, Mock())
+            assert read.await_count == count
+            diag = g.diagnostics()
+            assert diag["consecutive_failures"] == count
+            assert diag["next_check_in_seconds"] == delay
+            assert diag["last_failure"]["reason"] == "timeout"
+            assert "private-session" not in str(diag)
+        g._next = 0
+        g.observe(coord, CLOUD, Mock())
+        await g._task
+        assert g.diagnostics()["consecutive_failures"] == 0
+        assert g.diagnostics()["status"] == "matched"
+        assert g.diagnostics()["last_success"]
+
+
+async def test_bad_refresh_never_reuses_untrusted_binding(http):
+    gateway = LocalGateway(PIN)
+    http.side_effect = [
+        response(INFO),
+        response(owner(exp=int(time.time()) + 900)),
+        response(json.dumps(BODY)),
+        response(INFO),
+        response(owner(aud="other")),
+    ]
+    await gateway.read(SERIAL, http.client)
+    gateway._mint_after = 0
+    with pytest.raises(ValueError):
+        await gateway.read(SERIAL, http.client)
+    assert not gateway._owner.token
+    assert gateway.diagnostics()["last_renewal_http_status"] == 200
+    assert gateway.diagnostics()["renewal_status"] == "failed"
+    await gateway.foreground_failure(
+        aiohttp.ServerFingerprintMismatch(b"a", b"b", "private-session", 443)
+    )
+    assert gateway.diagnostics()["status"] == "certificate_mismatch"
+    assert "private-session" not in str(gateway.diagnostics())
+
+
+@pytest.mark.parametrize("origin", ["device", "owner"])
+async def test_reload_respects_retry_after(hass, http, origin):
+    g = LocalGateway(PIN)
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await g.restore_deadlines(store)
+    http.side_effect = ([response(INFO)] if origin == "owner" else []) + [
+        response(status=429)
+    ]
+    with pytest.raises(ValueError):
+        await g.read(SERIAL, http.client)
+    saved = store.async_save.call_args.args[0]
+    assert saved[origin] > time.time() + 590
+    assert set(saved) == {"owner", "device", "failures", "next"}
+    store.async_load.return_value = saved
+    replacement = LocalGateway(PIN)
+    await replacement.restore_deadlines(store)
+    replacement.observe(_gateway_coordinator(hass, http.client), CLOUD, Mock())
+    assert replacement._task is None
+    assert replacement.diagnostics()["next_check_in_seconds"] > 590
+    http.reset_mock()
+    http.side_effect = [response(INFO)]
+    with pytest.raises(ValueError):
+        await replacement.read(SERIAL, http.client)
+    assert http.call_count == int(origin == "owner")
+
+
+@pytest.mark.parametrize("case", ["connect", "trace"])
+async def test_block_unguarded_dispatch(hass, case):
+    device = await _prepared_gateway(
+        hass,
+    )
+    authorize = Mock()
+    if case == "trace":
+        device.session.trace_configs = []
+    else:
+        device.session.post.side_effect = TimeoutError
+    device.gateway._write_status = 200
+    device.gateway._write_outcome = "confirmed"
+    with pytest.raises(RuntimeError if case == "trace" else TimeoutError) as failure:
+        await device.gateway.write(
+            device.client, device.baseline, device.watts, 6980.0, authorize, AsyncMock()
+        )
+    authorize.assert_not_called()
+    if case == "trace":
+        assert device.session.get.call_count == 3
+        device.session.post.assert_not_called()
+        return
+    assert device.session.get.call_count == 5
+    await device.gateway.foreground_failure(failure.value)
+    health = device.gateway.diagnostics()
+    assert health["last_failure"]["stage"] == "submission"
+    assert health["last_write"] == "not_sent"
+    assert health["last_write_http_status"] is None
+
+
+async def test_reload_preserves_observation_backoff(hass, http, caplog):
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value={"owner": 0, "device": 0}),
+        async_save=AsyncMock(),
+    )
+    coord = _gateway_coordinator(hass, client=http.client)
+    gateway = LocalGateway(PIN)
+    await gateway.restore_deadlines(store)
+    http.side_effect = TimeoutError
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    store.async_load.return_value = store.async_save.call_args.args[0]
+    replacement = LocalGateway(PIN)
+    await replacement.restore_deadlines(store)
+    replacement.observe(coord, CLOUD, Mock())
+    assert replacement._task is None
+    assert replacement.diagnostics()["consecutive_failures"] == 1
+    replacement._next = 0
+    with patch.object(replacement, "read", return_value=CLOUD):
+        replacement.observe(coord, CLOUD, Mock())
+        await replacement._task
+    assert store.async_save.call_args.args[0]["failures"] == 0
+    http.client.credential_revision += 1
+    store.async_save.side_effect = OSError
+    replacement.observe(coord, CLOUD, Mock())
+    await replacement._task
+    assert replacement.status == "unavailable"
+    assert "Could not save local gateway retry deadlines" in caplog.text
+
+
+@pytest.mark.parametrize("stage", ["identity", "issuance", "settings"])
+async def test_credential_change_during_read(http, stage):
+    gateway = LocalGateway(PIN)
+
+    def retire():
+        http.client.credential_revision += 1
+
+    def request(url, **kwargs):
+        if url.endswith("/info.xml"):
+            if stage == "identity":
+                retire()
+            return response(INFO)
+        if url.endswith("/ivp/ss/dpel"):
+            assert stage == "settings"
+            retire()
+            return response(json.dumps(BODY))
+        assert stage != "identity"
+        if stage == "issuance":
+            retire()
+        return response(owner())
+
+    http.side_effect = request
+    with pytest.raises(ValueError):
+        await gateway.read(SERIAL, http.client)
+    assert not gateway._owner.token
+
+
+@pytest.mark.parametrize("retire", [False, True])
+async def test_write_readback_clears_persisted_backoff(hass, retire):
+    device = await _prepared_gateway(hass, enabled=False)
+    gateway = device.gateway
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await gateway.restore_deadlines(store)
+    await gateway.foreground_failure(TimeoutError())
+    assert store.async_save.call_args.args[0]["failures"] == 1
+    if retire:
+        store.async_save.side_effect = lambda _: gateway.clear()
+    write = gateway.write(
+        device.client, device.baseline, device.watts, 6980.0, Mock(), AsyncMock()
+    )
+    if retire:
+        with pytest.raises(ValueError):
+            await write
+    else:
+        assert await write is LocalWriteResult.CONFIRMED
+    store.async_load.return_value = store.async_save.call_args.args[0]
+    replacement = LocalGateway(PIN)
+    await replacement.restore_deadlines(store)
+    assert replacement.diagnostics()["consecutive_failures"] == 0
+    assert store.async_load.return_value["failures"] == 0
+
+
+async def test_cancel_during_denial_save_revokes_access(http, denied_renewal):
+    gateway = denied_renewal
+    with patch.object(
+        gateway, "_save_deadlines", side_effect=[None, asyncio.CancelledError]
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await gateway.read(SERIAL, http.client)
+    assert not gateway._owner.token
+    assert gateway.diagnostics()["renewal_status"] == "denied"
+
+
+async def test_inventory_gap_preserves_backoff(hass, http):
+    gateway = LocalGateway(PIN)
+    coord = _gateway_coordinator(hass, client=http.client)
+    await gateway.foreground_failure(TimeoutError())
+    gateway.clear(preserve_schedule=True)
+    gateway.observe(coord, CLOUD, Mock())
+    assert gateway._task is None
+    assert gateway.diagnostics()["consecutive_failures"] == 1
+    assert gateway.diagnostics()["last_failure"]["reason"] == "timeout"
+
+
+async def test_cloud_change_does_not_hide_backoff(hass, http):
+    gateway = LocalGateway(PIN)
+    coord = _gateway_coordinator(hass, client=http.client)
+    http.side_effect = TimeoutError
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    gateway.observe(coord, replace(CLOUD, watts=150.0), Mock())
+    assert gateway.status == "unavailable"
+    assert http.call_count == 1
+
+
+async def test_renewal_cooldown_includes_admission_delay(http):
+    gateway = LocalGateway(PIN)
+    clock = SimpleNamespace(monotonic=Mock(return_value=100.0), time=time.time)
+
+    async def issue(serial, require_current, on_headers):
+        clock.monotonic.return_value = 130.0
+        on_headers(200, 0)
+        return owner().encode()
+
+    with (
+        patch("custom_components.enphase_ev.local_gateway.time", clock),
+        patch.object(http.client, "async_gateway_owner_body", side_effect=issue),
+    ):
+        await gateway._ensure_token(SERIAL, http.client, Mock())
+        assert gateway.diagnostics()["renewal_cooldown_seconds"] == 300
+
+
+async def test_cancel_saving_recovery_keeps_consistent_readback(hass):
+    device = await _prepared_gateway(hass, enabled=False)
+    gateway = device.gateway
+    await gateway.foreground_failure(TimeoutError())
+    with patch.object(gateway, "_save_deadlines", side_effect=asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await gateway.write(
+                device.client,
+                device.baseline,
+                device.watts,
+                6980.0,
+                Mock(),
+                AsyncMock(),
+            )
+    gateway.observe(device.coordinator, device.target, Mock())
+    assert gateway.status == "different"
+    assert gateway.attributes()["local_gateway"]["sampled_at"]
+    device.session.post.assert_not_called()
+
+
+async def test_revision_changes_before_scheduled_read(hass, http):
+    gateway = LocalGateway(PIN)
+    coord = _gateway_coordinator(hass, http.client)
+    gateway._owner = parse_owner_token(owner(), SERIAL)
+    gateway._scope = GatewayScope(SERIAL, http.client.credential_revision)
+    gateway._cloud = CLOUD
+    http.client.credential_revision += 1
+    publish = Mock()
+    await gateway._compare(coord, gateway._scope, publish)
+    http.assert_not_called()
+    publish.assert_not_called()
+    assert not gateway._owner.token
+
+
+async def test_queued_settings_read_rechecks_expiry(http):
+    gateway = LocalGateway(PIN)
+    clock = SimpleNamespace(
+        time=Mock(return_value=time.time()), monotonic=time.monotonic
+    )
+    gateway._owner = parse_owner_token(owner(), SERIAL)
+
+    def request(url, **kwargs):
+        if url.endswith("/info.xml"):
+            return response(INFO)
+        clock.time.return_value = gateway._owner.expires - 60
+        kwargs["trace_request_ctx"]()
+        pytest.fail("Expired credential was sent")
+
+    http.side_effect = request
+    with (
+        patch(
+            "custom_components.enphase_ev.api_client.local_gateway_surface.time", clock
+        ),
+        pytest.raises(ValueError),
+    ):
+        await gateway.read(SERIAL, http.client)
+    assert http.call_count == 2
+
+
+async def test_pairing_aborts_if_entry_removed(hass, http):
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayCandidate,
+    )
+
+    gateway = LocalGateway(None)
+    coord = _gateway_coordinator(hass, http.client)
+    coord.config_entry = None
+    with patch(
+        "custom_components.enphase_ev.local_gateway.surface.discover_gateway",
+        return_value=GatewayCandidate(SERIAL, PIN),
+    ):
+        gateway.observe(coord, CLOUD, Mock())
+        await gateway._task
+    assert not gateway.diagnostics()["paired"]
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["save", "dispatch"])
+async def test_owner_request_rechecks_revision(http, stage):
+    gateway = LocalGateway(PIN)
+
+    def rotate():
+        http.client.credential_revision += 1
+
+    def request(url, **kwargs):
+        if url.endswith("/info.xml"):
+            return response(INFO)
+        assert stage == "dispatch"
+        rotate()
+        kwargs["trace_request_ctx"]()
+        pytest.fail("Attempted owner issuance for stale inventory")
+
+    http.side_effect = request
+    with (
+        patch.object(
+            gateway, "_save_deadlines", side_effect=rotate if stage == "save" else None
+        ),
+        pytest.raises(ValueError),
+    ):
+        await gateway.read(SERIAL, http.client)
+    assert http.call_count == (1 if stage == "save" else 2)
+    assert not gateway._owner.token
+
+
+async def test_owner_renewal_decoding_failure_revokes_cached_access(http):
+    gateway = LocalGateway(PIN)
+    gateway._owner = parse_owner_token(owner(exp=int(time.time()) + 120), SERIAL)
+    malformed = response(b"\xff")
+    http.side_effect = [response(INFO), malformed]
+    with pytest.raises(UnicodeError):
+        await gateway.read(SERIAL, http.client)
+    assert not gateway._owner.token
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_accepted_write_waits_for_gateway_delay(hass, cancel):
+    device = await _prepared_gateway(hass, status=202)
+    device.session.post.return_value.headers = {"Retry-After": "900"}
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await device.gateway.restore_deadlines(store)
+    acknowledged = AsyncMock(side_effect=asyncio.CancelledError if cancel else None)
+    write = device.gateway.write(
+        device.client, device.baseline, device.watts, 6980.0, Mock(), acknowledged
+    )
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await write
+    else:
+        assert await write is LocalWriteResult.DEFERRED
+    store.async_load.return_value = store.async_save.call_args.args[0]
+    restored = LocalGateway(PIN)
+    await restored.restore_deadlines(store)
+    assert restored.diagnostics()["next_check_in_seconds"] > 890
+    acknowledged.assert_awaited_once()
+    assert device.session.get.call_count == 5
+    assert device.gateway.diagnostics()["next_check_in_seconds"] > 890
+
+
+@pytest.mark.parametrize("origin", ["owner", "identity"])
+async def test_success_with_provider_delay(http, origin):
+    gateway = LocalGateway(PIN)
+    limited = response(INFO if origin == "identity" else b"{}")
+    limited.headers = {"Retry-After": "900"}
+    http.side_effect = [limited] if origin == "identity" else [response(INFO), limited]
+    with pytest.raises((KeyError, ValueError)):
+        await gateway.read(SERIAL, http.client)
+    assert gateway.diagnostics()["next_check_in_seconds"] > 890
+
+
+async def test_truncated_owner_body_preserves_delay_after_reload(http):
+    gateway = LocalGateway(PIN)
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await gateway.restore_deadlines(store)
+    truncated = response()
+    truncated.headers = {"Retry-After": "900"}
+    truncated.content.iter_chunked.side_effect = aiohttp.ClientPayloadError()
+    http.side_effect = [response(INFO), truncated]
+    with pytest.raises(ValueError):
+        await gateway.read(SERIAL, http.client)
+    store.async_load.return_value = store.async_save.call_args.args[0]
+    restored = LocalGateway(PIN)
+    await restored.restore_deadlines(store)
+    assert restored.diagnostics()["renewal_cooldown_seconds"] > 890
+
+
+@pytest.mark.parametrize(
+    "part,replacement",
+    [
+        (0, b"bad"),
+        (0, b'{"alg":"garbage"}'),
+        (0, b'{"alg":"none"}'),
+        (0, b"[]"),
+        (0, b'{"alg":""}'),
+        (2, b"short"),
+        (2, None),
+    ],
+)
+def test_invalid_owner_envelope(part, replacement):
+    parts = json.loads(owner())["token"].split(".")
+    parts[part] = (
+        base64.urlsafe_b64encode(replacement).decode().rstrip("=")
+        if replacement
+        else "x"
+    )
+    with pytest.raises(ValueError):
+        parse_owner_token(json.dumps({"token": ".".join(parts)}).encode(), SERIAL)
+
+
+async def test_pairing_storage_failure_is_distinct(hass, http):
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayCandidate,
+    )
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+
+    gateway = LocalGateway(None)
+    coord = _gateway_coordinator(hass, http.client)
+    coord.config_entry = SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True})
+    with (
+        patch(
+            "custom_components.enphase_ev.local_gateway.surface.discover_gateway",
+            return_value=GatewayCandidate(SERIAL, PIN),
+        ),
+        patch.object(
+            hass.config_entries,
+            "async_update_entry",
+            side_effect=RuntimeError("private"),
+        ),
+    ):
+        gateway.observe(coord, CLOUD, Mock())
+        await gateway._task
+    assert gateway.diagnostics()["last_failure"]["reason"] == "entry_update_failed"
+    assert not gateway.diagnostics()["paired"]
+    assert "private" not in str(gateway.diagnostics())
+
+
+async def test_reload_keeps_successful_poll_deadline_without_per_poll_save(hass, http):
+    gateway = LocalGateway(PIN)
+    coord = _gateway_coordinator(hass, http.client)
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await gateway.restore_deadlines(store)
+    clock = SimpleNamespace(
+        time=Mock(return_value=10000.0), monotonic=Mock(return_value=500.0)
+    )
+    with (
+        patch("custom_components.enphase_ev.local_gateway.time", clock),
+        patch.object(gateway, "read", return_value=CLOUD),
+    ):
+        gateway.observe(coord, CLOUD, Mock())
+        await gateway._task
+        store.async_save.assert_not_called()
+        gateway.clear(preserve_schedule=True)
+        await gateway.drain()
+        store.async_load.return_value = store.async_save.call_args.args[0]
+        restored = LocalGateway(PIN)
+        await restored.restore_deadlines(store)
+        restored.observe(coord, CLOUD, Mock())
+        assert restored._task is None
+        assert restored.diagnostics()["next_check_in_seconds"] == 60
+        assert restored.diagnostics()["renewal_cooldown_seconds"] == 0
+
+
+async def test_unexpected_comparison_error_is_sanitized(hass, http, caplog):
+    gateway = LocalGateway(PIN)
+    with patch.object(gateway, "read", side_effect=AssertionError("private-marker")):
+        gateway.observe(_gateway_coordinator(hass, http.client), CLOUD, Mock())
+        await gateway._task
+    assert "Unexpected local gateway error" in caplog.text
+    assert "private-marker" not in caplog.text
+
+
+async def test_gateway_rejects_oversized_chunked_settings(http):
+    oversized = response()
+    oversized.content.iter_chunked.return_value.__aiter__.return_value = [
+        b" " * 8192
+    ] * 8 + [json.dumps(BODY).encode()]
+    http.side_effect = [response(INFO), response(owner()), oversized]
+    with pytest.raises(ValueError, match="Oversized gateway document"):
+        await LocalGateway(PIN).read(SERIAL, http.client)
+
+
+async def test_server_error_needs_readback_without_acknowledging(hass):
+    device = await _prepared_gateway(hass, status=500)
+    acknowledge = AsyncMock()
+    result = await device.gateway.write(
+        device.client, device.baseline, device.watts, 6980.0, Mock(), acknowledge
+    )
+    assert result is LocalWriteResult.CONFIRMED
+    acknowledge.assert_not_called()
+    device.session.post.assert_called_once()
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), float("nan"), 10**400])
+async def test_invalid_observation_deadline_keeps_owner_cooldown(invalid):
+    gateway = LocalGateway(PIN)
+    saved = {"device": 0, "owner": time.time() + 900, "failures": 2, "next": invalid}
+    await gateway.restore_deadlines(
+        SimpleNamespace(async_load=AsyncMock(return_value=saved))
+    )
+    attrs = gateway.diagnostics()
+    assert attrs["consecutive_failures"] == 0
+    assert 890 < attrs["next_check_in_seconds"] <= 900
+    assert attrs["renewal_cooldown_seconds"] > 890
+
+
+async def test_owner_response_is_bounded_before_parsing(http):
+    gateway = LocalGateway(PIN)
+    gateway._owner = parse_owner_token(owner(exp=int(time.time()) + 120), SERIAL)
+    oversized = response(" " * 65536 + owner())
+    http.side_effect = [response(INFO), oversized]
+    with pytest.raises(ValueError, match="Oversized gateway document"):
+        await gateway.read(SERIAL, http.client)
+    assert not gateway._owner.token
+    assert http.call_count == 2
+
+
+@pytest.mark.parametrize("invalid", ["device", "owner"])
+async def test_recover_independent_cooldowns(invalid):
+    gateway = LocalGateway(PIN)
+    saved = dict.fromkeys(("owner", "device", "next"), time.time() + 600)
+    saved.update(failures=2, next=time.time() + 60)
+    saved[invalid] = float("inf")
+    await gateway.restore_deadlines(
+        SimpleNamespace(async_load=AsyncMock(return_value=saved))
+    )
+    attrs = gateway.diagnostics()
+    assert attrs["consecutive_failures"] == 2
+    assert 590 < attrs["next_check_in_seconds"] <= 600
+    assert (attrs["renewal_cooldown_seconds"] == 0) == (invalid == "owner")
+
+
+async def test_issuer_disconnect_does_not_replay_token_request(http):
+    gateway = LocalGateway(PIN)
+    http.side_effect = [response(INFO), aiohttp.ServerDisconnectedError()]
+    with pytest.raises(ValueError):
+        await gateway.read(SERIAL, http.client)
+    assert gateway.diagnostics()["renewal_cooldown_seconds"] > 290
+    (send_once,) = http.call_args.kwargs["middlewares"]
+    handler = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+    request = Mock()
+    with pytest.raises(aiohttp.ServerDisconnectedError):
+        await send_once(request, handler)
+    with pytest.raises(aiohttp.ClientConnectionError, match="replay disabled"):
+        await send_once(request, handler)
+    handler.assert_awaited_once_with(request)
+
+
+async def test_unpaired_discovery_mismatch_is_not_a_replacement():
+    gateway = LocalGateway(None)
+    await gateway.foreground_failure(
+        aiohttp.ServerFingerprintMismatch(b"a", b"b", "host", 443)
+    )
+    assert gateway.status == "unavailable"
+
+
+async def test_delayed_enable_ignores_inactive_baseline_fields(hass):
+    device = await _prepared_gateway(hass, enabled=False)
+    baseline = device.baseline
+    with (
+        patch.object(
+            device.gateway,
+            "read",
+            side_effect=[
+                baseline,
+                replace(baseline, slew=10.0, watts=100.0),
+                replace(
+                    baseline, enabled=True, export=True, watts=device.watts, slew=6980.0
+                ),
+            ],
+        ),
+        patch("custom_components.enphase_ev.local_gateway.asyncio.sleep") as sleep,
+    ):
+        result = await device.gateway.write(
+            device.client, baseline, device.watts, 6980.0, Mock(), AsyncMock()
+        )
+        assert result == LocalWriteResult.CONFIRMED
+        sleep.assert_awaited_once_with(1)
+        device.session.post.assert_called_once()

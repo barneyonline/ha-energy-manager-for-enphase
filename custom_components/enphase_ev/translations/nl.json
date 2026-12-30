@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Geavanceerde functies",
             "data": {
+              "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen",
               "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
-              "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen",
-              "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen"
+              "local_gateway_enabled": "Lokale toegang tot de gateway",
+              "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
               "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
-              "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
-              "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld."
+              "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway.",
+              "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld."
             }
           }
         },
         "data": {
-          "device_features": "Apparaatfuncties",
           "advanced_features": "Geavanceerde functies",
-          "schedule_sync_enabled": "Schakel Scheduler-ondersteuning in",
           "battery_schedules_enabled": "Schakel Batterijplanner in",
+          "device_features": "Apparaatfuncties",
           "directional_battery_energy_enabled": "Batterij-energie per richting inschakelen",
           "directional_battery_power_enabled": "Batterijvermogen per richting inschakelen",
-          "system_event_repair_issues": "Reparatiemeldingen voor systeemgebeurtenissen inschakelen",
-          "pricing_edits_enabled": "Prijsbewerkingen inschakelen",
-          "weather_enabled": "Weer inschakelen",
-          "nominal_voltage": "Nominale spanning van EV-lader (V)",
+          "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen",
+          "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
+          "local_gateway_enabled": "Lokale toegang tot de gateway",
           "microinverter_lifetime_energy_enabled": "Levensduurenergie van micro-omvormers inschakelen",
           "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen",
+          "nominal_voltage": "Nominale spanning van EV-lader (V)",
+          "pricing_edits_enabled": "Prijsbewerkingen inschakelen",
+          "schedule_sync_enabled": "Schakel Scheduler-ondersteuning in",
+          "system_event_repair_issues": "Reparatiemeldingen voor systeemgebeurtenissen inschakelen",
           "vpp_events_enabled": "VPP-gebeurtenissen inschakelen",
-          "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
-          "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen"
+          "weather_enabled": "Weer inschakelen"
         },
         "data_description": {
-          "system_event_repair_issues": "Maakt Home Assistant-reparaties voor actieve permanente Enphase-alarmen. Standaard uitgeschakeld. Standaard: Uitgeschakeld.",
-          "pricing_edits_enabled": "Elektriciteitstarieven van IQ Gateway beheren. Standaard: Ingeschakeld.",
-          "weather_enabled": "Haalt het actuele weer voor de locatie op bij Enphase en maakt alleen een weerentiteit wanneer het eindpunt beschikbaar is. Standaard: Uitgeschakeld.",
-          "nominal_voltage": "Gebruikelijke AC-voedingsspanning om het vermogen te schatten wanneer live spanning niet beschikbaar is. Standaard: Afgeleid van de telemetrie van de lader indien beschikbaar; anders gebaseerd op de Home Assistant-regio, met een terugvalwaarde van 230 V.",
-          "schedule_sync_enabled": "Beheer schema's voor de IQ EV Charger. Standaard: Ingeschakeld.",
           "battery_schedules_enabled": "Beheer schema's voor de IQ Battery. Standaard: Ingeschakeld.",
           "directional_battery_energy_enabled": "Toont voor het energiedashboard de cumulatieve energie van het net en de zonnepanelen naar de batterij en van de batterij naar het huis en het net. Standaard ingeschakeld.",
           "directional_battery_power_enabled": "Voegt vier vermogenssensoren in watt toe voor het laden van de IQ Battery via het net en de zonnepanelen en het ontladen naar het huis en het net. De schattingen zijn gemiddelden over de rapportage-intervallen van de Enphase-cloud en kunnen achterlopen op de metingen van de gateway. Standaard uitgeschakeld.",
+          "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
+          "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
+          "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway.",
           "microinverter_lifetime_energy_enabled": "Schakelt alle levensduurenergiesensoren per micro-omvormer in. Standaard: Uitgeschakeld.",
           "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
+          "nominal_voltage": "Gebruikelijke AC-voedingsspanning om het vermogen te schatten wanneer live spanning niet beschikbaar is. Standaard: Afgeleid van de telemetrie van de lader indien beschikbaar; anders gebaseerd op de Home Assistant-regio, met een terugvalwaarde van 230 V.",
+          "pricing_edits_enabled": "Elektriciteitstarieven van IQ Gateway beheren. Standaard: Ingeschakeld.",
+          "schedule_sync_enabled": "Beheer schema's voor de IQ EV Charger. Standaard: Ingeschakeld.",
+          "system_event_repair_issues": "Maakt Home Assistant-reparaties voor actieve permanente Enphase-alarmen. Standaard uitgeschakeld. Standaard: Uitgeschakeld.",
           "vpp_events_enabled": "Haalt VPP/ELRP-planningen op bij Enphase en maakt alleen gebeurtenisentiteiten voor aangemelde locaties. Standaard uitgeschakeld. Standaard: Uitgeschakeld.",
-          "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
-          "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld."
+          "weather_enabled": "Haalt het actuele weer voor de locatie op bij Enphase en maakt alleen een weerentiteit wanneer het eindpunt beschikbaar is. Standaard: Uitgeschakeld."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Aanvraagstatus",
             "state": {
-              "idle": "Geen",
-              "pending": "Wacht op bevestiging",
               "confirmed": "Configuratie bevestigd",
-              "unconfirmed": "Onbevestigd",
-              "rejected": "Afgewezen"
+              "idle": "Geen",
+              "local_confirmed": "Bevestigd door de gateway, wachten op Enlighten",
+              "pending": "Wacht op bevestiging",
+              "rejected": "Afgewezen",
+              "unconfirmed": "Onbevestigd"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Actieve Enphase-systeemgebeurtenis met hoge impact",
       "description": "Locatie {site_id} heeft een actieve gebeurtenis met ernst {severity} die {device_type} beïnvloedt en voor het eerst is gemeld op {event_date}. Bekijk Enlighten voor details en de aanbevolen actie. Deze reparatie verdwijnt automatisch wanneer Enphase meldt dat de gebeurtenis is opgelost."
     },
+    "export_limit_cloud_sync": {
+      "title": "Bevestigd door de gateway, wachten op Enlighten",
+      "description": "IQ Gateway heeft {requested} bevestigd. Enlighten meldt {reported}. De controles gaan door zonder de opdracht opnieuw te verzenden. (— = Uitgeschakeld, ? = Onbekend)"
+    },
     "export_limit_pending": {
       "title": "Wijziging terugleverlimiet onbevestigd",
-      "description": "De wijziging is na {pending_timeout_minutes} minuten niet bevestigd. De controles gaan door. Controleer de gatewayconfiguratie. Het schrijven wordt niet automatisch herhaald. Gevraagd {requested}, gemeld {reported}. (— = Uitgeschakeld, ? = Onbekend) Vernieuw, probeer opnieuw of gebruik “Onbevestigd verzoek om terugleverlimiet wissen”. Alleen de lokale opvolging wordt gewist. Enphase kan de wijziging later nog doorvoeren."
+      "description": "De wijziging is na {pending_timeout_minutes} minuten niet bevestigd. De controles gaan door. Controleer de gatewayconfiguratie. Het schrijven wordt niet automatisch herhaald. Gevraagd {requested}, gemeld {reported}. (— = Uitgeschakeld, ? = Onbekend) Vernieuw of gebruik “Onbevestigd verzoek om terugleverlimiet wissen”. Alleen de lokale opvolging wordt gewist. Enphase kan de wijziging later nog doorvoeren."
     },
     "evse_status_unavailable": {
       "title": "Laadpaalstatus niet beschikbaar",
       "description": "De laadpaalstatus voor locatie {site_id} gaf HTTP {status}. Metingen en bediening zijn niet beschikbaar totdat actuele statusgegevens terugkeren. Volgende poging: {next_retry}. Andere eindpunten worden onafhankelijk verder opgevraagd."
+    },
+    "gateway_certificate": {
+      "title": "Gatewaycertificaat gewijzigd",
+      "description": "Uitlezen gestopt. Controleer de wijziging voordat je de optie uit- en weer inschakelt."
     },
     "storm_guard_stuck_profile": {
       "title": "Batterijprofiel lijkt vast te zitten na afmelden voor een Storm Guard-waarschuwing",

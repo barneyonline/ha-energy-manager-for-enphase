@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Avancerade funktioner",
             "data": {
+              "export_limit_controls_enabled": "Aktivera styrning av exportgränser",
               "grid_profile_controls_enabled": "Aktivera installatörskontroller för nätprofil",
-              "microinverter_power_enabled": "Aktivera mikroväxelriktarnas effekt",
-              "export_limit_controls_enabled": "Aktivera styrning av exportgränser"
+              "local_gateway_enabled": "Lokal åtkomst till gateway",
+              "microinverter_power_enabled": "Aktivera mikroväxelriktarnas effekt"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat.",
               "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
-              "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat.",
-              "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat."
+              "local_gateway_enabled": "Lita automatiskt på första matchande IQ Gateway i nätverket och läs exportgränsen. Vid avaktivering glöms certifikatet. När styrning av exportgränsen är aktiverad skickas ändringar direkt till gatewayen.",
+              "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat."
             }
           }
         },
         "data": {
-          "device_features": "Enhetsfunktioner",
           "advanced_features": "Avancerade funktioner",
-          "schedule_sync_enabled": "Aktivera Scheduler Support",
           "battery_schedules_enabled": "Aktivera batterischemaläggare",
+          "device_features": "Enhetsfunktioner",
           "directional_battery_energy_enabled": "Aktivera batterienergi per riktning",
           "directional_battery_power_enabled": "Aktivera batterieffekt per riktning",
-          "system_event_repair_issues": "Aktivera reparationsaviseringar för systemhändelser",
-          "pricing_edits_enabled": "Aktivera prisredigering",
-          "weather_enabled": "Aktivera väder",
-          "nominal_voltage": "EV-laddarens nominella spänning (V)",
+          "export_limit_controls_enabled": "Aktivera styrning av exportgränser",
+          "grid_profile_controls_enabled": "Aktivera installatörskontroller för nätprofil",
+          "local_gateway_enabled": "Lokal åtkomst till gateway",
           "microinverter_lifetime_energy_enabled": "Aktivera mikroväxelriktarnas livstidsenergi",
           "microinverter_power_enabled": "Aktivera mikroväxelriktarnas effekt",
+          "nominal_voltage": "EV-laddarens nominella spänning (V)",
+          "pricing_edits_enabled": "Aktivera prisredigering",
+          "schedule_sync_enabled": "Aktivera Scheduler Support",
+          "system_event_repair_issues": "Aktivera reparationsaviseringar för systemhändelser",
           "vpp_events_enabled": "Aktivera VPP-händelser",
-          "grid_profile_controls_enabled": "Aktivera installatörskontroller för nätprofil",
-          "export_limit_controls_enabled": "Aktivera styrning av exportgränser"
+          "weather_enabled": "Aktivera väder"
         },
         "data_description": {
-          "system_event_repair_issues": "Skapar Home Assistant-reparationer för aktiva stående Enphase-larm. Inaktiverat som standard. Standard: Inaktiverat.",
-          "pricing_edits_enabled": "Hantera elpriser för IQ Gateway. Standard: Aktiverat.",
-          "weather_enabled": "Hämtar aktuellt väder för platsen från Enphase och skapar endast en väderentitet när slutpunkten är tillgänglig. Standard: Inaktiverat.",
-          "nominal_voltage": "Typisk växelspänning som används för att uppskatta effekten när aktuell spänning inte är tillgänglig. Standard: Från laddarens telemetri när den är tillgänglig; annars baserat på Home Assistant-regionen, med ett reservvärde på 230 V.",
-          "schedule_sync_enabled": "Hantera scheman för IQ EV Charger. Standard: Aktiverat.",
           "battery_schedules_enabled": "Hantera scheman för IQ Battery. Standard: Aktiverat.",
           "directional_battery_energy_enabled": "Visar ackumulerad energi från elnätet och solcellerna till batteriet och från batteriet till hemmet och elnätet för energipanelen. Aktiverat som standard.",
           "directional_battery_power_enabled": "Lägger till fyra effektsensorer i watt för IQ Battery för laddning från elnätet och solcellerna och urladdning till hemmet och elnätet. Uppskattningarna är medelvärden över Enphase-molnets rapporteringsintervall och kan vara fördröjda jämfört med mätvärdena från gatewayen. Avstängt som standard.",
+          "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat.",
+          "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
+          "local_gateway_enabled": "Lita automatiskt på första matchande IQ Gateway i nätverket och läs exportgränsen. Vid avaktivering glöms certifikatet. När styrning av exportgränsen är aktiverad skickas ändringar direkt till gatewayen.",
           "microinverter_lifetime_energy_enabled": "Aktiverar alla sensorer för livstidsenergi per mikroväxelriktare. Standard: Inaktiverat.",
           "microinverter_power_enabled": "Aktiverar alla effektsensorer per mikroväxelriktare när installatörstelemetri är tillgänglig. Kräver installatörsåtkomst. Standard: Inaktiverat.",
+          "nominal_voltage": "Typisk växelspänning som används för att uppskatta effekten när aktuell spänning inte är tillgänglig. Standard: Från laddarens telemetri när den är tillgänglig; annars baserat på Home Assistant-regionen, med ett reservvärde på 230 V.",
+          "pricing_edits_enabled": "Hantera elpriser för IQ Gateway. Standard: Aktiverat.",
+          "schedule_sync_enabled": "Hantera scheman för IQ EV Charger. Standard: Aktiverat.",
+          "system_event_repair_issues": "Skapar Home Assistant-reparationer för aktiva stående Enphase-larm. Inaktiverat som standard. Standard: Inaktiverat.",
           "vpp_events_enabled": "Hämtar VPP/ELRP-scheman från Enphase och skapar endast händelseentiteter för anslutna anläggningar. Inaktiverat som standard. Standard: Inaktiverat.",
-          "grid_profile_controls_enabled": "Bläddra bland och tillämpa nätprofiler. Standard: Inaktiverat.",
-          "export_limit_controls_enabled": "Konfigurera systemets exportgränser. Standard: Inaktiverat."
+          "weather_enabled": "Hämtar aktuellt väder för platsen från Enphase och skapar endast en väderentitet när slutpunkten är tillgänglig. Standard: Inaktiverat."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Begärans status",
             "state": {
-              "idle": "Ingen",
-              "pending": "Väntar på bekräftelse",
               "confirmed": "Konfiguration bekräftad",
-              "unconfirmed": "Obekräftad",
-              "rejected": "Avvisad"
+              "idle": "Ingen",
+              "local_confirmed": "Bekräftat av gatewayen, väntar på Enlighten",
+              "pending": "Väntar på bekräftelse",
+              "rejected": "Avvisad",
+              "unconfirmed": "Obekräftad"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Aktiv Enphase-systemhändelse med stor påverkan",
       "description": "Anläggning {site_id} har en aktiv {severity}-händelse som påverkar {device_type}, först rapporterad {event_date}. Se Enlighten för information och rekommenderad åtgärd. Denna reparation tas bort automatiskt när Enphase rapporterar att händelsen är löst."
     },
+    "export_limit_cloud_sync": {
+      "title": "Bekräftat av gatewayen, väntar på Enlighten",
+      "description": "IQ Gateway bekräftade {requested}. Enlighten visar {reported}. Kontrollerna fortsätter utan att kommandot skickas igen. (— = Inaktiverad, ? = Okänd)"
+    },
     "export_limit_pending": {
       "title": "Ändring av exportgränsen är obekräftad",
-      "description": "Ändringen har inte bekräftats efter {pending_timeout_minutes} minuter. Kontrollerna fortsätter. Kontrollera gatewayens inställningar. Skrivningen upprepas inte automatiskt. Begärt {requested}, rapporterat {reported}. (— = Inaktiverad, ? = Okänd) Uppdatera, försök igen eller använd “Rensa obekräftad begäran om exportgräns”. Endast lokal spårning tas bort. Enphase kan fortfarande tillämpa ändringen senare."
+      "description": "Ändringen har inte bekräftats efter {pending_timeout_minutes} minuter. Kontrollerna fortsätter. Kontrollera gatewayens inställningar. Skrivningen upprepas inte automatiskt. Begärt {requested}, rapporterat {reported}. (— = Inaktiverad, ? = Okänd) Uppdatera eller använd “Rensa obekräftad begäran om exportgräns”. Endast lokal spårning tas bort. Enphase kan fortfarande tillämpa ändringen senare."
     },
     "evse_status_unavailable": {
       "title": "Laddarstatus är inte tillgänglig",
       "description": "Laddarstatus för anläggning {site_id} returnerade HTTP {status}. Laddarens mätvärden och styrning är inte tillgängliga tills aktuell status återkommer. Nästa försök: {next_retry}. Andra ändpunkter fortsätter att hämtas oberoende."
+    },
+    "gateway_certificate": {
+      "title": "Gatewayens certifikat har ändrats",
+      "description": "Avläsningen stoppades. Kontrollera ändringen innan du stänger av och slår på alternativet igen."
     },
     "storm_guard_stuck_profile": {
       "title": "Batteriprofilen verkar ha fastnat efter att en Storm Guard-varning valts bort",

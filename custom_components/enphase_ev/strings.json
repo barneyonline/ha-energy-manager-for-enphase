@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Advanced Features",
             "data": {
+              "export_limit_controls_enabled": "Enable Export Limit Controls",
               "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
-              "microinverter_power_enabled": "Enable Microinverter Power",
-              "export_limit_controls_enabled": "Enable Export Limit Controls"
+              "local_gateway_enabled": "Local gateway access",
+              "microinverter_power_enabled": "Enable Microinverter Power"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled.",
               "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
-              "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled.",
-              "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled."
+              "local_gateway_enabled": "Automatically trust the first matching IQ Gateway on your network and read its export limit. Turning this off forgets the certificate. With Export Limit Controls enabled, changes go directly to the gateway.",
+              "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled."
             }
           }
         },
         "data": {
-          "device_features": "Device Features",
           "advanced_features": "Advanced Features",
-          "schedule_sync_enabled": "Enable EV Charger Scheduler",
           "battery_schedules_enabled": "Enable Battery Scheduler",
+          "device_features": "Device Features",
           "directional_battery_energy_enabled": "Enable Directional Battery Energy",
           "directional_battery_power_enabled": "Enable Directional Battery Power",
-          "system_event_repair_issues": "Enable System Event Repair Notifications",
-          "pricing_edits_enabled": "Enable Pricing Edits",
+          "export_limit_controls_enabled": "Enable Export Limit Controls",
+          "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
+          "local_gateway_enabled": "Local gateway access",
           "microinverter_lifetime_energy_enabled": "Enable Microinverter Lifetime Energy",
           "microinverter_power_enabled": "Enable Microinverter Power",
-          "weather_enabled": "Enable Weather",
-          "vpp_events_enabled": "Enable VPP Events",
-          "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
           "nominal_voltage": "EV Charger Nominal Voltage (V)",
-          "export_limit_controls_enabled": "Enable Export Limit Controls"
+          "pricing_edits_enabled": "Enable Pricing Edits",
+          "schedule_sync_enabled": "Enable EV Charger Scheduler",
+          "system_event_repair_issues": "Enable System Event Repair Notifications",
+          "vpp_events_enabled": "Enable VPP Events",
+          "weather_enabled": "Enable Weather"
         },
         "data_description": {
-          "schedule_sync_enabled": "Enable controls to view and manage IQ EV Charger charging schedules. Default: Enabled.",
           "battery_schedules_enabled": "Enable controls to view and manage IQ Battery schedules. Default: Enabled.",
           "directional_battery_energy_enabled": "Add lifetime Energy Dashboard sensors for grid-to-battery, solar-to-battery, battery-to-home, and battery-to-grid. Default: Enabled.",
           "directional_battery_power_enabled": "Add four IQ Battery power sensors in watts for charging from the grid and solar, and discharging to the home and grid. Estimates are averaged over Enphase cloud report intervals and can lag gateway readings. Off by default.",
-          "system_event_repair_issues": "Create Home Assistant Repairs issues for active system alarms reported by Enphase. Default: Disabled.",
-          "pricing_edits_enabled": "Enable controls to edit electricity rates used by the IQ Gateway. Default: Enabled.",
+          "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled.",
+          "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
+          "local_gateway_enabled": "Automatically trust the first matching IQ Gateway on your network and read its export limit. Turning this off forgets the certificate. With Export Limit Controls enabled, changes go directly to the gateway.",
           "microinverter_lifetime_energy_enabled": "Enable individual lifetime energy sensors for each microinverter. Default: Disabled.",
           "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled.",
-          "weather_enabled": "Fetch site weather from Enphase and create a weather entity when the service is available. Default: Disabled.",
-          "vpp_events_enabled": "Fetch Virtual Power Plant (VPP) and Emergency Load Reduction Program (ELRP) schedules and create event entities for enrolled sites. Default: Disabled.",
-          "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
           "nominal_voltage": "AC supply voltage used to estimate charger power when live voltage is unavailable. Default: Learned from charger telemetry when available; otherwise based on the Home Assistant region, with a 230 V fallback.",
-          "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled."
+          "pricing_edits_enabled": "Enable controls to edit electricity rates used by the IQ Gateway. Default: Enabled.",
+          "schedule_sync_enabled": "Enable controls to view and manage IQ EV Charger charging schedules. Default: Enabled.",
+          "system_event_repair_issues": "Create Home Assistant Repairs issues for active system alarms reported by Enphase. Default: Disabled.",
+          "vpp_events_enabled": "Fetch Virtual Power Plant (VPP) and Emergency Load Reduction Program (ELRP) schedules and create event entities for enrolled sites. Default: Disabled.",
+          "weather_enabled": "Fetch site weather from Enphase and create a weather entity when the service is available. Default: Disabled."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Request status",
             "state": {
-              "idle": "None",
-              "pending": "Awaiting confirmation",
               "confirmed": "Configuration confirmed",
-              "unconfirmed": "Unconfirmed",
-              "rejected": "Rejected"
+              "idle": "None",
+              "local_confirmed": "Confirmed on the gateway, awaiting Enlighten",
+              "pending": "Awaiting confirmation",
+              "rejected": "Rejected",
+              "unconfirmed": "Unconfirmed"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "High-impact Enphase system event active",
       "description": "Site {site_id} has an active {severity} event affecting {device_type}, first reported at {event_date}. Check Enlighten for event details and recommended action. This repair clears automatically when Enphase reports the event resolved."
     },
+    "export_limit_cloud_sync": {
+      "title": "Confirmed on the gateway, awaiting Enlighten",
+      "description": "The IQ Gateway confirmed {requested}. Enlighten reports {reported}. Home Assistant will keep checking without resending the command. (— = Disabled, ? = Unknown)"
+    },
     "export_limit_pending": {
       "title": "Export Limit update unconfirmed",
-      "description": "The export limit change has not been confirmed after {pending_timeout_minutes} minutes. Checks continue. Verify the gateway configuration. The write will not be repeated automatically. Requested {requested}, reported {reported}. (— = Disabled, ? = Unknown) Refresh, retry or use “Clear unconfirmed export limit request”. Only local tracking is cleared. Enphase may still apply the change later."
+      "description": "The export limit change has not been confirmed after {pending_timeout_minutes} minutes. Checks continue. Verify the gateway configuration. The write will not be repeated automatically. Requested {requested}, reported {reported}. (— = Disabled, ? = Unknown) Refresh or use “Clear unconfirmed export limit request”. Only local tracking is cleared. Enphase may still apply the change later."
     },
     "evse_status_unavailable": {
       "title": "Charger status unavailable",
       "description": "Charger status for site {site_id} returned HTTP {status}. Charger readings and controls are unavailable until fresh status returns. Next retry: {next_retry}. Other endpoints continue polling independently."
+    },
+    "gateway_certificate": {
+      "title": "Gateway certificate changed",
+      "description": "Local access stopped. Verify the replacement before turning local gateway access off and back on."
     },
     "storm_guard_stuck_profile": {
       "title": "Battery profile appears stuck after Storm Guard opt-out",

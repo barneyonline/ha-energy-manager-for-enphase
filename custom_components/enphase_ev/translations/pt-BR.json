@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Recursos avançados",
             "data": {
+              "export_limit_controls_enabled": "Ativar controles do limite de injeção",
               "grid_profile_controls_enabled": "Ativar controles do perfil de rede do instalador",
-              "microinverter_power_enabled": "Ativar potência dos microinversores",
-              "export_limit_controls_enabled": "Ativar controles do limite de injeção"
+              "local_gateway_enabled": "Acesso local ao gateway",
+              "microinverter_power_enabled": "Ativar potência dos microinversores"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado.",
               "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
-              "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado.",
-              "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado."
+              "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway.",
+              "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado."
             }
           }
         },
         "data": {
-          "device_features": "Recursos do dispositivo",
           "advanced_features": "Recursos avançados",
-          "schedule_sync_enabled": "Habilitar suporte ao agendador",
           "battery_schedules_enabled": "Ativar agendador da bateria",
+          "device_features": "Recursos do dispositivo",
           "directional_battery_energy_enabled": "Ativar energia da bateria por direção",
           "directional_battery_power_enabled": "Ativar a potência da bateria por direção",
-          "system_event_repair_issues": "Ativar notificações de reparo de eventos do sistema",
-          "pricing_edits_enabled": "Ativar edição de preços",
-          "weather_enabled": "Ativar clima",
-          "nominal_voltage": "Tensão nominal do carregador EV (V)",
+          "export_limit_controls_enabled": "Ativar controles do limite de injeção",
+          "grid_profile_controls_enabled": "Ativar controles do perfil de rede do instalador",
+          "local_gateway_enabled": "Acesso local ao gateway",
           "microinverter_lifetime_energy_enabled": "Ativar energia vitalícia dos microinversores",
           "microinverter_power_enabled": "Ativar potência dos microinversores",
+          "nominal_voltage": "Tensão nominal do carregador EV (V)",
+          "pricing_edits_enabled": "Ativar edição de preços",
+          "schedule_sync_enabled": "Habilitar suporte ao agendador",
+          "system_event_repair_issues": "Ativar notificações de reparo de eventos do sistema",
           "vpp_events_enabled": "Ativar eventos VPP",
-          "grid_profile_controls_enabled": "Ativar controles do perfil de rede do instalador",
-          "export_limit_controls_enabled": "Ativar controles do limite de injeção"
+          "weather_enabled": "Ativar clima"
         },
         "data_description": {
-          "system_event_repair_issues": "Cria reparos do Home Assistant para alarmes permanentes ativos da Enphase. Desativado por padrão. Padrão: Desativado.",
-          "pricing_edits_enabled": "Gerenciar tarifas de eletricidade do IQ Gateway. Padrão: Ativado.",
-          "weather_enabled": "Obtém o clima atual do local pela Enphase e cria uma entidade de clima somente quando o endpoint está disponível. Padrão: Desativado.",
-          "nominal_voltage": "Tensão de alimentação CA típica usada para estimar a potência quando a tensão em tempo real não está disponível. Padrão: Obtido da telemetria do carregador quando disponível; caso contrário, conforme a região do Home Assistant, com valor alternativo de 230 V.",
-          "schedule_sync_enabled": "Gerencie os agendamentos do IQ EV Charger. Padrão: Ativado.",
           "battery_schedules_enabled": "Gerencie os agendamentos da IQ Battery. Padrão: Ativado.",
           "directional_battery_energy_enabled": "Mostra no painel de energia os totais acumulados da rede e dos painéis solares para a bateria e da bateria para a casa e a rede. Ativado por padrão.",
           "directional_battery_power_enabled": "Adiciona quatro sensores de potência da IQ Battery em watts para a carga da rede e dos painéis solares e a descarga para a casa e a rede. As estimativas são médias dos intervalos dos relatórios da nuvem da Enphase e podem chegar com atraso em relação às leituras do gateway. Desativado por padrão.",
+          "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado.",
+          "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
+          "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway.",
           "microinverter_lifetime_energy_enabled": "Ativa todos os sensores de energia vitalícia de cada microinversor. Padrão: Desativado.",
           "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado.",
+          "nominal_voltage": "Tensão de alimentação CA típica usada para estimar a potência quando a tensão em tempo real não está disponível. Padrão: Obtido da telemetria do carregador quando disponível; caso contrário, conforme a região do Home Assistant, com valor alternativo de 230 V.",
+          "pricing_edits_enabled": "Gerenciar tarifas de eletricidade do IQ Gateway. Padrão: Ativado.",
+          "schedule_sync_enabled": "Gerencie os agendamentos do IQ EV Charger. Padrão: Ativado.",
+          "system_event_repair_issues": "Cria reparos do Home Assistant para alarmes permanentes ativos da Enphase. Desativado por padrão. Padrão: Desativado.",
           "vpp_events_enabled": "Obtém as programações VPP/ELRP da Enphase e cria entidades de evento somente para locais inscritos. Desativado por padrão. Padrão: Desativado.",
-          "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
-          "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado."
+          "weather_enabled": "Obtém o clima atual do local pela Enphase e cria uma entidade de clima somente quando o endpoint está disponível. Padrão: Desativado."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Estado da solicitação",
             "state": {
-              "idle": "Nenhuma",
-              "pending": "Aguardando confirmação",
               "confirmed": "Configuração confirmada",
-              "unconfirmed": "Não confirmado",
-              "rejected": "Rejeitado"
+              "idle": "Nenhuma",
+              "local_confirmed": "Confirmado pelo gateway, aguardando o Enlighten",
+              "pending": "Aguardando confirmação",
+              "rejected": "Rejeitado",
+              "unconfirmed": "Não confirmado"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Evento de sistema Enphase de alto impacto ativo",
       "description": "O local {site_id} tem um evento {severity} ativo afetando {device_type}, relatado pela primeira vez em {event_date}. Consulte o Enlighten para ver os detalhes e a ação recomendada. Este reparo é removido automaticamente quando a Enphase informa que o evento foi resolvido."
     },
+    "export_limit_cloud_sync": {
+      "title": "Confirmado pelo gateway, aguardando o Enlighten",
+      "description": "O IQ Gateway confirmou {requested}. O Enlighten informa {reported}. As verificações continuam sem reenviar o comando. (— = Desativado, ? = Desconhecido)"
+    },
     "export_limit_pending": {
       "title": "Alteração do limite de injeção não confirmada",
-      "description": "A alteração não foi confirmada após {pending_timeout_minutes} minutos. As verificações continuam. Verifique a configuração do gateway. A gravação não será repetida automaticamente. Solicitado {requested}, informado {reported}. (— = Desativado, ? = Desconhecido) Atualize, tente novamente ou use “Limpar solicitação de limite de exportação não confirmada”. Apenas o acompanhamento local é removido. A Enphase ainda pode aplicar a alteração mais tarde."
+      "description": "A alteração não foi confirmada após {pending_timeout_minutes} minutos. As verificações continuam. Verifique a configuração do gateway. A gravação não será repetida automaticamente. Solicitado {requested}, informado {reported}. (— = Desativado, ? = Desconhecido) Atualize ou use “Limpar solicitação de limite de exportação não confirmada”. Apenas o acompanhamento local é removido. A Enphase ainda pode aplicar a alteração mais tarde."
     },
     "evse_status_unavailable": {
       "title": "Status do carregador indisponível",
       "description": "O status do carregador da instalação {site_id} retornou HTTP {status}. As leituras e os controles ficam indisponíveis até receber um status atualizado. Próxima tentativa: {next_retry}. Os outros endpoints continuam sendo consultados de forma independente."
+    },
+    "gateway_certificate": {
+      "title": "O certificado do gateway mudou",
+      "description": "Leitura interrompida. Verifique a alteração antes de desativar e reativar a opção."
     },
     "storm_guard_stuck_profile": {
       "title": "O perfil da bateria parece travado após recusar um alerta do Storm Guard",

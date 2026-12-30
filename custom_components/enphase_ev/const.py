@@ -105,6 +105,8 @@ MIN_SLOW_POLL_INTERVAL = 60
 MAX_POLL_INTERVAL = 3600
 
 # Option keys
+OPT_LOCAL_GATEWAY_ENABLED = "local_gateway_enabled"
+OPT_LOCAL_GATEWAY_PIN = "local_gateway_fingerprint"
 OPT_EXPORT_LIMIT_CONTROLS_ENABLED = "export_limit_controls_enabled"
 OPT_EXPORT_LIMIT_DEFAULT_WATTS = "export_limit_default_watts"
 OPT_EXPORT_LIMIT_SLEW_RATE = "export_limit_slew_rate"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from copy import copy
 import time
 from dataclasses import replace
@@ -41,6 +42,7 @@ from custom_components.enphase_ev.export_limit_runtime import (
     validate_watts,
 )
 from custom_components.enphase_ev.options_flow import OptionsFlowHandler
+from custom_components.enphase_ev.local_gateway import LocalWriteResult
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor import EnphaseExportLimitSensor
 
@@ -8147,3 +8149,1119 @@ async def test_export_acknowledgement_outlasts_initial_read_error(
         assert expired["request_status"] == "unconfirmed"
         client.async_set_export_limit.assert_awaited_once()
         current.stop()
+
+
+async def test_local_comparison_is_optional_and_never_confirms(runtime, paired_entry):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+    from custom_components.enphase_ev.local_gateway import LocalGateway
+
+    assert "local_gateway" not in runtime.attributes()
+    coord, _, serial = paired_entry
+    r = ExportLimitRuntime(coord)
+    coord.export_limit_runtime = r
+    coord.client.async_get_export_limit_settings.return_value = SiteLimit(
+        serial, False, False, 0.0, 0.0
+    )
+    try:
+        with (
+            patch.object(r, "_schedule"),
+            patch.object(
+                LocalGateway,
+                "read",
+                return_value=SiteLimit(serial, True, True, 0.0, 6980.0),
+            ),
+        ):
+            await r.async_refresh(background=True)
+            await r._local._task
+            assert r.snapshot.state == "disabled"
+            assert r.attributes()["local_gateway"]["status"] == "different"
+            assert "local_gateway" not in r.diagnostics()
+            assert r.diagnostics()["local_health"]["status"] == "different"
+            assert r.attributes()["confirmed_watts"] is None
+            coord.client.async_get_export_limit_settings.return_value = payload()
+            await r.async_refresh()
+            assert "local_gateway" not in r.attributes()
+            coord.client.async_set_export_limit.assert_not_called()
+    finally:
+        r.stop()
+
+
+async def test_local_certificate_repair(runtime, hass):
+    from homeassistant.helpers import issue_registry as ir
+    from custom_components.enphase_ev.local_gateway import LocalGateway
+
+    coord = runtime.coordinator
+    entry = coord.config_entry
+    issue_id = f"gateway_certificate_{entry.entry_id}"
+    registry = ir.async_get(hass)
+    runtime._publish_local()
+    runtime._local = LocalGateway("ab" * 32)
+    runtime._local._result = {"status": "certificate_mismatch"}
+    runtime._publish_local()
+    assert registry.async_get_issue(DOMAIN, issue_id)
+    runtime._local._result = {"status": "unavailable"}
+    runtime._publish_local()
+    assert registry.async_get_issue(DOMAIN, issue_id)
+    runtime._local._result = {"status": "matched"}
+    runtime._publish_local()
+    assert not registry.async_get_issue(DOMAIN, issue_id)
+    runtime._local._result = {"status": "certificate_mismatch"}
+    runtime._publish_local()
+    assert registry.async_get_issue(DOMAIN, issue_id)
+    runtime.stop()
+    assert not registry.async_get_issue(DOMAIN, issue_id)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "offline",
+        "wrong",
+        "disabled",
+        "changed",
+        "credentials",
+        "cancelled",
+        "inventory_changed",
+    ],
+)
+async def test_automatic_local_reads_without_controls(runtime, hass, case):
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_GATEWAY_PIN,
+    )
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+    from custom_components.enphase_ev.local_gateway import (
+        LocalGateway,
+    )
+
+    coord = runtime.coordinator
+    entry = coord.config_entry
+    hass.config_entries.async_update_entry(
+        entry, options={OPT_LOCAL_GATEWAY_ENABLED: True}
+    )
+    reader = ExportLimitRuntime(coord)
+    coord.export_limit_runtime = reader
+    coord.client._cookie = "session"
+    coord.client.credential_revision = 1
+    serial = "123456789012"
+    cloud = SiteLimit(serial, True, True, 0.0, 6980.0)
+    coord.client.devices_details.return_value = {
+        "envoys": [{"id": 200, "serial_number": serial}]
+    }
+    coord.client.async_get_export_limit_settings.return_value = cloud
+
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayCandidate,
+    )
+
+    started = asyncio.Event()
+
+    async def discover(on_response, client):
+        if case == "inventory_changed":
+            started.set()
+            await asyncio.Event().wait()
+        if case == "offline":
+            raise TimeoutError
+        if case == "disabled":
+            hass.config_entries.async_update_entry(entry, options={})
+        if case == "changed":
+            hass.config_entries.async_update_entry(
+                entry, options={**entry.options, OPT_LOCAL_GATEWAY_PIN: "cd" * 32}
+            )
+        if case == "credentials":
+            coord.client.credential_revision = 2
+        if case == "cancelled":
+            reader._local._scope = None
+        return GatewayCandidate(
+            "999999999999" if case == "wrong" else serial, "ab" * 32
+        )
+
+    try:
+        with (
+            patch.object(reader, "_schedule"),
+            patch(
+                "custom_components.enphase_ev.api_client.local_gateway_surface.discover_gateway",
+                side_effect=discover,
+            ) as discovery,
+            patch.object(LocalGateway, "read", return_value=cloud) as read,
+        ):
+            assert (
+                reader.enabled
+                and not reader.controls_enabled
+                and not reader.write_access_available
+            )
+            with pytest.raises(ServiceValidationError):
+                await reader.async_apply(0, confirm=True)
+            await reader.async_refresh(background=True)
+            if case == "inventory_changed":
+                await started.wait()
+                coord.client.devices_details.return_value = {"envoys": []}
+                with pytest.raises(ServiceValidationError):
+                    await reader._read(require_gateway_identity=True)
+                await reader._local.drain()
+                assert reader._local._scope is None
+                assert OPT_LOCAL_GATEWAY_PIN not in entry.options
+                read.assert_not_called()
+                return
+            await reader._local._task
+            discovery.assert_awaited_once()
+            coord.client.async_set_export_limit.assert_not_called()
+            if case == "offline":
+                read.assert_not_called()
+                assert OPT_LOCAL_GATEWAY_PIN not in entry.options
+                discovery.side_effect = None
+                discovery.return_value = GatewayCandidate(serial, "ab" * 32)
+                reader._local._next = 0
+                await reader.async_refresh(background=True)
+                await reader._local._task
+                assert discovery.await_count == 2
+            elif case != "ok":
+                read.assert_not_called()
+                assert entry.options.get(OPT_LOCAL_GATEWAY_PIN) == (
+                    "cd" * 32 if case == "changed" else None
+                )
+                return
+            read.assert_awaited_once_with(serial, coord.client)
+            assert reader.attributes()["local_gateway"]["status"] == "matched"
+            assert entry.options[OPT_LOCAL_GATEWAY_PIN] == "ab" * 32
+            assert ExportLimitRuntime(coord)._local._fingerprint == "ab" * 32
+    finally:
+        reader.stop()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "sync",
+        "disable",
+        "change",
+        "offline",
+        "failure",
+        "mismatch",
+        "disable_option",
+        "reject",
+    ],
+)
+async def test_local_write_with_cloud_reconciliation(runtime, hass, case, paired_entry):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+    from custom_components.enphase_ev.local_gateway import LocalGateway
+
+    coord, client, serial = paired_entry
+    entry = coord.config_entry
+    base = SiteLimit(serial, True, True, 500.0, 6980.0)
+    cloud = SiteLimit(serial, True, True, 500.0, 0.0)
+    client.async_get_export_limit_settings.return_value = cloud
+    local = runtime._local = LocalGateway("ab" * 32)
+    watts = None if case == "disable" else 0
+    target = SiteLimit(
+        serial,
+        watts is not None,
+        watts is not None,
+        0.0,
+        6980.0 if watts is not None else 0.0,
+    )
+
+    async def write(client, baseline, value, slew, authorize, acknowledge):
+        assert baseline == base and value == watts and slew == 6980.0
+        if case == "disable_option":
+            hass.config_entries.async_update_entry(
+                entry, options={OPT_EXPORT_LIMIT_CONTROLS_ENABLED: True}
+            )
+        if case == "change":
+            raise ValueError
+        authorize()
+        if case == "failure":
+            raise TimeoutError
+        if case == "mismatch":
+            return LocalWriteResult.MISMATCH
+        local.last_reading = target
+        local._result = local._comparison(target, cloud, int(time.time()))
+        return LocalWriteResult.CONFIRMED
+
+    with (
+        patch.object(local, "read", return_value=base),
+        patch.object(local, "prepare", return_value=base) as prepare,
+        patch.object(local, "write", side_effect=write) as send,
+    ):
+        await runtime.async_refresh()
+        await local._task
+        if case == "offline":
+            prepare.side_effect = TimeoutError
+        if case == "reject":
+            runtime.coordinator.hass.data[runtime._submit_denied_key] = (
+                client.credential_digest()
+            )
+        if case in {"offline", "failure", "change", "disable_option"}:
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_apply(watts, confirm=True)
+            assert (runtime.pending is not None) == (case == "failure")
+        else:
+            expected = await runtime.async_prepare()
+            assert expected.watts == 500 and expected.slew == 6980
+            prepare.return_value = replace(base, slew=5000.0)
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_apply(watts, confirm=True, expected=expected)
+            prepare.return_value = base
+            result = await runtime.async_apply(watts, confirm=True, expected=expected)
+            if case == "mismatch":
+                assert result["request_status"] == "unconfirmed"
+                assert result["confirmed_watts"] == 500
+            else:
+                assert result["confirmed_watts"] == watts
+                assert result["readback_source"] == "local_gateway"
+                assert result["cloud_sync_status"] == "pending"
+                assert result["request_status"] == "local_confirmed"
+                assert runtime._wake.is_set()
+                assert runtime.pending["local_write"] is True
+                assert not result["awaiting_gateway_confirmation"]
+                runtime.pending["started"] -= 3600
+                with pytest.raises(ServiceValidationError):
+                    await runtime.async_apply(
+                        watts,
+                        confirm=True,
+                        retry_pending_at=runtime.pending_requested_at,
+                    )
+                lagging = await runtime.async_refresh()
+                assert lagging["cloud_sync_status"] == "unconfirmed"
+                from homeassistant.helpers import issue_registry as ir
+
+                issue = ir.async_get(hass).async_get_issue(
+                    DOMAIN, f"export_limit_pending_{entry.entry_id}"
+                )
+                assert issue.translation_key == "export_limit_cloud_sync"
+                assert issue.translation_placeholders["reported"] == "500 W"
+                assert lagging["request_status"] == "local_confirmed"
+                assert runtime.display_snapshot.state == (
+                    "disabled" if watts is None else "zero_export"
+                )
+                client.async_get_export_limit_settings.return_value = SiteLimit(
+                    serial, target.enabled, target.export, 0.0, 0.0
+                )
+                result = await runtime.async_refresh()
+                assert result["request_status"] == "confirmed"
+                assert not result["pending"]
+                assert result["readback_source"] == "site_config"
+                assert result["cloud_sync_status"] == "synced"
+            send.assert_awaited_once()
+        client.async_set_export_limit.assert_not_called()
+        client.async_get_export_limit_form.assert_not_called()
+
+
+@pytest.fixture
+def paired_entry(runtime, hass):
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_GATEWAY_PIN,
+    )
+
+    coord = runtime.coordinator
+    entry = coord.config_entry
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            **entry.options,
+            OPT_LOCAL_GATEWAY_ENABLED: True,
+            OPT_LOCAL_GATEWAY_PIN: "ab" * 32,
+        },
+    )
+    serial = "123456789012"
+    client = coord.client
+    client._cookie = "session"
+    client.devices_details.return_value = {
+        "envoys": [{"id": 200, "serial_number": serial}]
+    }
+    return coord, client, serial
+
+
+@pytest.fixture
+def paired_export(runtime, paired_entry):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+    from custom_components.enphase_ev.local_gateway import LocalGateway
+
+    coord, client, serial = paired_entry
+    cloud = SiteLimit(serial, False, False, 0.0, 0.0)
+    target = SiteLimit(serial, True, True, 0.0, 6980.0)
+    client.async_get_export_limit_settings.return_value = cloud
+    local = runtime._local = LocalGateway("ab" * 32)
+    local._writable = True
+    local._owner = replace(
+        local._owner, token="test", serial=serial, expires=int(time.time()) + 600
+    )
+    local._scope = (serial, client.credential_revision)
+    return coord, client, local, cloud, target
+
+
+@contextmanager
+def _gateway_submission(client, *, lost):
+    with patch.object(client, "gateway_session", create=True) as session:
+        transport = session.return_value.__aenter__.return_value
+
+        def post(*args, trace_request_ctx, **kwargs):
+            trace_request_ctx()
+            if lost:
+                raise TimeoutError("private-session")
+            return transport.post.return_value
+
+        transport.post = MagicMock(side_effect=post)
+        transport.post.return_value.__aenter__.return_value.status = 200
+        transport.post.return_value.__aenter__.return_value.headers = {}
+        yield transport
+
+
+@pytest.mark.parametrize("lost", [False, True])
+async def test_pinned_zero_export_round_trip(runtime, paired_export, lost):
+    from custom_components.enphase_ev.sensor import EnphaseExportLimitSensor
+
+    coord, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]),
+        _gateway_submission(client, lost=lost) as transport,
+    ):
+        result = await runtime.async_apply(0, confirm=True, slew_rate=6980.0)
+        assert bool(result["submission_acknowledged_at"]) is not lost
+        assert result["local_confirmed_at"]
+        assert result["request_status"] == "local_confirmed"
+        assert result["confirmed_watts"] == 0
+        assert result["cloud_sync_status"] == "pending"
+        assert runtime.snapshot.state == "disabled"
+        assert EnphaseExportLimitSensor(coord).native_value == "zero_export"
+        assert (
+            transport.post.call_args.kwargs["json"]["dynamic_pel_settings"][
+                "limit_value_W"
+            ]
+            == 0
+        )
+        await runtime.async_refresh(background=True)
+        assert runtime.attributes()["readback_source"] == "local_gateway"
+        client.async_get_export_limit_settings.return_value = replace(target, slew=0.0)
+        await runtime.async_refresh(background=True)
+        assert runtime.attributes()["cloud_sync_status"] == "synced"
+        assert runtime.pending is None
+        assert runtime.snapshot.state == "zero_export"
+        transport.post.assert_called_once()
+        client.async_set_export_limit.assert_not_called()
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_local_uncertain_write_recovers_by_read_only(
+    runtime, paired_export, expired
+):
+    from custom_components.enphase_ev.diagnostics import _redact_diagnostics_payload
+
+    _, client, local, cloud, target = paired_export
+    serial = cloud.serial
+    client._cookie = "private-session"
+    with (
+        patch.object(
+            local,
+            "read",
+            side_effect=[
+                cloud,
+                cloud,
+                cloud,
+                TimeoutError("private-session"),
+                replace(target, watts=20.0),
+                target,
+            ],
+        ),
+        _gateway_submission(client, lost=expired) as transport,
+    ):
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_apply(0, confirm=True, slew_rate=6980.0)
+        assert runtime.request_status == "unconfirmed"
+        if expired:
+            runtime.pending["started"] -= 3600
+        for expected in ("unconfirmed", "local_confirmed"):
+            local._next = 0
+            await runtime.async_refresh(background=True)
+            await local._task
+            assert runtime.reported_status == expected
+        assert runtime.attributes()["local_confirmed_at"]
+        assert bool(runtime.attributes()["submission_acknowledged_at"]) is not expired
+        diag = _redact_diagnostics_payload(runtime.diagnostics())
+        assert diag["local_health"]["last_write"] == "confirmed_late"
+        assert diag["local_health"]["cloud_sync_status"] == (
+            "unconfirmed" if expired else "pending"
+        )
+        assert diag["local_health"]["write_enabled"]
+        for private in (serial, "ab" * 32, "private-session"):
+            assert private not in str(diag)
+        client.async_get_export_limit_settings.return_value = replace(target, slew=0.0)
+        await runtime.async_refresh(background=True)
+        assert runtime.pending is None
+        assert runtime.diagnostics()["local_health"]["cloud_sync_status"] == "synced"
+        transport.post.assert_called_once()
+        client.async_set_export_limit.assert_not_called()
+
+
+@pytest.mark.parametrize("inactive_rate", [0.0, 5000.0])
+async def test_restart_recovers_reserved_local_disable_without_resubmission(
+    paired_entry, inactive_rate
+):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+    from custom_components.enphase_ev.export_limit_runtime import _gateway_identity
+
+    coord, client, serial = paired_entry
+    cloud = SiteLimit(serial, True, True, 0.0, 0.0)
+    target = SiteLimit(serial, False, False, 0.0, 0.0)
+    client.async_get_export_limit_settings.return_value = cloud
+    reservation = {
+        "gateway": "200",
+        "serial_digest": _gateway_identity(serial),
+        "watts": None,
+        "slew": 0.0,
+        "started": time.time() - 10,
+        "local_write": True,
+        "local_confirmed": "false",
+    }
+    restored = ExportLimitRuntime(coord)
+    coord.export_limit_runtime = restored
+    restored._store = SimpleNamespace(
+        async_load=AsyncMock(return_value={"pending": reservation}),
+        async_save=AsyncMock(),
+    )
+    try:
+        with (
+            patch.object(restored, "_schedule"),
+            patch.object(restored._local, "read", return_value=target),
+            patch.object(restored._local, "write") as write,
+        ):
+            await restored.async_start()
+            await restored._local._task
+            assert restored.reported_status == "local_confirmed"
+            assert restored.pending["local_confirmed"] is True
+            assert restored.attributes()["slew_rate"] is None
+            assert restored.display_snapshot.state == "disabled"
+            client.async_get_export_limit_settings.return_value = replace(
+                target, slew=inactive_rate
+            )
+            await restored.async_refresh()
+            assert restored.request_status == "confirmed"
+            write.assert_not_called()
+            client.async_set_export_limit.assert_not_called()
+    finally:
+        restored.stop()
+        await restored.async_wait_for_intent_transactions()
+
+
+async def test_local_retry_preserves_original_rate(runtime, paired_export):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", return_value=cloud),
+        patch.object(local, "write", return_value=LocalWriteResult.MISMATCH) as write,
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        runtime.pending["started"] -= 3600
+        await runtime.async_apply(
+            0, confirm=True, retry_pending_at=runtime.pending_requested_at
+        )
+        assert write.await_count == 2
+        assert write.await_args.args[3] == target.slew
+        client.async_set_export_limit.assert_not_called()
+    runtime.stop()
+    await runtime.async_wait_for_intent_transactions()
+
+
+async def test_changed_local_baseline_requires_new_confirmation(
+    runtime, paired_export, hass
+):
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitSnapshot
+
+    coord, *_ = paired_export
+    flow = OptionsFlowHandler(coord.config_entry)
+    flow.hass = hass
+    flow._export_snapshot = ExportLimitSnapshot(
+        "200", True, True, False, 3.0, 500.0, 6980.0, site_config=True
+    )
+    flow._export_watts = 0
+    with (
+        patch.object(
+            runtime,
+            "async_apply",
+            side_effect=ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="export_limit_changed"
+            ),
+        ),
+        patch.object(
+            runtime,
+            "async_prepare",
+            return_value=replace(flow._export_snapshot, slew=5000.0),
+        ),
+    ):
+        result = await flow.async_step_export_limit_confirm({"confirm": True})
+        assert result["errors"] == {"base": "export_limit_changed"}
+        result = await flow.async_step_export_limit({})
+    assert result["step_id"] == "export_limit_action"
+    assert flow._export_snapshot.slew == 5000.0
+
+
+@pytest.mark.parametrize("reported_rate", [0.0, 6980.0])
+async def test_cloud_echo_cannot_override_wrong_local_rate(
+    runtime, paired_export, hass, reported_rate
+):
+    coord, client, local, cloud, target = paired_export
+    entry = coord.config_entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: target.slew}
+    )
+    with (
+        patch.object(local, "read", return_value=cloud) as read,
+        patch.object(local, "write", return_value=LocalWriteResult.MISMATCH) as write,
+    ):
+        await runtime.async_apply(0, confirm=True)
+        assert runtime.pending["site_target_only"]
+        read.return_value = replace(target, slew=5000.0)
+        local._next = 0
+        client.async_get_export_limit_settings.return_value = replace(
+            target, slew=reported_rate
+        )
+        await runtime.async_refresh()
+        await local._task
+        await runtime.async_refresh()
+        assert runtime.pending and runtime.reported_status == "unconfirmed"
+        write.assert_awaited_once()
+
+
+async def test_read_only_gateway_clears_write_repair_but_tracks_intent(
+    runtime, paired_export, hass
+):
+    from homeassistant.helpers import issue_registry as ir
+
+    coord, _, local, cloud, target = paired_export
+    entry = coord.config_entry
+    registry = ir.async_get(hass)
+    issue = f"export_limit_pending_{entry.entry_id}"
+    with (
+        patch.object(local, "read", return_value=cloud),
+        patch.object(local, "write", return_value=LocalWriteResult.MISMATCH),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        runtime.pending["started"] -= 3600
+        await runtime.async_refresh()
+        assert registry.async_get_issue(DOMAIN, issue)
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_CONTROLS_ENABLED: False}
+        )
+        await runtime.async_refresh()
+        assert runtime.enabled and runtime.pending
+        assert registry.async_get_issue(DOMAIN, issue) is None
+
+
+async def test_local_disable_without_rate(runtime, paired_export):
+    _, client, local, disabled, target = paired_export
+    active = replace(target, slew=0.0)
+    client.async_get_export_limit_settings.return_value = active
+    with (
+        patch.object(local, "read", side_effect=[active, active, active, disabled]),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        result = await runtime.async_apply(None, confirm=True, from_select=True)
+        assert transport.post.call_args.kwargs["json"]["dynamic_pel_settings"] == {
+            "enable": False
+        }
+        assert result["request_status"] == "local_confirmed"
+        client.async_set_export_limit.assert_not_called()
+        client.async_get_export_limit_settings.side_effect = TimeoutError
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        assert runtime._repair_values(runtime.pending) == ("—", "?")
+
+
+async def test_disabled_gateway_ignores_inactive_rate(runtime, paired_export):
+    _, client, local, cloud, _ = paired_export
+    with (
+        patch.object(local, "read", return_value=cloud),
+        patch.object(local, "write") as write,
+    ):
+        await runtime.async_apply(None, confirm=True, slew_rate=6980.0)
+        assert not runtime.pending
+        write.assert_not_called()
+        client.async_set_export_limit.assert_not_called()
+
+
+@pytest.mark.parametrize("contradiction", [True, False])
+async def test_verified_receipt_survives_lan_outage_only_without_conflict(
+    runtime, paired_export, contradiction
+):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]) as read,
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        if contradiction:
+            read.side_effect = [replace(target, slew=5000.0)]
+            local._next = 0
+            await runtime.async_refresh()
+            await local._task
+            assert not runtime.pending.get("local_confirmed")
+        read.side_effect = TimeoutError
+        local._next = 0
+        await runtime.async_refresh()
+        await local._task
+        assert local.status == "unavailable"
+        if not contradiction:
+            assert runtime.attributes()["cloud_sync_status"] == "pending"
+            assert runtime.attributes()["readback_source"] == "site_config"
+        client.async_get_export_limit_settings.return_value = target
+        await runtime.async_refresh()
+        assert bool(runtime.pending) == contradiction
+        if not contradiction:
+            assert runtime.attributes()["cloud_sync_status"] == "synced"
+        transport.post.assert_called_once()
+
+
+async def test_cloud_timeout_keeps_verified_local_change(runtime, paired_export):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]),
+        _gateway_submission(client, lost=False),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        client.async_get_export_limit_settings.side_effect = TimeoutError
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        assert runtime.display_snapshot.state == "zero_export"
+        assert runtime.attributes()["cloud_sync_status"] == "pending"
+        runtime.pending["started"] -= 3600
+        runtime._expire_readback()
+        await runtime.async_refresh(background=True)
+        assert runtime.display_snapshot is None
+        assert (
+            runtime.diagnostics()["local_health"]["cloud_sync_status"] == "unconfirmed"
+        )
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+async def test_preflight_reconciles_new_observation(runtime, paired_export, conflict):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord, client, local, cloud, target = paired_export
+    other = replace(target, slew=5000.0)
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target, other]),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        if conflict:
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_prepare()
+        else:
+            client.async_get_export_limit_settings.return_value = replace(
+                target, slew=0.0
+            )
+            await runtime.async_prepare()
+            assert (
+                ExportLimitSelect(coord).extra_state_attributes["default_slew_rate"]
+                == 5000.0
+            )
+        if conflict:
+            assert not runtime.pending.get("local_confirmed")
+            client.async_get_export_limit_settings.return_value = replace(
+                target, slew=0.0
+            )
+            await runtime.async_refresh()
+            assert runtime.pending
+        transport.post.assert_called_once()
+
+
+@pytest.mark.parametrize("verified", [False, True])
+async def test_local_intent_keeps_verification_requirement_after_switch_off(
+    runtime, paired_entry, verified, hass
+):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_GATEWAY_PIN,
+    )
+    from custom_components.enphase_ev.export_limit_runtime import _gateway_identity
+
+    coord, client, serial = paired_entry
+    entry = coord.config_entry
+    options = dict(entry.options)
+    options.pop(OPT_LOCAL_GATEWAY_PIN)
+    options[OPT_LOCAL_GATEWAY_ENABLED] = False
+    hass.config_entries.async_update_entry(entry, options=options)
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        serial, False, False, 0.0, 0.0
+    )
+    reservation = {
+        "gateway": "200",
+        "serial_digest": _gateway_identity(serial),
+        "watts": None,
+        "slew": 6980.0,
+        "started": time.time() - 30,
+        "local_write": True,
+        "local_confirmed": verified,
+        "acknowledged_at": "2026-01-01T00:00:00+00:00",
+    }
+    runtime._store = SimpleNamespace(
+        async_load=AsyncMock(return_value={"pending": reservation}),
+        async_save=AsyncMock(),
+    )
+    await runtime._load()
+    if verified:
+        assert runtime.attributes()["local_confirmed_at"] is None
+    await runtime.async_refresh()
+    assert runtime._local is None
+    assert (runtime.pending is None) is verified
+    client.async_set_export_limit.assert_not_called()
+
+
+async def test_cloud_rate_conflict_after_settlement(runtime, paired_export):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        for rate, expected in [
+            (0.0, "synced"),
+            (5000.0, "unconfirmed"),
+            (target.slew, "synced"),
+        ]:
+            client.async_get_export_limit_settings.return_value = replace(
+                target, slew=rate
+            )
+            state = await runtime.async_refresh()
+            assert state["local_gateway"]["status"] == "matched"
+            assert state["cloud_sync_status"] == expected
+            assert runtime.pending is None
+        transport.post.assert_called_once()
+
+
+async def test_lan_outage_does_not_erase_observed_divergence(runtime, paired_export):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(
+            local,
+            "read",
+            side_effect=[
+                cloud,
+                cloud,
+                cloud,
+                target,
+                replace(target, watts=150.0),
+                TimeoutError,
+            ],
+        ),
+        _gateway_submission(client, lost=False),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        client.async_get_export_limit_settings.return_value = target
+        await runtime.async_refresh()
+        assert runtime.attributes()["cloud_sync_status"] == "synced"
+        for expected in ("different", "unavailable"):
+            local._next = 0
+            await runtime.async_refresh()
+            await local._task
+            assert local.status == expected
+            assert runtime.attributes()["cloud_sync_status"] == "unconfirmed"
+
+
+async def test_local_acknowledgement_persisted_before_readback(runtime, paired_export):
+    _, client, local, cloud, target = paired_export
+
+    async def read(*args):
+        if transport.post.called:
+            saved = runtime._store.async_save.await_args.args[0]["pending"]
+            assert saved["acknowledged_at"]
+            assert not saved.get("local_confirmed")
+            return target
+        return cloud
+
+    with (
+        patch.object(local, "read", side_effect=read),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        result = await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        assert result["request_status"] == "local_confirmed"
+        transport.post.assert_called_once()
+
+
+async def test_disabled_local_document_cannot_supply_inactive_rate(
+    runtime, paired_export
+):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord, client, local, cloud, target = paired_export
+    client.async_get_export_limit_settings.return_value = replace(
+        cloud, export=True, slew=5000.0
+    )
+    with (
+        patch.object(local, "read", return_value=replace(cloud, slew=target.slew)),
+        patch.object(local, "write") as write,
+    ):
+        assert (await runtime.async_prepare()).slew == 0
+        assert runtime.snapshot.reference == 3.0
+        assert ExportLimitSelect(coord).extra_state_attributes["default_slew_rate"] == 0
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_apply(0, confirm=True)
+        write.assert_not_called()
+
+
+@pytest.mark.parametrize("failed_save", [True, False])
+async def test_unload_flushes_conflicting_gateway_observation(
+    runtime, paired_export, failed_save, caplog
+):
+    coord, client, local, cloud, target = paired_export
+    with (
+        patch.object(
+            local,
+            "read",
+            side_effect=[cloud, cloud, cloud, target, replace(target, slew=5000.0)],
+        ),
+        _gateway_submission(client, lost=False),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        local._next = 0
+        await runtime.async_refresh()
+        await local._task
+        if failed_save:
+            runtime._store.async_save.reset_mock()
+            runtime._store.async_save.side_effect = [OSError, None]
+            await runtime.async_refresh()
+            assert "Could not save the Export Limit acknowledgement" in caplog.text
+        runtime.stop()
+        await runtime.async_wait_for_intent_transactions()
+        if failed_save:
+            assert runtime._store.async_save.await_count == 2
+        saved = runtime._store.async_save.await_args.args[0]
+        assert not saved["pending"].get("local_confirmed")
+    restored = ExportLimitRuntime(coord)
+    coord.export_limit_runtime = restored
+    restored._store = SimpleNamespace(
+        async_load=AsyncMock(return_value=saved), async_save=AsyncMock()
+    )
+    client.async_get_export_limit_settings.return_value = replace(target, slew=0.0)
+    try:
+        with (
+            patch.object(restored, "_schedule"),
+            patch.object(restored._local, "read", side_effect=TimeoutError),
+        ):
+            await restored.async_refresh()
+            assert restored._local._task is None
+            assert restored.pending
+    finally:
+        restored.stop()
+        await restored.async_wait_for_intent_transactions()
+
+
+async def test_manual_refresh_detaches_optional_owner_read(runtime, paired_export):
+    from custom_components.enphase_ev.api_client import common
+
+    _, client, local, cloud, _ = paired_export
+    scopes = []
+
+    async def observe(*args):
+        scopes.append(common._enlighten_optional_read.get())
+        return cloud
+
+    with patch.object(local, "read", side_effect=observe):
+        await runtime.async_refresh()
+        await local._task
+        await runtime.async_prepare()
+    assert scopes == [True, False]
+
+
+async def test_changed_preflight_rate_retains_latest_reading(runtime, paired_export):
+    _, client, local, _, target = paired_export
+    cloud = replace(target, watts=500.0, slew=0.0)
+    client.async_get_export_limit_settings.return_value = cloud
+    baseline = replace(cloud, slew=6980.0)
+    changed = replace(cloud, slew=5000.0)
+    with (
+        patch.object(local, "read", side_effect=[baseline, baseline, changed]),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_apply(0, confirm=True)
+        assert local.last_reading == changed
+        assert local.diagnostics()["consecutive_failures"] == 0
+        assert runtime.gateway_slew_rate == 5000.0
+        assert runtime.pending is None
+        transport.post.assert_not_called()
+
+
+async def test_delayed_lan_observation_cannot_confirm_stale_inventory(
+    runtime, paired_export
+):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", return_value=cloud),
+        patch.object(local, "write", return_value=LocalWriteResult.MISMATCH),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        client.async_get_export_limit_settings.side_effect = TimeoutError
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        local._success(target, cloud)
+        runtime._publish_local()
+        assert not runtime.pending.get("local_confirmed")
+        assert runtime.reported_status == "unconfirmed"
+        assert runtime.attributes()["readback_stale"]
+        assert "local_confirmed_at" not in runtime.attributes()
+
+
+async def test_delayed_lan_failure_publishes_during_cloud_outage(
+    runtime, paired_export
+):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]),
+        _gateway_submission(client, lost=False),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        client.async_get_export_limit_settings.side_effect = TimeoutError
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        assert runtime.reported_status == "local_confirmed"
+        observed = []
+        runtime.async_add_listener(lambda: observed.append(runtime.attributes()))
+        local._failure(TimeoutError())
+        runtime._publish_local()
+        assert len(observed) == 1
+        assert observed[0]["confirmed_watts"] is None
+        assert observed[0]["request_status"] == "pending"
+        assert observed[0]["cloud_sync_status"] == "pending"
+
+
+async def test_stale_inventory_cannot_preserve_contradicted_receipt(
+    runtime, paired_export
+):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]),
+        _gateway_submission(client, lost=False),
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        client.async_get_export_limit_settings.side_effect = TimeoutError
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_refresh(background=True)
+        local._success(replace(target, slew=5000.0), cloud)
+        runtime._publish_local()
+        assert not runtime.pending.get("local_confirmed")
+        assert runtime.reported_status == "unconfirmed"
+
+
+async def test_gateway_accepted_with_delay_stays_pending(runtime, paired_export):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", return_value=cloud),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        accepted = transport.post.return_value.__aenter__.return_value
+        accepted.status = 202
+        accepted.headers = {"Retry-After": "900"}
+        result = await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        assert result["request_status"] == "pending"
+        assert result["awaiting_gateway_confirmation"]
+        assert result["submission_acknowledged_at"]
+
+
+async def test_cloud_reenable_retains_disabled_export_form_reference(runtime):
+    from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
+
+    client = runtime.coordinator.client
+    client.async_get_export_limit_settings.return_value = SiteLimit(
+        "test-envoy", False, True, 5000.0, 6000.0
+    )
+    await runtime.async_apply(0, confirm=True)
+    assert runtime.snapshot.reference == 3.0
+    client.async_set_export_limit.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "status,cancel", [(401, False), (403, False), (422, False), (429, True)]
+)
+async def test_definitive_local_rejection_clears_reservation(
+    runtime, paired_export, status, cancel
+):
+    _, client, local, cloud, target = paired_export
+    with (
+        patch.object(local, "read", return_value=cloud) as read,
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        rejected = transport.post.return_value.__aenter__.return_value
+        rejected.status = status
+        if cancel:
+            rejected.headers = {"Retry-After": "900"}
+            local._store = SimpleNamespace(
+                async_save=AsyncMock(side_effect=asyncio.CancelledError)
+            )
+            runtime._loaded = True
+        with pytest.raises(
+            asyncio.CancelledError if cancel else ServiceValidationError
+        ):
+            await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        assert runtime.pending is None
+        assert runtime.request_status == "rejected"
+        assert read.await_count == 3
+        transport.post.assert_called_once()
+        client.async_set_export_limit.assert_not_called()
+
+
+async def test_gateway_storage_failure_keeps_cloud_polling(
+    runtime, paired_export, caplog
+):
+    _, client, local, cloud, _ = paired_export
+    runtime._loaded = False
+    with (
+        patch(
+            "custom_components.enphase_ev.export_limit_runtime.AcknowledgedStore"
+        ) as store,
+        patch.object(local, "read", return_value=cloud) as read,
+    ):
+        store.return_value.async_load = AsyncMock(
+            side_effect=[OSError("secret-marker"), OSError(), None]
+        )
+        await runtime.async_refresh()
+        await runtime.async_refresh()
+        assert caplog.text.count("Could not load local gateway retry deadlines") == 1
+        assert runtime.snapshot.state == "disabled"
+        assert local.diagnostics()["deadline_restore_failed"]
+        assert local.status == "unavailable"
+        with pytest.raises(ValueError):
+            await local.prepare(client)
+        read.assert_not_awaited()
+        assert "secret-marker" not in caplog.text
+        await runtime.async_refresh()
+        await local._task
+        assert not local.diagnostics()["deadline_restore_failed"]
+        read.assert_awaited_once()
+
+
+async def test_local_mismatch_survives_reload_until_verified(runtime, paired_export):
+    coord, client, local, cloud, target = paired_export
+    wrong = replace(target, watts=100.0)
+    with (
+        patch.object(local, "read", side_effect=[cloud, cloud, cloud, wrong]),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=target.slew)
+        saved = runtime._store.async_save.await_args.args[0]
+        assert saved["pending"]["acknowledged_at"]
+        assert runtime.request_status == "unconfirmed"
+        restored = ExportLimitRuntime(coord)
+        coord.export_limit_runtime = restored
+        restored._store = SimpleNamespace(
+            async_load=AsyncMock(return_value=saved), async_save=AsyncMock()
+        )
+        try:
+            with (
+                patch.object(restored, "_schedule"),
+                patch.object(restored._local, "read", side_effect=[wrong, target]),
+            ):
+                await restored.async_start()
+                await restored._local._task
+                assert restored.reported_status == "unconfirmed"
+                restored._local._next = 0
+                await restored.async_refresh()
+                await restored._local._task
+                assert restored.reported_status == "local_confirmed"
+                assert not restored.pending.get("local_mismatch")
+                transport.post.assert_called_once()
+        finally:
+            restored.stop()
+            await restored.async_wait_for_intent_transactions()

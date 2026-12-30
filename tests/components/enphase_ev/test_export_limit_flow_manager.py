@@ -11,6 +11,7 @@ from custom_components.enphase_ev.const import (
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
     OPT_EXPORT_LIMIT_DEFAULT_WATTS,
     OPT_EXPORT_LIMIT_SLEW_RATE,
+    OPT_LOCAL_GATEWAY_ENABLED,
 )
 from custom_components.enphase_ev.export_limit_runtime import (
     ExportLimitRuntime,
@@ -21,25 +22,32 @@ from custom_components.enphase_ev.select import ExportLimitSelect
 
 
 @pytest.mark.parametrize(
-    ("action", "watts"),
+    ("action", "watts", "local_change"),
     [
-        ("export_limit_defaults", None),
-        ("export_limit_set", 0),
-        ("export_limit_set", 3000),
-        ("export_limit_disable", None),
+        ("export_limit_defaults", None, False),
+        ("export_limit_set", 0, False),
+        ("export_limit_set", 3000, False),
+        ("export_limit_set", 3000, True),
+        ("export_limit_disable", None, False),
     ],
 )
 async def test_export_limit_action_menu_routes_through_flow_manager(
-    hass, config_entry, action, watts
+    hass, config_entry, action, watts, local_change
 ):
     hass.config_entries.async_update_entry(
         config_entry,
         options={
             OPT_EXPORT_LIMIT_CONTROLS_ENABLED: True,
             OPT_EXPORT_LIMIT_SLEW_RATE: 1200.0,
+            OPT_LOCAL_GATEWAY_ENABLED: local_change,
         },
     )
-    coord = SimpleNamespace(hass=hass, config_entry=config_entry, site_id="test-site")
+    coord = SimpleNamespace(
+        hass=hass,
+        config_entry=config_entry,
+        site_id="test-site",
+        inventory_view=SimpleNamespace(),
+    )
     runtime = ExportLimitRuntime(coord)
     runtime.async_prepare = AsyncMock(
         return_value=ExportLimitSnapshot(
@@ -89,6 +97,22 @@ async def test_export_limit_action_menu_routes_through_flow_manager(
     else:
         runtime.async_prepare.assert_awaited_once()
     runtime.async_apply.assert_not_awaited()
+    if local_change:
+        runtime.async_apply.side_effect = ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="export_limit_changed"
+        )
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"confirm": True}
+        )
+        assert result["step_id"] == "export_limit"
+        assert result["last_step"] is False
+        assert result["errors"] == {"base": "export_limit_changed"}
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {}
+        )
+        assert result["step_id"] == "export_limit_action"
+        assert runtime.async_prepare.await_count == 2
+        runtime.async_apply.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -107,7 +131,12 @@ async def test_export_limit_configuration_reports_form_errors_and_unsupported_se
         config_entry,
         options={OPT_EXPORT_LIMIT_CONTROLS_ENABLED: True},
     )
-    coord = SimpleNamespace(hass=hass, config_entry=config_entry, site_id="test-site")
+    coord = SimpleNamespace(
+        hass=hass,
+        config_entry=config_entry,
+        site_id="test-site",
+        inventory_view=SimpleNamespace(),
+    )
     runtime = ExportLimitRuntime(coord)
     runtime.snapshot = ExportLimitSnapshot(
         gateway="gateway",
@@ -151,3 +180,31 @@ async def test_export_limit_configuration_reports_form_errors_and_unsupported_se
     runtime.async_prepare.assert_awaited_once()
     runtime.async_apply.assert_not_awaited()
     assert ExportLimitSelect(coord).available is supported
+
+
+async def test_local_gateway_switch(hass, config_entry):
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_PIN
+
+    flows = hass.config_entries.options
+    for enabled in (True, False):
+        result = await flows.async_init(config_entry.entry_id)
+        form = await flows.async_configure(
+            result["flow_id"], {"next_step_id": "features"}
+        )
+        assert form["type"] == "form"
+        saved = await flows.async_configure(
+            result["flow_id"],
+            {
+                "device_features": {},
+                "advanced_features": {OPT_LOCAL_GATEWAY_ENABLED: enabled},
+            },
+        )
+        assert saved["type"] == "create_entry"
+        assert config_entry.options[OPT_LOCAL_GATEWAY_ENABLED] is enabled
+        assert not config_entry.options[OPT_EXPORT_LIMIT_CONTROLS_ENABLED]
+        assert OPT_LOCAL_GATEWAY_PIN not in config_entry.options
+        if enabled:
+            hass.config_entries.async_update_entry(
+                config_entry,
+                options={**config_entry.options, OPT_LOCAL_GATEWAY_PIN: "ab" * 32},
+            )

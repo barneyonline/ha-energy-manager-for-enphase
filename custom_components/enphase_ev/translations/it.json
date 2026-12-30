@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Funzionalità avanzate",
             "data": {
+              "export_limit_controls_enabled": "Abilita i controlli del limite di immissione",
               "grid_profile_controls_enabled": "Abilita i controlli del profilo di rete per installatori",
-              "microinverter_power_enabled": "Abilita potenza dei microinverter",
-              "export_limit_controls_enabled": "Abilita i controlli del limite di immissione"
+              "local_gateway_enabled": "Accesso locale al gateway",
+              "microinverter_power_enabled": "Abilita potenza dei microinverter"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato.",
               "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
-              "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato.",
-              "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato."
+              "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway.",
+              "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato."
             }
           }
         },
         "data": {
-          "device_features": "Funzionalità del dispositivo",
           "advanced_features": "Funzionalità avanzate",
-          "schedule_sync_enabled": "Abilita il supporto dello scheduler",
           "battery_schedules_enabled": "Attiva pianificatore batteria",
+          "device_features": "Funzionalità del dispositivo",
           "directional_battery_energy_enabled": "Abilita l’energia della batteria per direzione",
           "directional_battery_power_enabled": "Abilita la potenza della batteria per direzione",
-          "system_event_repair_issues": "Abilita notifiche di riparazione per eventi di sistema",
-          "pricing_edits_enabled": "Attiva le modifiche dei prezzi",
-          "weather_enabled": "Abilita meteo",
-          "nominal_voltage": "Tensione nominale del caricatore EV (V)",
+          "export_limit_controls_enabled": "Abilita i controlli del limite di immissione",
+          "grid_profile_controls_enabled": "Abilita i controlli del profilo di rete per installatori",
+          "local_gateway_enabled": "Accesso locale al gateway",
           "microinverter_lifetime_energy_enabled": "Abilita energia totale dei microinverter",
           "microinverter_power_enabled": "Abilita potenza dei microinverter",
+          "nominal_voltage": "Tensione nominale del caricatore EV (V)",
+          "pricing_edits_enabled": "Attiva le modifiche dei prezzi",
+          "schedule_sync_enabled": "Abilita il supporto dello scheduler",
+          "system_event_repair_issues": "Abilita notifiche di riparazione per eventi di sistema",
           "vpp_events_enabled": "Abilita eventi VPP",
-          "grid_profile_controls_enabled": "Abilita i controlli del profilo di rete per installatori",
-          "export_limit_controls_enabled": "Abilita i controlli del limite di immissione"
+          "weather_enabled": "Abilita meteo"
         },
         "data_description": {
-          "system_event_repair_issues": "Crea riparazioni di Home Assistant per gli allarmi Enphase permanenti attivi. Disabilitato per impostazione predefinita. Predefinito: Disattivato.",
-          "pricing_edits_enabled": "Gestisci le tariffe elettriche di IQ Gateway. Predefinito: Attivato.",
-          "weather_enabled": "Recupera il meteo attuale del sito da Enphase e crea un’entità meteo solo quando l’endpoint è disponibile. Predefinito: Disattivato.",
-          "nominal_voltage": "Tensione di alimentazione CA tipica usata per stimare la potenza quando la tensione in tempo reale non è disponibile. Predefinito: Ricavato dalla telemetria del caricatore quando disponibile; altrimenti in base alla regione di Home Assistant, con un valore di riserva di 230 V.",
-          "schedule_sync_enabled": "Gestisci le pianificazioni di IQ EV Charger. Predefinito: Attivato.",
           "battery_schedules_enabled": "Gestisci le pianificazioni di IQ Battery. Predefinito: Attivato.",
           "directional_battery_energy_enabled": "Mostra per il pannello Energia i totali accumulati dalla rete e dai pannelli solari alla batteria e dalla batteria alla casa e alla rete. Impostazione predefinita: attiva.",
           "directional_battery_power_enabled": "Aggiunge quattro sensori di potenza in watt per IQ Battery per la carica dalla rete e dai pannelli solari e la scarica verso la casa e la rete. Le stime sono medie sugli intervalli di report del cloud Enphase e possono essere in ritardo rispetto alle letture del gateway. Disattivata per impostazione predefinita.",
+          "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato.",
+          "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
+          "local_gateway_enabled": "Considera attendibile il primo IQ Gateway corrispondente in rete e leggi il limite di immissione. La disattivazione rimuove il certificato. Con il controllo del limite di immissione attivo, le modifiche vengono inviate direttamente al gateway.",
           "microinverter_lifetime_energy_enabled": "Abilita tutti i sensori di energia totale per ciascun microinverter. Predefinito: Disattivato.",
           "microinverter_power_enabled": "Abilita tutti i sensori di potenza per ciascun microinverter quando è disponibile la telemetria dell’installatore. Richiede l’accesso installatore. Predefinito: Disattivato.",
+          "nominal_voltage": "Tensione di alimentazione CA tipica usata per stimare la potenza quando la tensione in tempo reale non è disponibile. Predefinito: Ricavato dalla telemetria del caricatore quando disponibile; altrimenti in base alla regione di Home Assistant, con un valore di riserva di 230 V.",
+          "pricing_edits_enabled": "Gestisci le tariffe elettriche di IQ Gateway. Predefinito: Attivato.",
+          "schedule_sync_enabled": "Gestisci le pianificazioni di IQ EV Charger. Predefinito: Attivato.",
+          "system_event_repair_issues": "Crea riparazioni di Home Assistant per gli allarmi Enphase permanenti attivi. Disabilitato per impostazione predefinita. Predefinito: Disattivato.",
           "vpp_events_enabled": "Recupera le pianificazioni VPP/ELRP da Enphase e crea entità evento solo per i siti iscritti. Disabilitato per impostazione predefinita. Predefinito: Disattivato.",
-          "grid_profile_controls_enabled": "Sfoglia e applica i profili di rete. Predefinito: Disattivato.",
-          "export_limit_controls_enabled": "Configurare i limiti di immissione del sistema. Predefinito: Disattivato."
+          "weather_enabled": "Recupera il meteo attuale del sito da Enphase e crea un’entità meteo solo quando l’endpoint è disponibile. Predefinito: Disattivato."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Stato della richiesta",
             "state": {
-              "idle": "Nessuna",
-              "pending": "In attesa di conferma",
               "confirmed": "Configurazione confermata",
-              "unconfirmed": "Non confermato",
-              "rejected": "Rifiutato"
+              "idle": "Nessuna",
+              "local_confirmed": "Confermato dal gateway, in attesa di Enlighten",
+              "pending": "In attesa di conferma",
+              "rejected": "Rifiutato",
+              "unconfirmed": "Non confermato"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Evento di sistema Enphase ad alto impatto attivo",
       "description": "Il sito {site_id} presenta un evento {severity} attivo che interessa {device_type}, segnalato per la prima volta il {event_date}. Consulta Enlighten per i dettagli e la procedura consigliata. Questa riparazione viene rimossa automaticamente quando Enphase segnala che evento è risolto."
     },
+    "export_limit_cloud_sync": {
+      "title": "Confermato dal gateway, in attesa di Enlighten",
+      "description": "IQ Gateway ha confermato {requested}. Enlighten indica {reported}. Le verifiche continuano senza inviare nuovamente il comando. (— = Disattivato, ? = Sconosciuto)"
+    },
     "export_limit_pending": {
       "title": "Modifica del limite di immissione non confermata",
-      "description": "La modifica non è confermata dopo {pending_timeout_minutes} minuti. I controlli continuano. Verifica la configurazione del gateway. La scrittura non verrà ripetuta automaticamente. Richiesto {requested}, segnalato {reported}. (— = Disattivato, ? = Sconosciuto) Aggiorna, riprova o usa “Cancella richiesta di limite di immissione non confermata”. Si interrompe solo il monitoraggio locale. Enphase può ancora applicare la modifica in seguito."
+      "description": "La modifica non è confermata dopo {pending_timeout_minutes} minuti. I controlli continuano. Verifica la configurazione del gateway. La scrittura non verrà ripetuta automaticamente. Richiesto {requested}, segnalato {reported}. (— = Disattivato, ? = Sconosciuto) Aggiorna o usa “Cancella richiesta di limite di immissione non confermata”. Si interrompe solo il monitoraggio locale. Enphase può ancora applicare la modifica in seguito."
     },
     "evse_status_unavailable": {
       "title": "Stato del caricatore non disponibile",
       "description": "Lo stato del caricatore del sito {site_id} ha restituito HTTP {status}. Letture e comandi non sono disponibili finché non arriva uno stato aggiornato. Prossimo tentativo: {next_retry}. Gli altri endpoint continuano a essere interrogati indipendentemente."
+    },
+    "gateway_certificate": {
+      "title": "Certificato del gateway modificato",
+      "description": "Lettura interrotta. Verifica la modifica prima di disattivare e riattivare l’opzione."
     },
     "storm_guard_stuck_profile": {
       "title": "Il profilo della batteria sembra bloccato dopo la rinuncia a un avviso Storm Guard",

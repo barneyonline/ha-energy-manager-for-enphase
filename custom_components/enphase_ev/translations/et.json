@@ -885,48 +885,52 @@
           "advanced_features": {
             "name": "Täpsemad funktsioonid",
             "data": {
+              "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine",
               "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
-              "microinverter_power_enabled": "Luba mikroinverterite võimsus",
-              "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine"
+              "local_gateway_enabled": "Kohalik juurdepääs lüüsile",
+              "microinverter_power_enabled": "Luba mikroinverterite võimsus"
             },
             "data_description": {
+              "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
               "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
-              "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
-              "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud."
+              "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi.",
+              "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud."
             }
           }
         },
         "data": {
-          "device_features": "Seadme funktsioonid",
           "advanced_features": "Täpsemad funktsioonid",
-          "schedule_sync_enabled": "Luba ajakava tugi",
           "battery_schedules_enabled": "Luba aku ajastaja",
+          "device_features": "Seadme funktsioonid",
           "directional_battery_energy_enabled": "Luba aku energia näitamine suuna järgi",
           "directional_battery_power_enabled": "Luba aku võimsuse näitamine suuna järgi",
-          "system_event_repair_issues": "Luba süsteemisündmuste parandusteavitused",
-          "pricing_edits_enabled": "Luba hindade muutmine",
-          "weather_enabled": "Luba ilmateave",
-          "nominal_voltage": "EV-laadija nimipinge (V)",
+          "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine",
+          "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
+          "local_gateway_enabled": "Kohalik juurdepääs lüüsile",
           "microinverter_lifetime_energy_enabled": "Luba mikroinverterite koguenergia",
           "microinverter_power_enabled": "Luba mikroinverterite võimsus",
+          "nominal_voltage": "EV-laadija nimipinge (V)",
+          "pricing_edits_enabled": "Luba hindade muutmine",
+          "schedule_sync_enabled": "Luba ajakava tugi",
+          "system_event_repair_issues": "Luba süsteemisündmuste parandusteavitused",
           "vpp_events_enabled": "Luba VPP sündmused",
-          "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
-          "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine"
+          "weather_enabled": "Luba ilmateave"
         },
         "data_description": {
-          "system_event_repair_issues": "Loob Home Assistanti parandused aktiivsete Enphase püsihoiatuste jaoks. Vaikimisi keelatud. Vaikimisi: Keelatud.",
-          "pricing_edits_enabled": "IQ Gateway elektrihindade haldamine. Vaikimisi: Lubatud.",
-          "weather_enabled": "Hangib Enphase’ist asukoha praeguse ilma ja loob ilmaolemi ainult siis, kui lõpp-punkt on saadaval. Vaikimisi: Keelatud.",
-          "nominal_voltage": "Tüüpiline vahelduvvoolu toitepinge võimsuse hindamiseks, kui reaalajas pinge pole saadaval. Vaikimisi: Laadija telemeetria põhjal, kui see on saadaval; muidu Home Assistanti piirkonna järgi, varuväärtusega 230 V.",
-          "schedule_sync_enabled": "Halda IQ EV Chargeri ajakavasid. Vaikimisi: Lubatud.",
           "battery_schedules_enabled": "Halda IQ Battery ajakavasid. Vaikimisi: Lubatud.",
           "directional_battery_energy_enabled": "Kuvab energia juhtpaneelil kogunenud energia elektrivõrgust ja päikesepaneelidest akusse ning akust koju ja elektrivõrku. Vaikimisi lubatud.",
           "directional_battery_power_enabled": "Lisab neli IQ Battery võimsusandurit vattides, et näidata laadimist elektrivõrgust ja päikesepaneelidest ning tühjenemist koju ja elektrivõrku. Hinnangud on Enphase’i pilve aruandevahemike keskmised ja võivad lüüsi näitudega võrreldes viibida. Vaikimisi välja lülitatud.",
+          "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
+          "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
+          "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi.",
           "microinverter_lifetime_energy_enabled": "Lubab kõik iga mikroinverteri koguenergia andurid. Vaikimisi: Keelatud.",
           "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
+          "nominal_voltage": "Tüüpiline vahelduvvoolu toitepinge võimsuse hindamiseks, kui reaalajas pinge pole saadaval. Vaikimisi: Laadija telemeetria põhjal, kui see on saadaval; muidu Home Assistanti piirkonna järgi, varuväärtusega 230 V.",
+          "pricing_edits_enabled": "IQ Gateway elektrihindade haldamine. Vaikimisi: Lubatud.",
+          "schedule_sync_enabled": "Halda IQ EV Chargeri ajakavasid. Vaikimisi: Lubatud.",
+          "system_event_repair_issues": "Loob Home Assistanti parandused aktiivsete Enphase püsihoiatuste jaoks. Vaikimisi keelatud. Vaikimisi: Keelatud.",
           "vpp_events_enabled": "Hangib Enphaseist VPP/ELRP ajakavad ja loob sündmiolemid ainult liitunud asukohtadele. Vaikimisi välja lülitatud. Vaikimisi: Keelatud.",
-          "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
-          "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud."
+          "weather_enabled": "Hangib Enphase’ist asukoha praeguse ilma ja loob ilmaolemi ainult siis, kui lõpp-punkt on saadaval. Vaikimisi: Keelatud."
         }
       },
       "export_limit": {
@@ -2418,11 +2422,12 @@
           "request_status": {
             "name": "Taotluse olek",
             "state": {
-              "idle": "Puudub",
-              "pending": "Ootab kinnitust",
               "confirmed": "Seadistus kinnitatud",
-              "unconfirmed": "Kinnitamata",
-              "rejected": "Tagasi lükatud"
+              "idle": "Puudub",
+              "local_confirmed": "Lüüs kinnitas, oodatakse Enlighteni",
+              "pending": "Ootab kinnitust",
+              "rejected": "Tagasi lükatud",
+              "unconfirmed": "Kinnitamata"
             }
           },
           "last_successful_readback": {
@@ -3167,13 +3172,21 @@
       "title": "Aktiivne suure mõjuga Enphase süsteemisündmus",
       "description": "Asukohas {site_id} on aktiivne {severity} sündmus, mis mõjutab seadet {device_type} ja millest teatati esimest korda {event_date}. Üksikasjade ja soovitatud toimingu jaoks vaadake Enlighteni. See parandus eemaldatakse automaatselt, kui Enphase märgib sündmuse lahendatuks."
     },
+    "export_limit_cloud_sync": {
+      "title": "Lüüs kinnitas, oodatakse Enlighteni",
+      "description": "IQ Gateway kinnitas väärtuse {requested}. Enlighten näitab {reported}. Kontrollimine jätkub käsku uuesti saatmata. (— = Keelatud, ? = Teadmata)"
+    },
     "export_limit_pending": {
       "title": "Ekspordipiirangu muudatus kinnitamata",
-      "description": "Muudatust pole {pending_timeout_minutes} minuti järel kinnitatud. Kontrollid jätkuvad. Kontrollige lüüsi seadistust. Kirjutamist automaatselt ei korrata. Taotletud {requested}, teatatud {reported}. (— = Keelatud, ? = Teadmata) Värskenda, proovi uuesti või kasuta toimingut “Kustuta kinnitamata ekspordipiirangu taotlus”. Kustutatakse ainult kohalik jälgimine. Enphase võib muudatuse hiljem rakendada."
+      "description": "Muudatust pole {pending_timeout_minutes} minuti järel kinnitatud. Kontrollid jätkuvad. Kontrollige lüüsi seadistust. Kirjutamist automaatselt ei korrata. Taotletud {requested}, teatatud {reported}. (— = Keelatud, ? = Teadmata) Värskenda või kasuta toimingut “Kustuta kinnitamata ekspordipiirangu taotlus”. Kustutatakse ainult kohalik jälgimine. Enphase võib muudatuse hiljem rakendada."
     },
     "evse_status_unavailable": {
       "title": "Laadija olek pole saadaval",
       "description": "Paigaldise {site_id} laadija olek tagastas HTTP {status}. Laadija näidud ja juhtimine pole saadaval, kuni saabuvad värsked olekuandmed. Järgmine katse: {next_retry}. Teisi lõpp-punkte küsitletakse jätkuvalt sõltumatult."
+    },
+    "gateway_certificate": {
+      "title": "Lüüsi sertifikaat muutus",
+      "description": "Lugemine peatati. Kontrolli muudatust enne valiku välja- ja uuesti sisselülitamist."
     },
     "storm_guard_stuck_profile": {
       "title": "Aku profiil näib olevat takerdunud pärast Storm Guardi hoiatusest loobumist",

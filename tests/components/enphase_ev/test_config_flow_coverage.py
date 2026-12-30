@@ -6606,6 +6606,7 @@ async def test_features_sections_preserve_defaults_and_ignore_invalid_sections(
     )
     assert set(data["advanced_features"]) == {
         OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
+        "local_gateway_enabled",
         OPT_GRID_PROFILE_CONTROLS_ENABLED,
         OPT_MICROINVERTER_POWER_ENABLED,
     }
