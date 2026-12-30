@@ -524,7 +524,11 @@ async def test_interrupted_write_never_replays(hass, case):
 
 
 @pytest.mark.parametrize("case", ["enable", "disable", "timeout", "delayed", "wrong"])
-async def test_single_pinned_write_and_device_readback(hass, case):
+async def test_single_pinned_write_and_device_readback(hass, case, monkeypatch):
+    # Keep setup, write and readback on one clock. A fractional start can
+    # round the 60-second countdown down to 59.
+    clock = SimpleNamespace(monotonic=Mock(return_value=500.0), time=time.time)
+    monkeypatch.setattr("custom_components.enphase_ev.local_gateway.time", clock)
     device = await _prepared_gateway(
         hass,
         enabled=case != "enable",
@@ -533,16 +537,10 @@ async def test_single_pinned_write_and_device_readback(hass, case):
         lose_response=case == "timeout",
     )
     authorize = Mock()
-    clock = SimpleNamespace(
-        monotonic=Mock(return_value=time.monotonic()), time=time.time
-    )
-    with (
-        patch("custom_components.enphase_ev.local_gateway.time", clock),
-        patch(
-            "custom_components.enphase_ev.local_gateway.asyncio.sleep",
-            new_callable=AsyncMock,
-        ) as delay,
-    ):
+    with patch(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep",
+        new_callable=AsyncMock,
+    ) as delay:
         assert await device.gateway.write(
             device.client, device.baseline, device.watts, 6980.0, authorize, AsyncMock()
         ) is (
