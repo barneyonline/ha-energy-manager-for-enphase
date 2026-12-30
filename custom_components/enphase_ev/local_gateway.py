@@ -581,9 +581,10 @@ class LocalGateway:
         client = coordinator.client
         # A renewed owner token must not make a frozen meter reading fresh.
         reader = PowerReader(
+            gateway=scope.serial,
             last_timestamp=(
                 self._meter_timestamp if self._meter_gateway == scope.serial else 0.0
-            )
+            ),
         )
 
         def current() -> bool:
