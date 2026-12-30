@@ -2480,7 +2480,9 @@ async def test_reserve_denial_recovery(reserve_site):
     start = local._last_read_started_at
     assert entity.extra_state_attributes["reserve_source"] == "battery_config"
     assert device.gateway._owner.usable
-    await local.poll(start + 30, publish)
+    # Pass the idle interval so the gateway cooldown blocks this read.
+    await local.poll(start + 31, publish)
+    assert local._last_read_started_at == start + 31
     assert get.call_count == 1
     store.async_load.return_value = store.async_save.await_args.args[0]
     restored = LocalGateway(PIN)
@@ -2488,7 +2490,7 @@ async def test_reserve_denial_recovery(reserve_site):
     assert restored._access_retry["reserve"] > time.monotonic() + 290
     assert restored._access_retry["power"] < time.monotonic()
     device.gateway._access_retry["reserve"] = 0
-    await local.poll(start + 60, publish)
+    await local.poll(start + 62, publish)
     assert not device.gateway._owner.usable
     assert entity.native_value == 21
     device.session.post.assert_not_called()
