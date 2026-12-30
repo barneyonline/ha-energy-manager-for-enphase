@@ -36,6 +36,9 @@
     "set_grid_profile": {
       "service": "mdi:transmission-tower-export"
     },
+    "start_battery_override": {
+      "service": "mdi:battery-clock"
+    },
     "start_charging": {
       "service": "mdi:play"
     },

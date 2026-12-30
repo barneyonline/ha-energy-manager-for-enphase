@@ -2763,3 +2763,16 @@ def test_export_recovery_translation_fields() -> None:
             in action["fields"]["pending_requested_at"]["description"]
         )
         assert action["description"] in repair
+
+
+def test_timed_override_selector_matches_supported_modes() -> None:
+    from custom_components.enphase_ev.battery_window import MODES
+
+    services = yaml.safe_load((ROOT / "services.yaml").read_text(encoding="utf-8"))
+    fields = services["start_battery_override"]["fields"]
+    selector = fields["mode"]["selector"]["select"]
+    assert set(selector["options"]) == set(MODES)
+    for path in (ROOT / "strings.json", *(ROOT / "translations").glob("*.json")):
+        labels = _catalog(path)["selector"][selector["translation_key"]]["options"]
+        assert set(labels) == set(MODES), path.name
+        assert all(label.strip() for label in labels.values()), path.name

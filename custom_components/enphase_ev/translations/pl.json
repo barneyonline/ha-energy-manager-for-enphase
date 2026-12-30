@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Ustawienia uwierzytelniania są niedostępne, gdy usługa Enphase jest niedostępna."
     },
+    "battery_override_invalid": {
+      "message": "Podaj pełne minuty i procenty. Pomiń cel, gdy rozładowanie jest zablokowane."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Sprawdź tryb, poziom naładowania i rezerwę akumulatora."
+    },
+    "battery_override_unavailable": {
+      "message": "Sprawdź wybraną konfigurację Enphase i włącz „Lokalny dostęp do bramy” oraz „Lokalne sterowanie akumulatorem (eksperymentalne)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Nie potwierdzono trybu. Przed kolejną próbą sprawdź bramę."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Lokalnie · Ładowanie z sieci",
+        "discharge_to_load": "Lokalnie · Rozładowanie na potrzeby własne",
+        "no_discharge": "Lokalnie · Bez rozładowania"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Rejestracja tylko do odczytu",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant kończy sterowanie po osiągnięciu celu lub limitu czasu. Utrata połączenia może to opóźnić.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Wpis konfiguracji Enphase",
+          "name": "Wpis konfiguracji Enphase"
+        },
+        "duration_minutes": {
+          "description": "Maksymalny czas (1–1440 min)",
+          "name": "Maksymalny czas"
+        },
+        "mode": {
+          "description": "Lokalnie · Ładowanie z sieci, Lokalnie · Bez rozładowania, Lokalnie · Rozładowanie na potrzeby własne",
+          "name": "Tryb akumulatora"
+        },
+        "target_soc": {
+          "description": "Tylko podczas ładowania lub rozładowywania (1–100 %)",
+          "name": "Docelowy poziom naładowania"
+        }
+      },
+      "name": "Włącz tymczasowe sterowanie akumulatorem"
+    },
     "start_charging": {
       "name": "Rozpocznij ładowanie",
       "description": "Rozpocznij ładowanie na wybranej ładowarce Energy Manager for Enphase.",

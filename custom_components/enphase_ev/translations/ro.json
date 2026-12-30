@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Setările de autentificare nu sunt disponibile în timp ce serviciul Enphase este oprit."
     },
+    "battery_override_invalid": {
+      "message": "Folosiți minute și procente întregi. Omiteți ținta dacă descărcarea este blocată."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Verificați modul, nivelul de încărcare și rezerva bateriei."
+    },
+    "battery_override_unavailable": {
+      "message": "Verificați configurația Enphase selectată și activați „Acces local la gateway” și „Control local al bateriei (experimental)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Mod neconfirmat. Verifică gateway-ul înainte de a reîncerca."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Local · Încarcă din rețea",
+        "discharge_to_load": "Local · Descarcă pentru consum",
+        "no_discharge": "Local · Fără descărcare"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Captură doar pentru citire",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant oprește controlul la atingerea țintei sau a limitei de timp. Pierderea conexiunii poate întârzia oprirea.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Intrare de configurare Enphase",
+          "name": "Intrare de configurare Enphase"
+        },
+        "duration_minutes": {
+          "description": "Durata maximă (1–1440 min)",
+          "name": "Durata maximă"
+        },
+        "mode": {
+          "description": "Local · Încarcă din rețea, Local · Fără descărcare, Local · Descarcă pentru consum",
+          "name": "Modul bateriei"
+        },
+        "target_soc": {
+          "description": "Doar pentru încărcare sau descărcare (1–100 %)",
+          "name": "Nivel de încărcare dorit"
+        }
+      },
+      "name": "Pornește controlul temporar al bateriei"
+    },
     "start_charging": {
       "name": "Pornește încărcarea",
       "description": "Pornește încărcarea pe încărcătorul Energy Manager for Enphase selectat.",

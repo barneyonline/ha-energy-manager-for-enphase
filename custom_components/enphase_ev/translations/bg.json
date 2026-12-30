@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Настройките за удостоверяване не са налични, докато услугата Enphase не работи."
     },
+    "battery_override_invalid": {
+      "message": "Използвайте цели минути и проценти. При забранено разреждане пропуснете целта."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Проверете режима, заряда и резерва на батерията."
+    },
+    "battery_override_unavailable": {
+      "message": "Проверете избраната конфигурация на Enphase и активирайте „Локален достъп до шлюза“ и „Локално управление на батерията (експериментално)“."
+    },
     "battery_override_unconfirmed": {
       "message": "Режимът не е потвърден. Проверете шлюза преди нов опит."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Локално · Зареждане от мрежата",
+        "discharge_to_load": "Локално · Разреждане към товара",
+        "no_discharge": "Локално · Без разреждане"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Запис без промяна",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant отменя режима при достигане на целта или срока. Прекъсната връзка може да забави отмяната.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase config запис",
+          "name": "Enphase config запис"
+        },
+        "duration_minutes": {
+          "description": "Максимална продължителност (1–1440 min)",
+          "name": "Максимална продължителност"
+        },
+        "mode": {
+          "description": "Локално · Зареждане от мрежата, Локално · Без разреждане, Локално · Разреждане към товара",
+          "name": "Режим на батерията"
+        },
+        "target_soc": {
+          "description": "Само при зареждане или разреждане (1–100 %)",
+          "name": "Целеви заряд"
+        }
+      },
+      "name": "Временен режим на батерията"
+    },
     "start_charging": {
       "name": "Стартиране на зареждане",
       "description": "Стартиране на зареждане на избраното зарядно Energy Manager for Enphase.",

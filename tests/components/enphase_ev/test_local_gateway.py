@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from dataclasses import replace
@@ -20,7 +21,11 @@ from custom_components.enphase_ev.api_client.export_limit_surface import (
     SiteLimit,
     export_limit_write_trace,
 )
-from custom_components.enphase_ev.const import BASE_URL, OPT_LOCAL_GATEWAY_PIN
+from custom_components.enphase_ev.const import (
+    BASE_URL,
+    OPT_LOCAL_GATEWAY_PIN,
+    BatteryOverride,
+)
 from custom_components.enphase_ev.diagnostics import _redact_diagnostics_payload
 from custom_components.enphase_ev.local_gateway import (
     GatewayScope,
@@ -2593,3 +2598,826 @@ async def test_gateway_grid_monitor(iq_gateway_power_monitor, http, stop, monkey
     await asyncio.wait_for(asyncio.shield(task), 2)
     assert http.call_count == calls_before_stop + int(stop == "denied")
     assert display.local_relay is None
+
+
+def _window_sample(mode=-1, soc=70, *, backup=2000):
+    """Replay the scheduler fields from an on-grid 10 kWh installation."""
+    return scheduler(
+        mode, agg_soc=soc, max_energy=10000, **{"Agg Backup Energy": backup}
+    )
+
+
+@pytest.fixture
+async def timed_battery(hass, local_controls, monkeypatch):
+    from homeassistant.config_entries import ConfigEntryState
+    from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
+
+    control, session, profile, switch = local_controls
+    coord = control.coord
+    entry = coord.config_entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_LOCAL_GATEWAY_PIN: PIN}
+    )
+    entry.runtime_data = EnphaseRuntimeData(coord)
+    object.__setattr__(entry, "state", ConfigEntryState.LOADED)
+    coord._battery_profile = "ai_optimisation"
+    coord._battery_cfg_control_show = True
+    monkeypatch.setattr(
+        coord.inventory_view,
+        "verified_primary_gateway_identity",
+        Mock(return_value=(SERIAL, False)),
+    )
+    display = entry.runtime_data.live_status
+    from custom_components.enphase_ev.live_status import LocalRelay
+
+    display.set_local_relay(
+        LocalRelay.from_payload(SERIAL, {"mains_oper_state": "closed"})
+    )
+    try:
+        yield control, session, profile, switch
+    finally:
+        control.stop()
+        display.clear_local_relay()
+        object.__setattr__(entry, "state", ConfigEntryState.NOT_LOADED)
+
+
+async def test_timed_action(hass, timed_battery):
+    from custom_components.enphase_ev.services import async_setup_services
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from homeassistant.core import Context
+    from homeassistant.exceptions import ServiceValidationError
+    import voluptuous as vol
+
+    control, session, profile, switch = timed_battery
+    async_setup_services(hass)
+    admin = await hass.auth.async_create_user("Owner", group_ids=[GROUP_ID_ADMIN])
+
+    async def run(**fields):
+        data = dict(
+            config_entry_id=control.coord.config_entry.entry_id,
+            mode="charge_from_grid",
+            duration_minutes=15.0,
+            target_soc=80,
+        )
+        await hass.services.async_call(
+            "enphase_ev",
+            "start_battery_override",
+            {**data, **fields},
+            blocking=True,
+            context=Context(user_id=admin.id),
+        )
+
+    with pytest.raises(ServiceValidationError) as missing:
+        await run(config_entry_id="missing")
+    assert missing.value.translation_key == "battery_override_unavailable"
+    with (
+        patch.object(control.coord.export_limit_runtime, "local_battery", None),
+        pytest.raises(ServiceValidationError) as disabled,
+    ):
+        await run()
+    assert disabled.value.translation_key == "battery_override_unavailable"
+    session.post.assert_not_called()
+    for fields in (
+        dict(mode="no_discharge"),
+        dict(duration_minutes=True),
+        dict(target_soc=30.5),
+    ):
+        with pytest.raises(ServiceValidationError) as exc:
+            await run(**fields)
+        assert exc.value.translation_key == "battery_override_invalid"
+    for fields in (
+        dict(duration_minutes=0),
+        dict(target_soc=101),
+        dict(mode="discharge_to_grid"),
+    ):
+        with pytest.raises(vol.Invalid):
+            await run(**fields)
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    await run()
+    assert switch.is_on and profile.current_option == "Local · Charge from grid"
+    assert switch.extra_state_attributes["override_target_soc"] == 80
+    assert profile.extra_state_attributes["override_mode"] == "charge_from_grid"
+    assert not control.attributes["override_release_pending"]
+    assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": 2}
+    _expect_release(session, BatteryOverride.CHARGE_FROM_GRID, soc=81)
+    await control._monitor()
+    assert control.released and control._window is None and control._timer is None
+    assert [c.kwargs["json"] for c in session.post.call_args_list] == [
+        {"acb_debug_mode": 2},
+        {"acb_debug_mode": -1},
+    ]
+    assert all(c.args[0].endswith("/ivp/sc/sched") for c in session.post.call_args_list)
+    assert control.coord.battery_profile == "ai_optimisation"
+
+
+@pytest.mark.parametrize(
+    ("mode", "target", "end"),
+    [
+        (BatteryOverride.DISCHARGE_TO_LOAD, 40, 40),
+        (BatteryOverride.DISCHARGE_TO_LOAD, None, 20),
+        (BatteryOverride.DISCHARGE_TO_LOAD, 45, None),
+        (BatteryOverride.CHARGE_FROM_GRID, None, 100),
+        (BatteryOverride.NO_DISCHARGE, None, 70),
+    ],
+)
+async def test_window_automatic_release(timed_battery, mode, target, end):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(mode),
+        _window_sample(mode),
+    ]
+    session.post.return_value = response(json.dumps({"acb_debug_mode": mode}))
+    await control.start_timed_override(mode, 1, target)
+    assert control._timer
+    await control._monitor()
+    assert session.post.call_count == 1
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(mode, 1, target)
+    with pytest.raises(HomeAssistantError):
+        await control.set_override(BatteryOverride.ZERO_NET)
+    if mode == BatteryOverride.NO_DISCHARGE:
+        control._window = replace(control._window, expires=time.time() - 1)
+    _expect_release(session, mode, soc=end)
+    await control._monitor()
+    assert control.released and control._window is None
+    assert session.post.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("mode", "target", "reason"),
+    [
+        (BatteryOverride.CHARGE_FROM_GRID, 70, "reached"),
+        (BatteryOverride.DISCHARGE_TO_LOAD, 10, "reserve"),
+        (BatteryOverride.NO_DISCHARGE, 80, "hold"),
+        (BatteryOverride.DISCHARGE_TO_LOAD, 80, "wrong_direction"),
+        (BatteryOverride.DISCHARGE_TO_LOAD, 60, "existing"),
+        (BatteryOverride.NO_DISCHARGE, None, "offline"),
+        (BatteryOverride.NO_DISCHARGE, None, "storage"),
+        (BatteryOverride.NO_DISCHARGE, None, "changed"),
+        (BatteryOverride.NO_DISCHARGE, None, "changed_mode"),
+    ],
+)
+async def test_window_rejects_unsafe_start(timed_battery, mode, target, reason):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(BatteryOverride.NO_DISCHARGE if reason == "existing" else -1),
+        _window_sample(
+            BatteryOverride.CHARGE_FROM_GRID if reason == "changed_mode" else -1
+        ),
+    ]
+    if reason == "offline":
+        control.coord.live_status_runtime.clear_local_relay()
+    if reason == "storage":
+        control._store.async_save = AsyncMock(side_effect=OSError)
+    if reason == "changed":
+        control._store.async_save = AsyncMock(
+            side_effect=lambda data: control.coord.live_status_runtime.clear_local_relay()
+        )
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(mode, 10, target)
+    session.post.assert_not_called()
+    assert control._window is None
+
+
+@asynccontextmanager
+async def _restored_battery(original):
+    from custom_components.enphase_ev.local_battery import LocalBattery
+
+    restored = LocalBattery(original.coord, original.gateway)
+    try:
+        await restored.restore()
+        yield restored
+    finally:
+        restored.stop()
+
+
+async def test_window_restart_and_recovery(timed_battery):
+
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(BatteryOverride.NO_DISCHARGE),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":4}')
+    await control.start_timed_override(BatteryOverride.NO_DISCHARGE, 30, None)
+    control.stop()
+    async with _restored_battery(control) as restored:
+        assert restored._window == control._window
+        restored._timer.cancel()
+        restored._timer = None
+        with patch.object(restored, "_paired_serial", return_value=None):
+            await restored._monitor()
+        session.get.side_effect = [
+            OSError(),
+            _window_sample(BatteryOverride.NO_DISCHARGE),
+            _window_sample(BatteryOverride.DISCHARGE_TO_LOAD),
+        ]
+        await _expect_start_recheck(restored)
+        assert restored._window
+        display = restored.coord.live_status_runtime
+        relay = display.local_relay
+        display.clear_local_relay()
+        with patch.object(restored, "_paired_serial", return_value=None):
+            await restored._monitor()
+        assert restored.attributes["override_release_pending"]
+        display.set_local_relay(relay)
+        await restored._monitor()
+        assert not restored._window
+        assert session.post.call_count == 1
+        await restored._monitor()
+
+
+async def _expect_start_recheck(control):
+    before = asyncio.get_running_loop().time()
+    await _run_next_battery_check(control)
+    assert before + 1 <= control._timer.when() <= asyncio.get_running_loop().time() + 1
+
+
+async def _run_next_battery_check(control):
+    control._timer.cancel()
+    control._wake()
+    await control._watch
+
+
+async def test_window_pending_release(timed_battery, caplog):
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(BatteryOverride.DISCHARGE_TO_LOAD),
+        _window_sample(BatteryOverride.DISCHARGE_TO_LOAD, 40),
+        OSError(),
+        _window_sample(BatteryOverride.DISCHARGE_TO_LOAD),
+        _window_sample(BatteryOverride.DISCHARGE_TO_LOAD),
+        _window_sample(),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":5}')
+    await control.start_timed_override(BatteryOverride.DISCHARGE_TO_LOAD, 5, 40)
+    control._store.async_save = AsyncMock(side_effect=OSError)
+    await control._monitor()
+    assert control.attributes["override_release_pending"]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await _run_next_battery_check(control)
+    assert control.released and not control._window
+    assert session.post.call_count == 2
+    assert "Could not save early battery release" in caplog.text
+    assert "Could not clear saved battery timer" in caplog.text
+    assert "Battery release unconfirmed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "saved", [{"bad": True}, dict(serial=SERIAL, mode=4, expires=10, target=50)]
+)
+async def test_window_invalid_store(timed_battery, saved, caplog):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+    control._store.async_load = AsyncMock(return_value=saved)
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    session.post.assert_not_called()
+    assert "Cannot restore local battery timer" in caplog.text
+
+
+async def test_window_startup(timed_battery):
+    control, _, _, _ = timed_battery
+    runtime = control.coord.export_limit_runtime
+    with patch.object(runtime, "async_refresh", new_callable=AsyncMock):
+        await runtime.async_start()
+    assert control._loaded
+
+
+def _lost_start_response(*args, trace_request_ctx, **kwargs):
+    trace_request_ctx()
+    raise TimeoutError
+
+
+@pytest.mark.parametrize("reason", ["lost_ack", "changed_mode", "lost_read"])
+async def test_window_unconfirmed_start(timed_battery, reason):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    if reason == "lost_ack":
+        session.post.side_effect = _lost_start_response
+    actual = (
+        OSError()
+        if reason == "lost_read"
+        else _window_sample(
+            BatteryOverride.NO_DISCHARGE
+            if reason == "changed_mode"
+            else BatteryOverride.CHARGE_FROM_GRID
+        )
+    )
+    session.get.side_effect = [_window_sample(), _window_sample(), actual]
+    before = asyncio.get_running_loop().time()
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    assert bool(control._window) == bool(control._timer) == (reason != "changed_mode")
+    session.post.assert_called_once()
+    if reason == "lost_read":
+        assert control._timer.when() >= before + 1
+        _expect_release(session, BatteryOverride.CHARGE_FROM_GRID)
+        await _run_next_battery_check(control)
+        assert control.released and not control._window
+        assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+
+
+async def _start_charge(control, session, soc=71):
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID, soc),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+
+
+async def test_window_already_done(timed_battery):
+    control, session, _, _ = timed_battery
+    await _start_charge(control, session, 80)
+    assert control.attributes["override_release_pending"]
+
+
+async def test_window_external_change(timed_battery):
+    control, session, _, _ = timed_battery
+    await _start_charge(control, session)
+    session.get.side_effect = [_window_sample(BatteryOverride.DISCHARGE_TO_LOAD)]
+    await control._monitor()
+    assert control._window is None and session.post.call_count == 1
+
+
+async def test_window_manual_release(timed_battery):
+    control, session, _, switch = timed_battery
+    await _start_charge(control, session)
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    session.get.side_effect = [
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID),
+        _window_sample(),
+    ]
+    await switch.async_turn_off()
+    assert not control._window and not switch.is_on
+
+
+async def test_window_scope_change(timed_battery):
+    control, session, _, _ = timed_battery
+    await _start_charge(control, session)
+    session.get.side_effect = [
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID, 80),
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID, 80),
+    ]
+    with patch.object(control, "_paired_serial", side_effect=[SERIAL, None]):
+        await control._monitor()
+    assert control.attributes["override_release_pending"]
+    assert session.post.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["elapsed", "clock_rollback", "replacement", "manual_after_external_change"],
+)
+async def test_due_window_recovers_without_replaying_start(
+    timed_battery, reason, caplog
+):
+
+    original, session, _, _ = timed_battery
+    await original._store.async_save(
+        dict(
+            serial=SERIAL,
+            mode=4,
+            expires=time.time() + (86500 if reason == "clock_rollback" else -15),
+            target=None,
+        )
+    )
+    _expect_release(session, BatteryOverride.NO_DISCHARGE)
+    async with _restored_battery(original) as control:
+        assert control.attributes["override_release_pending"]
+        if reason == "replacement":
+            with patch.object(control, "_paired_serial", return_value="111111111111"):
+                await control._monitor()
+            session.post.assert_not_called()
+            assert "Paired gateway changed" in caplog.text
+        elif reason == "manual_after_external_change":
+            from homeassistant.exceptions import HomeAssistantError
+
+            session.get.side_effect = [
+                _window_sample(BatteryOverride.DISCHARGE_TO_LOAD)
+            ]
+            with pytest.raises(HomeAssistantError):
+                await control.set_override(BatteryOverride.RELEASE)
+            session.post.assert_not_called()
+        else:
+            await control._monitor()
+            assert control.released
+            session.post.assert_called_once()
+            assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
+        assert control._window is None
+
+
+@pytest.mark.parametrize("reload_entry", [True, False])
+async def test_window_concurrent_dispatch(timed_battery, reload_entry):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def wait_for_ack():
+        started.set()
+        await resume.wait()
+        return ack
+
+    ack = response('{"acb_debug_mode":5}')
+    ack.__aenter__.side_effect = wait_for_ack
+
+    def handle_post(*args, trace_request_ctx, **kwargs):
+        trace_request_ctx()
+        if reload_entry:
+            control.stop()
+        return ack
+
+    session.get.side_effect = [
+        _window_sample(-1, backup=1400),
+        _window_sample(-1, backup=1400),
+        _window_sample(BatteryOverride.DISCHARGE_TO_LOAD, backup=1400),
+    ]
+    session.post.side_effect = handle_post
+    start = asyncio.create_task(
+        control.start_timed_override(BatteryOverride.DISCHARGE_TO_LOAD, 10, 14)
+    )
+    await asyncio.wait_for(started.wait(), 2)
+    concurrent = asyncio.create_task(
+        control.coord.export_limit_runtime.async_wait_for_intent_transactions()
+        if reload_entry
+        else control.set_override(BatteryOverride.RELEASE)
+    )
+    await asyncio.sleep(0)
+    assert not concurrent.done()
+    resume.set()
+    await start
+    if not reload_entry:
+        with pytest.raises(HomeAssistantError):
+            await concurrent
+        session.post.assert_called_once()
+        assert not control.attributes["override_release_pending"]
+        return
+    await concurrent
+    async with _restored_battery(control) as restored:
+        assert restored._window.target == 14
+        session.get.side_effect = [
+            _window_sample(),
+            _window_sample(BatteryOverride.DISCHARGE_TO_LOAD, backup=1400),
+        ]
+        await _expect_start_recheck(restored)
+        await _run_next_battery_check(restored)
+        assert restored._window.target == 14 and restored._timer
+        session.post.assert_called_once()
+
+
+def _expect_release(session, mode, *, soc=70):
+    session.get.side_effect = [
+        _window_sample(mode, soc),
+        _window_sample(mode, soc),
+        _window_sample(),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+
+
+async def test_window_manual_stop_retry(timed_battery):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, switch = timed_battery
+    await _start_charge(control, session)
+    session.get.side_effect = [_window_sample(BatteryOverride.CHARGE_FROM_GRID)]
+    with (
+        patch.object(control, "_paired_serial", return_value="111111111111"),
+        pytest.raises(HomeAssistantError),
+    ):
+        await switch.async_turn_off()
+    session.post.assert_called_once()
+    assert control.attributes["override_release_pending"]
+    _expect_release(session, BatteryOverride.CHARGE_FROM_GRID)
+    await control._monitor()
+    assert control.released and not control._window
+    assert session.post.call_count == 2
+
+
+async def test_window_switch_preserves_external_charge(timed_battery):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, switch = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(BatteryOverride.DISCHARGE_TO_LOAD),
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":5}')
+    await control.start_timed_override(BatteryOverride.DISCHARGE_TO_LOAD, 10, 40)
+    await switch.async_turn_off()
+    assert not control.attributes["override_release_pending"]
+    control._store.async_save = AsyncMock(side_effect=OSError)
+    await control.refresh()
+    assert switch.is_on and not control._window
+    with pytest.raises(HomeAssistantError):
+        await control.set_override(BatteryOverride.DISCHARGE_TO_LOAD)
+    session.post.assert_called_once()
+
+
+@pytest.mark.parametrize("grid_lost", [True, False])
+async def test_window_release_after_missed_percentage_check(timed_battery, grid_lost):
+    control, session, _, _ = timed_battery
+    await _start_charge(control, session)
+    display = control.coord.live_status_runtime
+    relay = display.local_relay
+    if grid_lost:
+        display.clear_local_relay()
+    session.get.side_effect = [OSError() if grid_lost else TimeoutError()]
+    await control._monitor()
+    assert control.attributes["override_release_pending"]
+    if grid_lost:
+        display.set_local_relay(relay)
+    _expect_release(session, BatteryOverride.CHARGE_FROM_GRID)
+    await control._monitor()
+    assert control.released and not control._window
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        BatteryOverride.CHARGE_FROM_GRID,
+        BatteryOverride.DISCHARGE_TO_LOAD,
+        BatteryOverride.RELEASE,
+    ],
+)
+async def test_window_lost_stop_ack(timed_battery, actual):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, switch = timed_battery
+    await _start_charge(control, session)
+    session.get.side_effect = [
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID),
+        _window_sample(actual),
+    ]
+    session.post.return_value = response(status=500)
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_off()
+    assert bool(control._window) == (actual == BatteryOverride.CHARGE_FROM_GRID)
+    assert session.post.call_count == 2
+
+
+async def test_window_stop_during_release(timed_battery):
+    control, session, _, switch = timed_battery
+    await _start_charge(control, session)
+
+    def stop_after_release(*args, trace_request_ctx, **kwargs):
+        trace_request_ctx()
+        control.stop()
+        return response('{"acb_debug_mode":-1}')
+
+    session.post.side_effect = stop_after_release
+    session.get.side_effect = [
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID),
+        _window_sample(),
+    ]
+    await switch.async_turn_off()
+    assert control.attributes["override_release_pending"]
+    assert control._timer is None
+    assert session.post.call_count == 2
+
+
+async def test_window_lost_pairing_and_relay(timed_battery):
+    control, session, _, _ = timed_battery
+    await _start_charge(control, session)
+    control.coord.live_status_runtime.clear_local_relay()
+    with patch.object(control, "_paired_serial", return_value=None):
+        await control._monitor()
+    assert control.attributes["override_release_pending"]
+    assert session.post.call_count == 1
+
+
+async def test_window_permission_revoked_on_readback(timed_battery):
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        scheduler(2, agg_soc=71, **{"Charge From Grid Allowed": False}),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    assert control.attributes["override_release_pending"]
+    session.post.assert_called_once()
+
+
+@pytest.mark.parametrize("starting", [True, False])
+async def test_window_grid_loss_inside_request(timed_battery, starting):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+    if not starting:
+        await _start_charge(control, session)
+
+    session.get.reset_mock()
+
+    def fail(*args, **kwargs):
+        if starting and session.get.call_count <= 2:
+            return _window_sample()
+        control.coord.live_status_runtime.clear_local_relay()
+        raise OSError
+
+    session.get.side_effect = fail
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    if starting:
+        with pytest.raises(HomeAssistantError):
+            await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    else:
+        await control._monitor()
+    assert control.attributes["override_release_pending"]
+    session.post.assert_called_once()
+
+
+async def test_window_explicit_release_after_label_change(timed_battery):
+    control, session, profile, _ = timed_battery
+    await _start_charge(control, session)
+
+    def changed():
+        return scheduler(
+            2, sched_mode_key=["ID - Idle", "ZN - Zero Net", "HEMS Charge From Grid"]
+        )
+
+    session.get.side_effect = [changed(), changed(), changed(), _window_sample()]
+    session.post.return_value = response('{"acb_debug_mode":-1}')
+    await control._monitor()
+    session.post.assert_called_once()
+    assert control.attributes["override_release_pending"]
+    await profile.async_select_option("Local · Release override")
+    assert control.released and not control._window
+    assert session.post.call_count == 2
+
+
+async def test_window_retry_storage_without_entities(timed_battery, caplog):
+    control, session, _, _ = timed_battery
+    saved = dict(serial=SERIAL, mode=4, expires=time.time() - 1, target=None)
+    control._store.async_load = AsyncMock(side_effect=[OSError(), OSError(), saved])
+    control._store.async_save = AsyncMock(side_effect=[OSError(), OSError(), None])
+    await control.restore()
+    assert not control._loaded
+    assert "Cannot read local battery timer. Will retry" in caplog.text
+    _expect_release(session, BatteryOverride.NO_DISCHARGE)
+    for _ in range(5):
+        await _run_next_battery_check(control)
+    assert caplog.text.count("Cannot read local battery timer") == 1
+    assert caplog.text.count("Could not clear saved battery timer") == 1
+    assert control.released and not control._clear_pending
+    assert control._timer is None
+    session.post.assert_called_once()
+
+
+async def test_window_elapsed_despite_clock_rollback(timed_battery):
+    control, session, _, _ = timed_battery
+    await _start_charge(control, session)
+    _expect_release(session, BatteryOverride.CHARGE_FROM_GRID)
+    clock = Mock()
+    clock.time.return_value = time.time() - 3600
+    clock.monotonic.return_value = time.monotonic() + 901
+    with patch("custom_components.enphase_ev.battery_window.time", clock):
+        assert control.attributes["override_release_pending"]
+        await control._monitor()
+    assert control.released and not control._window
+    assert session.post.call_count == 2
+
+
+async def test_window_retry_early_stop_save_while_disconnected(timed_battery):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, switch = timed_battery
+    await _start_charge(control, session)
+    session.get.side_effect = [OSError()]
+    with (
+        patch.object(control._store, "async_save", side_effect=OSError),
+        pytest.raises(HomeAssistantError),
+    ):
+        await switch.async_turn_off()
+    with patch.object(control, "_paired_serial", return_value=None):
+        await _run_next_battery_check(control)
+    control.stop()
+    async with _restored_battery(control) as restored:
+        assert restored.attributes["override_release_pending"]
+        _expect_release(session, BatteryOverride.CHARGE_FROM_GRID)
+        await _run_next_battery_check(restored)
+        assert restored.released and not restored._window
+        assert session.post.call_count == 2
+
+
+@pytest.mark.parametrize("soc", [71, 80])
+async def test_window_rechecks_target_after_storage(timed_battery, soc):
+    from homeassistant.exceptions import ServiceValidationError
+
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(soc=soc),
+        _window_sample(BatteryOverride.CHARGE_FROM_GRID, soc),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    start = control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    if soc == 80:
+        with pytest.raises(ServiceValidationError):
+            await start
+        session.post.assert_not_called()
+        assert not control._window
+    else:
+        await start
+        session.post.assert_called_once()
+        assert control._window
+
+
+async def test_window_no_discharge_missing_readback(timed_battery):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [_window_sample(), _window_sample(), OSError()]
+    session.post.return_value = response('{"acb_debug_mode":4}')
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(BatteryOverride.NO_DISCHARGE, 15, None)
+    assert not control.attributes["override_release_pending"]
+    assert control._timer
+    session.post.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        BatteryOverride.CHARGE_FROM_GRID,
+        BatteryOverride.RELEASE,
+        BatteryOverride.NO_DISCHARGE,
+    ],
+)
+@pytest.mark.parametrize("lost_ack", [True, False])
+async def test_timed_start_delayed_readback(
+    timed_battery, actual, monkeypatch, lost_ack
+):
+    from homeassistant.exceptions import HomeAssistantError
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.local_gateway.asyncio",
+        SimpleNamespace(sleep=sleep),
+    )
+    control, session, _, _ = timed_battery
+    session.get.side_effect = [
+        _window_sample(),
+        _window_sample(),
+        _window_sample(),
+        _window_sample(actual),
+    ]
+    session.post.return_value = response('{"acb_debug_mode":2}')
+    if lost_ack:
+        session.post.side_effect = _lost_start_response
+    start = control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    if actual == BatteryOverride.CHARGE_FROM_GRID and not lost_ack:
+        await start
+    else:
+        with pytest.raises(HomeAssistantError):
+            await start
+    assert (
+        bool(control._window)
+        == bool(control._timer)
+        == (actual == BatteryOverride.CHARGE_FROM_GRID)
+    )
+    session.post.assert_called_once()
+    sleep.assert_awaited_once_with(1)
+
+
+@pytest.mark.parametrize("error", [KeyError, TypeError, NotImplementedError])
+async def test_window_invalid_storage_envelope_allows_release(
+    timed_battery, error, caplog
+):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, profile, _ = timed_battery
+    control._store.async_load = AsyncMock(side_effect=error)
+    await control.restore()
+    assert "Cannot restore local battery timer" in caplog.text
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    session.post.assert_not_called()
+    _expect_release(session, BatteryOverride.CHARGE_FROM_GRID)
+    await control.refresh()
+    await profile.async_select_option("Local · Release override")
+    assert control.released
+    session.post.assert_called_once()
+    assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}

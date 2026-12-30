@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Authenticatie-instellingen zijn niet beschikbaar zolang de Enphase-service niet beschikbaar is."
     },
+    "battery_override_invalid": {
+      "message": "Gebruik hele minuten en percentages. Laat het doel weg als ontladen is geblokkeerd."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Controleer de batterijmodus, het laadniveau en de reserve."
+    },
+    "battery_override_unavailable": {
+      "message": "Controleer de geselecteerde Enphase-configuratie en schakel ‘Lokale toegang tot de gateway’ en ‘Lokale batterijregeling (experimenteel)’ in."
+    },
     "battery_override_unconfirmed": {
       "message": "Modus niet bevestigd. Controleer de gateway voordat je het opnieuw probeert."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Lokaal · Laden van het net",
+        "discharge_to_load": "Lokaal · Ontladen voor eigen verbruik",
+        "no_discharge": "Lokaal · Niet ontladen"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Alleen-lezen opname",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant beëindigt de regeling bij het doel of de tijdslimiet. Verbindingsverlies kan dit vertragen.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase-configuratie-invoer",
+          "name": "Enphase-configuratie-invoer"
+        },
+        "duration_minutes": {
+          "description": "Maximale duur (1–1440 min)",
+          "name": "Maximale duur"
+        },
+        "mode": {
+          "description": "Lokaal · Laden van het net, Lokaal · Niet ontladen, Lokaal · Ontladen voor eigen verbruik",
+          "name": "Batterijmodus"
+        },
+        "target_soc": {
+          "description": "Alleen voor laden of ontladen (1–100 %)",
+          "name": "Gewenst laadniveau"
+        }
+      },
+      "name": "Tijdelijke batterijregeling starten"
+    },
     "start_charging": {
       "name": "Laden starten",
       "description": "Start laden op de geselecteerde Energy Manager for Enphase-lader.",

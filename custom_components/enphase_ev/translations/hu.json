@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "A hitelesítési beállítások nem érhetők el, amíg az Enphase szolgáltatás nem működik."
     },
+    "battery_override_invalid": {
+      "message": "Egész percet és százalékot adjon meg. Tiltott kisütésnél ne adjon meg célértéket."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Ellenőrizze az akkumulátor üzemmódját, töltöttségét és tartalékát."
+    },
+    "battery_override_unavailable": {
+      "message": "Ellenőrizze a kiválasztott Enphase-bejegyzést, és engedélyezze a „Helyi hozzáférés az átjáróhoz” és „Helyi akkumulátorvezérlés (kísérleti)” beállításokat."
+    },
     "battery_override_unconfirmed": {
       "message": "Az üzemmód nincs megerősítve. Újabb kísérlet előtt ellenőrizze az átjárót."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Helyi · Töltés a hálózatról",
+        "discharge_to_load": "Helyi · Kisütés fogyasztásra",
+        "no_discharge": "Helyi · Nincs kisütés"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Csak olvasási rögzítés",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "A Home Assistant a cél vagy az időkorlát elérésekor leállítja a vezérlést. A kapcsolat megszakadása késleltetheti a leállítást.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase konfigurációs bejegyzés",
+          "name": "Enphase konfigurációs bejegyzés"
+        },
+        "duration_minutes": {
+          "description": "Maximális időtartam (1–1440 min)",
+          "name": "Maximális időtartam"
+        },
+        "mode": {
+          "description": "Helyi · Töltés a hálózatról, Helyi · Nincs kisütés, Helyi · Kisütés fogyasztásra",
+          "name": "Akkumulátor üzemmódja"
+        },
+        "target_soc": {
+          "description": "Csak töltéskor vagy kisütéskor (1–100 %)",
+          "name": "Céltöltöttség"
+        }
+      },
+      "name": "Ideiglenes akkumulátorvezérlés indítása"
+    },
     "start_charging": {
       "name": "Töltés indítása",
       "description": "Töltés indítása a kiválasztott Energy Manager for Enphase töltőn.",

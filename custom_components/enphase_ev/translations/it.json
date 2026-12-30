@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Le impostazioni di autenticazione non sono disponibili mentre il servizio Enphase non è operativo."
     },
+    "battery_override_invalid": {
+      "message": "Usa minuti e percentuali interi. Ometti l’obiettivo se la scarica è disabilitata."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Controlla modalità, carica e riserva della batteria."
+    },
+    "battery_override_unavailable": {
+      "message": "Verifica la configurazione Enphase selezionata e abilita «Accesso locale al gateway» e «Controllo locale della batteria (sperimentale)»."
+    },
     "battery_override_unconfirmed": {
       "message": "Modalità non confermata. Controlla il gateway prima di riprovare."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Locale · Carica dalla rete",
+        "discharge_to_load": "Locale · Scarica per i consumi",
+        "no_discharge": "Locale · Nessuna scarica"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Acquisizione in sola lettura",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant termina il controllo al raggiungimento della soglia o del limite di tempo. Una disconnessione può ritardare il rilascio.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Voce di configurazione Enphase",
+          "name": "Voce di configurazione Enphase"
+        },
+        "duration_minutes": {
+          "description": "Durata massima (1–1440 min)",
+          "name": "Durata massima"
+        },
+        "mode": {
+          "description": "Locale · Carica dalla rete, Locale · Nessuna scarica, Locale · Scarica per i consumi",
+          "name": "Modalità batteria"
+        },
+        "target_soc": {
+          "description": "Solo per carica o scarica (1–100 %)",
+          "name": "Carica desiderata"
+        }
+      },
+      "name": "Avvia il controllo temporaneo della batteria"
+    },
     "start_charging": {
       "name": "Avvia ricarica",
       "description": "Avvia la ricarica sul caricatore Energy Manager for Enphase selezionato.",

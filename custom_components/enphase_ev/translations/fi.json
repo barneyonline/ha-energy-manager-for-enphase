@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Todennusasetukset eivät ole käytettävissä, kun Enphase-palvelu on poissa käytöstä."
     },
+    "battery_override_invalid": {
+      "message": "Käytä kokonaisia minuutteja ja prosentteja. Jos purkaminen on estetty, jätä tavoite tyhjäksi."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Tarkista akun tila, varaustaso ja varausraja."
+    },
+    "battery_override_unavailable": {
+      "message": "Tarkista valittu Enphase-määritys ja ota käyttöön ”Paikallinen yhteys yhdyskäytävään” ja ”Akun paikallisohjaus (kokeellinen)”."
+    },
     "battery_override_unconfirmed": {
       "message": "Tilaa ei vahvistettu. Tarkista yhdyskäytävä ennen uutta yritystä."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Paikallinen · Lataa verkosta",
+        "discharge_to_load": "Paikallinen · Pura kulutukseen",
+        "no_discharge": "Paikallinen · Ei purkua"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Tallennus ilman muutoksia",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant lopettaa ohjauksen tavoitteen tai aikarajan täyttyessä. Yhteyskatko voi viivästyttää lopetusta.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Enphase-asetusten syöttö",
+          "name": "Enphase-asetusten syöttö"
+        },
+        "duration_minutes": {
+          "description": "Enimmäiskesto (1–1440 min)",
+          "name": "Enimmäiskesto"
+        },
+        "mode": {
+          "description": "Paikallinen · Lataa verkosta, Paikallinen · Ei purkua, Paikallinen · Pura kulutukseen",
+          "name": "Akun toimintatila"
+        },
+        "target_soc": {
+          "description": "Vain lataukseen tai purkuun (1–100 %)",
+          "name": "Tavoitevaraus"
+        }
+      },
+      "name": "Aloita akun määräaikainen ohjaus"
+    },
     "start_charging": {
       "name": "Aloita lataus",
       "description": "Aloita lataaminen valitulla Energy Manager for Enphase -laturilla.",

@@ -184,6 +184,15 @@
     "auth_settings_service_unavailable": {
       "message": "Les paramètres d’authentification ne sont pas disponibles tant que le service Enphase est indisponible."
     },
+    "battery_override_invalid": {
+      "message": "Utilisez des minutes et des pourcentages entiers. Omettez la cible si la décharge est interdite."
+    },
+    "battery_override_target_unavailable": {
+      "message": "Vérifiez le mode, la charge et la réserve de la batterie."
+    },
+    "battery_override_unavailable": {
+      "message": "Vérifiez la configuration Enphase sélectionnée et activez « Accès local à la passerelle » et « Commande locale de la batterie (expérimentale) »."
+    },
     "battery_override_unconfirmed": {
       "message": "Mode non confirmé. Vérifiez la passerelle avant de réessayer."
     },
@@ -1048,6 +1057,13 @@
     }
   },
   "selector": {
+    "battery_override_mode": {
+      "options": {
+        "charge_from_grid": "Local · Charger depuis le réseau",
+        "discharge_to_load": "Local · Décharger pour la consommation",
+        "no_discharge": "Local · Aucune décharge"
+      }
+    },
     "live_status_trial_mode": {
       "options": {
         "capture": "Capture en lecture seule",
@@ -3350,6 +3366,28 @@
     }
   },
   "services": {
+    "start_battery_override": {
+      "description": "Home Assistant met fin au contrôle dès que la cible ou la limite de temps est atteinte. Une déconnexion peut retarder cet arrêt.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Entrée de configuration Enphase",
+          "name": "Entrée de configuration Enphase"
+        },
+        "duration_minutes": {
+          "description": "Durée maximale (1–1440 min)",
+          "name": "Durée maximale"
+        },
+        "mode": {
+          "description": "Local · Charger depuis le réseau, Local · Aucune décharge, Local · Décharger pour la consommation",
+          "name": "Mode de la batterie"
+        },
+        "target_soc": {
+          "description": "Uniquement en charge ou en décharge (1–100 %)",
+          "name": "Charge cible"
+        }
+      },
+      "name": "Démarrer le contrôle temporaire de la batterie"
+    },
     "start_charging": {
       "name": "Démarrer la charge",
       "description": "Démarrer la charge sur le chargeur VE Enphase sélectionné.",
