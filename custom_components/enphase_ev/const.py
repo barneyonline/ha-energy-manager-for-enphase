@@ -1,3 +1,4 @@
+from enum import IntEnum
 from typing import NamedTuple
 
 
@@ -8,6 +9,17 @@ class _EvseSummaryReadKeys(NamedTuple):
     restored_until: str
     valid_until: str
     also_read_from_core: bool = False
+
+
+class BatteryOverride(IntEnum):
+    """Documented here by the corresponding labels from the IQ Gateway."""
+
+    RELEASE = -1
+    ZERO_NET = 1
+    CHARGE_FROM_GRID = 2
+    DISCHARGE_TO_GRID = 3
+    NO_DISCHARGE = 4
+    DISCHARGE_TO_LOAD = 5
 
 
 DOMAIN = "enphase_ev"
@@ -105,6 +117,7 @@ MIN_SLOW_POLL_INTERVAL = 60
 MAX_POLL_INTERVAL = 3600
 
 # Option keys
+OPT_LOCAL_BATTERY_CONTROL = "local_battery_control"
 OPT_LOCAL_GATEWAY_ENABLED = "local_gateway_enabled"
 OPT_LOCAL_GATEWAY_PIN = "local_gateway_fingerprint"
 OPT_EXPORT_LIMIT_CONTROLS_ENABLED = "export_limit_controls_enabled"

@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Autentifikācijas iestatījumi nav pieejami, kamēr Enphase pakalpojums nedarbojas."
     },
+    "battery_override_unconfirmed": {
+      "message": "Režīms nav apstiprināts. Pirms atkārtota mēģinājuma pārbaudiet vārteju."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Šim kontam akumulatora profila atjauninājumi nav atļauti."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību",
               "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
+              "local_battery_control": "Lokālā akumulatora vadība (eksperimentāla)",
               "local_gateway_enabled": "Lokāla piekļuve vārtejai",
               "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu"
             },
             "data_description": {
               "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
               "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
+              "local_battery_control": "Izmanto nedokumentētu API. Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku.",
               "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju.",
               "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Iespējot akumulatora jaudas uzskaiti pa virzieniem",
           "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību",
           "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
+          "local_battery_control": "Lokālā akumulatora vadība (eksperimentāla)",
           "local_gateway_enabled": "Lokāla piekļuve vārtejai",
           "microinverter_lifetime_energy_enabled": "Iespējot mikroinvertoru kopējo enerģiju",
           "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Pievieno četrus IQ Battery jaudas sensorus vatos, kas rāda uzlādi no elektrotīkla un saules paneļiem un izlādi uz mājokli un elektrotīklu. Aplēses ir Enphase mākoņa pārskatu intervālu vidējās vērtības un var aizkavēties salīdzinājumā ar vārtejas rādījumiem. Pēc noklusējuma izslēgts.",
           "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
           "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
+          "local_battery_control": "Izmanto nedokumentētu API. Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku.",
           "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju.",
           "microinverter_lifetime_energy_enabled": "Iespējo visus katra mikroinvertora kopējās enerģijas sensorus. Noklusējums: Izslēgts.",
           "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Pirms nākamajām izmaiņām uzgaidiet līdz eksporta ierobežojuma sensora laukā retry_not_before norādītajam laikam.",
       "export_limit_invalid_slew": "Ievadiet pozitīvu skaitli ar ne vairāk kā divām zīmēm aiz komata.",
       "grid_profile_session_expired": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz.",
-      "export_limit_session_expired": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz."
+      "export_limit_session_expired": "Enlighten sesija ir beigusies vai noraidīta. Atveriet Autentifikācija, autentificējieties atkārtoti un mēģiniet vēlreiz.",
+      "local_battery_requires_gateway": "Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku."
     },
     "abort": {
       "migration_no_envoy_sources": "Migrācijai nav pieejami Enphase Envoy enerģijas sensori.",
@@ -2155,6 +2163,12 @@
           "importexport": "Imports un eksports",
           "importonly": "Tikai imports",
           "exportonly": "Tikai eksports",
+          "local_mode_0": "Lokāli · Atjaunot grafiku",
+          "local_mode_1": "Lokāli · Nulles bilance",
+          "local_mode_2": "Lokāli · Uzlāde no tīkla",
+          "local_mode_3": "Lokāli · Izlāde tīklā",
+          "local_mode_4": "Lokāli · Bez izlādes",
+          "local_mode_5": "Lokāli · Izlāde patēriņam",
           "manual_charging": "Manuāli",
           "scheduled_charging": "Plānots",
           "green_charging": "Zaļš",

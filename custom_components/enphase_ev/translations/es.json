@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Los ajustes de autenticación no están disponibles mientras el servicio de Enphase esté caído."
     },
+    "battery_override_unconfirmed": {
+      "message": "Modo sin confirmar. Comprueba la puerta de enlace antes de volver a intentarlo."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Las actualizaciones del perfil de batería no están permitidas para esta cuenta."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Activar controles del límite de vertido",
               "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
+              "local_battery_control": "Control local de batería (experimental)",
               "local_gateway_enabled": "Acceso local a la puerta de enlace",
               "microinverter_power_enabled": "Activar potencia de los microinversores"
             },
             "data_description": {
               "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
               "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
+              "local_battery_control": "Usa una API no documentada. Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar.",
               "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace.",
               "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Activar la potencia de la batería por dirección",
           "export_limit_controls_enabled": "Activar controles del límite de vertido",
           "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
+          "local_battery_control": "Control local de batería (experimental)",
           "local_gateway_enabled": "Acceso local a la puerta de enlace",
           "microinverter_lifetime_energy_enabled": "Activar energía de por vida de los microinversores",
           "microinverter_power_enabled": "Activar potencia de los microinversores",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Añade cuatro sensores de potencia de IQ Battery en vatios para la carga desde la red y los paneles solares y la descarga hacia el hogar y la red. Las estimaciones son promedios de los intervalos de notificación de la nube de Enphase y pueden llegar con retraso respecto a las lecturas de la pasarela. Desactivado de forma predeterminada.",
           "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
           "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
+          "local_battery_control": "Usa una API no documentada. Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar.",
           "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace.",
           "microinverter_lifetime_energy_enabled": "Activa todos los sensores de energía de por vida de cada microinversor. Valor predeterminado: Desactivado.",
           "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Antes de enviar otro cambio, espera hasta la hora indicada en retry_not_before del sensor de límite de exportación.",
       "export_limit_invalid_slew": "Introduzca un número positivo con hasta dos decimales.",
       "grid_profile_session_expired": "La sesión de Enlighten ha caducado o ha sido rechazada. Abra Autenticación, vuelva a autenticarse e inténtelo de nuevo.",
-      "export_limit_session_expired": "La sesión de Enlighten ha caducado o ha sido rechazada. Abra Autenticación, vuelva a autenticarse e inténtelo de nuevo."
+      "export_limit_session_expired": "La sesión de Enlighten ha caducado o ha sido rechazada. Abra Autenticación, vuelva a autenticarse e inténtelo de nuevo.",
+      "local_battery_requires_gateway": "Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar."
     },
     "abort": {
       "migration_no_envoy_sources": "No hay sensores de energía de Enphase Envoy disponibles para migrar.",
@@ -2155,6 +2163,12 @@
           "importexport": "Importación y exportación",
           "importonly": "Solo importación",
           "exportonly": "Solo exportación",
+          "local_mode_0": "Local · Restaurar programación",
+          "local_mode_1": "Local · Balance cero",
+          "local_mode_2": "Local · Cargar desde la red",
+          "local_mode_3": "Local · Descargar a la red",
+          "local_mode_4": "Local · Sin descarga",
+          "local_mode_5": "Local · Descargar para consumo",
           "manual_charging": "Manual",
           "scheduled_charging": "Programado",
           "green_charging": "Verde",

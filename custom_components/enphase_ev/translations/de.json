@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Die Authentifizierungseinstellungen sind nicht verfügbar, während der Enphase-Dienst ausgefallen ist."
     },
+    "battery_override_unconfirmed": {
+      "message": "Batteriemodus nicht bestätigt. Vor einem erneuten Versuch das Gateway prüfen."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Aktualisierungen des Batterieprofils sind für dieses Konto nicht zulässig."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren",
               "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
+              "local_battery_control": "Lokale Batteriesteuerung (experimentell)",
               "local_gateway_enabled": "Lokaler Gateway-Zugriff",
               "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren"
             },
             "data_description": {
               "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
               "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
+              "local_battery_control": "Verwendet eine undokumentierte API. Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen.",
               "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway.",
               "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Batterieleistung nach Flussrichtung aktivieren",
           "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren",
           "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
+          "local_battery_control": "Lokale Batteriesteuerung (experimentell)",
           "local_gateway_enabled": "Lokaler Gateway-Zugriff",
           "microinverter_lifetime_energy_enabled": "Lebensdauerenergie der Mikro-Wechselrichter aktivieren",
           "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Fügt vier Leistungssensoren in Watt für die IQ Battery hinzu, für das Laden aus Netz und Solaranlage sowie das Entladen ins Haus und ins Netz. Die Schätzwerte sind Mittelwerte über die Berichtsintervalle der Enphase-Cloud und können gegenüber den Gateway-Messwerten verzögert sein. Standardmäßig deaktiviert.",
           "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
           "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
+          "local_battery_control": "Verwendet eine undokumentierte API. Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen.",
           "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway.",
           "microinverter_lifetime_energy_enabled": "Aktiviert alle Lebensdauerenergiesensoren der einzelnen Mikro-Wechselrichter. Standard: Deaktiviert.",
           "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Warte vor der nächsten Änderung bis zum Zeitpunkt in retry_not_before am Sensor für die Einspeisebegrenzung.",
       "export_limit_invalid_slew": "Eine positive Zahl mit höchstens zwei Nachkommastellen eingeben.",
       "grid_profile_session_expired": "Die Enlighten-Sitzung ist abgelaufen oder wurde abgelehnt. Öffnen Sie Authentifizierung, starten Sie die erneute Anmeldung und versuchen Sie es erneut.",
-      "export_limit_session_expired": "Die Enlighten-Sitzung ist abgelaufen oder wurde abgelehnt. Öffnen Sie Authentifizierung, starten Sie die erneute Anmeldung und versuchen Sie es erneut."
+      "export_limit_session_expired": "Die Enlighten-Sitzung ist abgelaufen oder wurde abgelehnt. Öffnen Sie Authentifizierung, starten Sie die erneute Anmeldung und versuchen Sie es erneut.",
+      "local_battery_requires_gateway": "Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen."
     },
     "abort": {
       "migration_no_envoy_sources": "Es sind keine Enphase-Envoy-Energiesensoren für die Migration verfügbar.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import und Export",
           "importonly": "Nur Import",
           "exportonly": "Nur Export",
+          "local_mode_0": "Lokal · Zeitplan wieder übernehmen",
+          "local_mode_1": "Lokal · Nullbilanz",
+          "local_mode_2": "Lokal · Aus dem Netz laden",
+          "local_mode_3": "Lokal · Ins Netz entladen",
+          "local_mode_4": "Lokal · Nicht entladen",
+          "local_mode_5": "Lokal · Für Eigenverbrauch entladen",
           "manual_charging": "Manuell",
           "scheduled_charging": "Geplant",
           "green_charging": "Grün",

@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "A hitelesítési beállítások nem érhetők el, amíg az Enphase szolgáltatás nem működik."
     },
+    "battery_override_unconfirmed": {
+      "message": "Az üzemmód nincs megerősítve. Újabb kísérlet előtt ellenőrizze az átjárót."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Az akkumulátorprofil frissítése ennél a fióknál nem engedélyezett."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése",
               "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
+              "local_battery_control": "Helyi akkumulátorvezérlés (kísérleti)",
               "local_gateway_enabled": "Helyi hozzáférés az átjáróhoz",
               "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése"
             },
             "data_description": {
               "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
               "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
+              "local_battery_control": "Nem dokumentált API-t használ. Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést.",
               "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek.",
               "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Akkumulátor-teljesítmény megjelenítése irány szerint",
           "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése",
           "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
+          "local_battery_control": "Helyi akkumulátorvezérlés (kísérleti)",
           "local_gateway_enabled": "Helyi hozzáférés az átjáróhoz",
           "microinverter_lifetime_energy_enabled": "Mikroinverterek teljes élettartam-energiájának engedélyezése",
           "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Négy, wattban mérő IQ Battery teljesítményérzékelőt ad hozzá a hálózatról és a napelemekről történő töltéshez, valamint az otthon és a hálózat felé történő kisütéshez. A becslések az Enphase felhő jelentési időszakainak átlagai, és késhetnek az átjáró méréseihez képest. Alapértelmezetten kikapcsolva.",
           "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
           "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
+          "local_battery_control": "Nem dokumentált API-t használ. Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést.",
           "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek.",
           "microinverter_lifetime_energy_enabled": "Engedélyezi az összes mikroinverterenkénti élettartamenergia-érzékelőt. Alapértelmezés: Kikapcsolva.",
           "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "A következő módosítás előtt várjon a betáplálási korlát érzékelőjén a retry_not_before mezőben jelzett időpontig.",
       "export_limit_invalid_slew": "Adjon meg pozitív számot legfeljebb két tizedesjeggyel.",
       "grid_profile_session_expired": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra.",
-      "export_limit_session_expired": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra."
+      "export_limit_session_expired": "Az Enlighten-munkamenet lejárt vagy elutasításra került. Nyissa meg a Hitelesítés menüt, jelentkezzen be újra, majd próbálja újra.",
+      "local_battery_requires_gateway": "Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést."
     },
     "abort": {
       "migration_no_envoy_sources": "Nincsenek elérhető Enphase Envoy energiaérzékelők a migrációhoz.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import és export",
           "importonly": "Csak import",
           "exportonly": "Csak export",
+          "local_mode_0": "Helyi · Ütemezés visszaállítása",
+          "local_mode_1": "Helyi · Nulla egyenleg",
+          "local_mode_2": "Helyi · Töltés a hálózatról",
+          "local_mode_3": "Helyi · Kisütés a hálózatba",
+          "local_mode_4": "Helyi · Nincs kisütés",
+          "local_mode_5": "Helyi · Kisütés fogyasztásra",
           "manual_charging": "Kézi",
           "scheduled_charging": "Ütemezett",
           "green_charging": "Zöld",

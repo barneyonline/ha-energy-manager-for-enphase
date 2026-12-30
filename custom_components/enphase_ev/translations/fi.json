@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Todennusasetukset eivät ole käytettävissä, kun Enphase-palvelu on poissa käytöstä."
     },
+    "battery_override_unconfirmed": {
+      "message": "Tilaa ei vahvistettu. Tarkista yhdyskäytävä ennen uutta yritystä."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Akun profiilin päivitykset eivät ole sallittuja tälle tilille."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön",
               "grid_profile_controls_enabled": "Ota asentajan verkkoprofiilin hallinta käyttöön",
+              "local_battery_control": "Akun paikallisohjaus (kokeellinen)",
               "local_gateway_enabled": "Paikallinen yhteys yhdyskäytävään",
               "microinverter_power_enabled": "Ota mikroinvertterien teho käyttöön"
             },
             "data_description": {
               "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä.",
               "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
+              "local_battery_control": "Käyttää dokumentoimatonta rajapintaa. Vaatii paikallisen pääsyn yhdyskäytävään. Tila säilyy sammutuksen jälkeen. Palauta aikataulu ennen käytöstä poistoa.",
               "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään.",
               "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Ota akun tehovirrat käyttöön",
           "export_limit_controls_enabled": "Ota syöttörajan ohjaus käyttöön",
           "grid_profile_controls_enabled": "Ota asentajan verkkoprofiilin hallinta käyttöön",
+          "local_battery_control": "Akun paikallisohjaus (kokeellinen)",
           "local_gateway_enabled": "Paikallinen yhteys yhdyskäytävään",
           "microinverter_lifetime_energy_enabled": "Ota mikroinvertterien elinkaarienergia käyttöön",
           "microinverter_power_enabled": "Ota mikroinvertterien teho käyttöön",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Lisää neljä IQ Batteryn tehoanturia watteina sähköverkosta ja aurinkopaneeleista lataamiseen sekä kotiin ja sähköverkkoon purkamiseen. Arviot ovat Enphasen pilvipalvelun raportointijaksojen keskiarvoja, ja ne voivat viivästyä yhdyskäytävän lukemiin verrattuna. Oletuksena pois käytöstä.",
           "export_limit_controls_enabled": "Määritä järjestelmän verkkosyötön rajat. Oletus: Pois käytöstä.",
           "grid_profile_controls_enabled": "Selaa ja ota käyttöön verkkoprofiileja. Oletus: Pois käytöstä.",
+          "local_battery_control": "Käyttää dokumentoimatonta rajapintaa. Vaatii paikallisen pääsyn yhdyskäytävään. Tila säilyy sammutuksen jälkeen. Palauta aikataulu ennen käytöstä poistoa.",
           "local_gateway_enabled": "Luota automaattisesti verkon ensimmäiseen täsmäävään IQ Gateway -laitteeseen ja lue syöttöraja. Käytöstä poisto unohtaa varmenteen. Kun syöttörajan ohjaus on käytössä, muutokset lähetetään suoraan yhdyskäytävään.",
           "microinverter_lifetime_energy_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset elinkaarienergia-anturit. Oletus: Pois käytöstä.",
           "microinverter_power_enabled": "Ottaa käyttöön kaikki mikroinvertterikohtaiset tehoanturit, kun asentajan telemetria on saatavilla. Edellyttää asentajan käyttöoikeuksia. Oletus: Pois käytöstä.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Odota ennen seuraavaa muutosta vientiraja-anturin retry_not_before-kentässä ilmoitettuun aikaan asti.",
       "export_limit_invalid_slew": "Anna positiivinen luku enintään kahdella desimaalilla.",
       "grid_profile_session_expired": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen.",
-      "export_limit_session_expired": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen."
+      "export_limit_session_expired": "Enlighten-istunto on vanhentunut tai hylätty. Avaa Tunnistautuminen, tunnistaudu uudelleen ja yritä sitten uudelleen.",
+      "local_battery_requires_gateway": "Vaatii paikallisen pääsyn yhdyskäytävään. Tila säilyy sammutuksen jälkeen. Palauta aikataulu ennen käytöstä poistoa."
     },
     "abort": {
       "migration_no_envoy_sources": "Yhtään Enphase Envoy -energia-anturia ei ole saatavilla siirtoon.",
@@ -2155,6 +2163,12 @@
           "importexport": "Tuonti ja vienti",
           "importonly": "Vain tuonti",
           "exportonly": "Vain vienti",
+          "local_mode_0": "Paikallinen · Palauta aikataulu",
+          "local_mode_1": "Paikallinen · Nollatase",
+          "local_mode_2": "Paikallinen · Lataa verkosta",
+          "local_mode_3": "Paikallinen · Pura verkkoon",
+          "local_mode_4": "Paikallinen · Ei purkua",
+          "local_mode_5": "Paikallinen · Pura kulutukseen",
           "manual_charging": "Manuaalinen",
           "scheduled_charging": "Ajastettu",
           "green_charging": "Vihreä",

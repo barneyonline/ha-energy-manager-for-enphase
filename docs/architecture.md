@@ -442,6 +442,62 @@ charger roster is authoritative after reload. Other families wait for their own
 inventory confirmation. A failed charger cleanup retries on a subsequent
 coordinator publication with renewed ownership and membership checks.
 
+### Local IQ Battery control
+
+Under **Configure → Features → Advanced Features**, enable **Local gateway
+access** and **Local battery control (experimental)**. Both default to off.
+The battery option uses the [paired gateway](#local-gateway-export-control)
+and owner token. Leave Export Limit Controls off unless you also want to
+change export limits. Initial pairing and token renewal require cloud access.
+
+**Review existing automations before enabling this option.** The entity IDs
+stay the same. With local control enabled, **Charge Battery From Grid** changes
+from a cloud permission switch to an immediate scheduler override.
+
+**AI Optimisation can stay enabled.** Local overrides temporarily take
+precedence over the saved profile. Enlighten remains the source for the
+configured profile, reserve, shutdown level, grid charging permission and
+all saved schedules. The gateway tariff can report Self-Consumption while
+Enlighten runs AI Optimisation, and its derived schedule can contain a
+different reserve. Neither value replaces the saved settings.
+
+A locked AI control in Enlighten prevents editing the saved setting. You can
+still request a local charge if the site allows import, Enlighten already
+permits grid charging and the gateway confirms permission immediately before
+the command. Local discharge to grid requires export permission. Both grid
+overrides require fresh grid permissions and a successful settings read. Storm alerts
+and system tasks block new overrides. You can still release an override.
+
+| Existing control | Behaviour with local battery control enabled |
+| --- | --- |
+| Charge Battery From Grid on | Requests local grid charging. First allow grid charging in Enphase and check the site's import permissions. |
+| Charge Battery From Grid off | Releases a grid charging override only. Other overrides are left alone. |
+| System Profile | Adds supported local modes for zero net, grid charging, grid discharge, no discharge and discharge to load. While overridden, choose **Local · Release override** to return to the saved Enphase profile. |
+| Schedule switches and editors | Continue to manage the Enphase schedules. |
+
+**Release can resume scheduled charging.** Check the saved schedule before
+using local control. An all-day charging window could start charging again
+after release or a gateway restart. The switch reports the override, not power
+flow. The gateway chooses charging power. Check a current grid meter reading
+when timing or import limits matter.
+
+The undocumented scheduler endpoint uses a pinned connection. A fresh read
+checks the gateway's mode labels before a single write. The integration
+checks the acknowledgement and reads back the override. It never retries a
+local command through the cloud. The two controls share a 30-second poll.
+Their attributes show the override (`acb_debug_mode`, released at `-1`),
+the executing mode (`acb_current_mode`), the saved profile
+(`cloud_system_profile`) and the gateway and cloud charging permissions
+(`gateway_charge_from_grid_allowed` and `cloud_charge_from_grid_enabled`). If an active override
+disappears or changes unexpectedly, the next successful read updates both
+entities and logs the change without reapplying the old mode. Scheduler
+readback alone cannot distinguish a restart from another controller's action.
+
+**Release overrides before disabling local control or shutting down Home
+Assistant.** The integration logs a warning if an override may still be active
+during an orderly shutdown. A crash or connection failure can leave the
+gateway running the last mode. Avoid multiple controllers on the same site.
+
 ### Local gateway export control
 
 Enable **Configure → Features → Advanced Features → Local gateway access**
@@ -452,7 +508,7 @@ and save. This switch is off by default. Home Assistant must resolve
 | --- | --- | --- |
 | Off | Off | Export monitoring and controls are off |
 | Off | On | Existing cloud reads and writes |
-| On | Off | Compare local and cloud settings, with no write access |
+| On | Off | Compare local and cloud export settings without changing export limits |
 | On | On | Send export changes directly to the paired gateway and check Enlighten for synchronisation |
 
 After a verified cloud read, the integration automatically checks the

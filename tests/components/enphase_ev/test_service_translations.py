@@ -2521,6 +2521,7 @@ def test_features_and_session_guidance_are_localized() -> None:
             "microinverter_power_enabled",
             "export_limit_controls_enabled",
             "local_gateway_enabled",
+            "local_battery_control",
         }
         assert "local_gateway_fingerprint" not in steps["features"]["data"]
         assert data["issues"]["gateway_certificate"]["description"]

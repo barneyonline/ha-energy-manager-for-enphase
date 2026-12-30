@@ -105,6 +105,7 @@ from .envoy_history import (
     validate_selected_mappings,
 )
 from .const import (
+    OPT_LOCAL_BATTERY_CONTROL,
     OPT_LOCAL_GATEWAY_ENABLED,
     OPT_LOCAL_GATEWAY_PIN,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
@@ -333,6 +334,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 default=self._entry.options.get(OPT_LOCAL_GATEWAY_ENABLED, False),
             ): bool,
             probatio.Optional(
+                OPT_LOCAL_BATTERY_CONTROL,
+                default=self._entry.options.get(OPT_LOCAL_BATTERY_CONTROL, False),
+            ): bool,
+            probatio.Optional(
                 OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
                 default=self._entry.options.get(
                     OPT_EXPORT_LIMIT_CONTROLS_ENABLED, False
@@ -370,6 +375,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             if key.schema
             in {
                 OPT_LOCAL_GATEWAY_ENABLED,
+                OPT_LOCAL_BATTERY_CONTROL,
                 OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
                 OPT_GRID_PROFILE_CONTROLS_ENABLED,
                 OPT_MICROINVERTER_POWER_ENABLED,
@@ -1595,6 +1601,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             option_data.pop(OPT_WEATHER_ENABLED, None)
             option_data.pop(OPT_VPP_EVENTS_ENABLED, None)
             option_data.pop(OPT_LOCAL_GATEWAY_ENABLED, None)
+            option_data.pop(OPT_LOCAL_BATTERY_CONTROL, None)
             option_data.pop(OPT_LOCAL_GATEWAY_PIN, None)
             option_data.pop(OPT_EXPORT_LIMIT_CONTROLS_ENABLED, None)
             option_data.pop(OPT_GRID_PROFILE_CONTROLS_ENABLED, None)
@@ -1742,6 +1749,20 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
                 OPT_LOCAL_GATEWAY_ENABLED, options.get(OPT_LOCAL_GATEWAY_ENABLED, False)
             )
         )
+        options[OPT_LOCAL_BATTERY_CONTROL] = bool(
+            device_data.get(
+                OPT_LOCAL_BATTERY_CONTROL, options.get(OPT_LOCAL_BATTERY_CONTROL, False)
+            )
+        )
+        if (
+            options[OPT_LOCAL_BATTERY_CONTROL]
+            and not options[OPT_LOCAL_GATEWAY_ENABLED]
+        ):
+            return self.async_show_form(
+                step_id="features",
+                data_schema=self.add_suggested_values_to_schema(schema, user_input),
+                errors={"base": "local_battery_requires_gateway"},
+            )
         if not options[OPT_LOCAL_GATEWAY_ENABLED]:
             options.pop(OPT_LOCAL_GATEWAY_PIN, None)
         options[OPT_EXPORT_LIMIT_CONTROLS_ENABLED] = bool(

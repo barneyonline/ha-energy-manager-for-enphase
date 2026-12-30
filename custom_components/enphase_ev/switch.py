@@ -25,8 +25,9 @@ from .battery_schedule_editor import (
     battery_scheduler_enabled,
 )
 from .device_info_helpers import _cloud_device_info
+from .local_battery import local_battery
 from .control_updates import control_request_status
-from .const import DOMAIN
+from .const import BatteryOverride, DOMAIN
 from .ev_battery_preferences import EV_BATTERY_PREFERENCE_CONTROL
 from .entity import (
     battery_write_access_explicitly_denied as _battery_write_access_explicitly_denied,
@@ -270,6 +271,12 @@ def _retained_site_switch_keys(
             retained.add("savings_use_battery_after_peak")
         if _power_match_retained(coord):
             retained.add("power_match")
+    if (
+        local_battery(coord)
+        and _site_has_battery(coord)
+        and _type_available(coord, "encharge")
+    ):
+        retained.add("charge_from_grid")
     for key, spec in _GRID_SWITCHES.items():
         if _grid_switch_available(
             coord, spec.control, spec.retain_manual(coord), for_retention=True
@@ -844,8 +851,19 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
         self._coord = coord
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_charge_from_grid"
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if local := local_battery(self._coord):
+            self.async_on_remove(local.subscribe(self.async_write_ha_state))
+
     @property
     def available(self) -> bool:
+        if local := local_battery(self._coord):
+            charging = local.grid_charge_override
+            return charging is not None and (
+                charging
+                or (local.released and local.allowed(BatteryOverride.CHARGE_FROM_GRID))
+            )
         return bool(
             super().available
             and _grid_switch_available(
@@ -855,6 +873,8 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
 
     @property
     def is_on(self) -> bool | None:
+        if local := local_battery(self._coord):
+            return local.grid_charge_override
         managed = self._coord.battery_ai_managed_grid_control_state("cfg")
         if managed is not None:
             return managed
@@ -866,14 +886,27 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
+        if local := local_battery(self._coord):
+            return {
+                **battery_schedule_extra_state_attributes(self._coord),
+                **local.attributes,
+            }
         return _add_grid_switch_read_only(
             self._coord, "cfg", battery_schedule_extra_state_attributes(self._coord)
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        if local := local_battery(self._coord):
+            await local.set_override(BatteryOverride.CHARGE_FROM_GRID)
+            return
         await self._coord.async_set_charge_from_grid(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        if local := local_battery(self._coord):
+            await local.set_override(
+                BatteryOverride.RELEASE, release_only=BatteryOverride.CHARGE_FROM_GRID
+            )
+            return
         await self._coord.async_set_charge_from_grid(False)
 
     @property

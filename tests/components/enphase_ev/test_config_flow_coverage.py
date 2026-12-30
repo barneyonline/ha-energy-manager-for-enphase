@@ -6607,9 +6607,24 @@ async def test_features_sections_preserve_defaults_and_ignore_invalid_sections(
     assert set(data["advanced_features"]) == {
         OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
         "local_gateway_enabled",
+        "local_battery_control",
         OPT_GRID_PROFILE_CONTROLS_ENABLED,
         OPT_MICROINVERTER_POWER_ENABLED,
     }
+    assert not data["advanced_features"]["local_battery_control"]
+    invalid = await handler.async_step_features(
+        {"advanced_features": {"local_battery_control": True}}
+    )
+    assert invalid["errors"] == {"base": "local_battery_requires_gateway"}
+    valid = await handler.async_step_features(
+        {
+            "advanced_features": {
+                "local_battery_control": True,
+                "local_gateway_enabled": True,
+            }
+        }
+    )
+    assert valid["data"]["local_battery_control"] is True
     result = await handler.async_step_features({"advanced_features": None})
     assert result["data"][OPT_GRID_PROFILE_CONTROLS_ENABLED] is True
 

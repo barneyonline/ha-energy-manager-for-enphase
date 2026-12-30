@@ -23,6 +23,7 @@ from .battery_schedule_editor import (
     battery_schedule_type_options,
     battery_scheduler_enabled,
 )
+from .local_battery import local_battery
 from .control_updates import control_request_status
 from .const import (
     BATTERY_PROFILE_LABELS,
@@ -118,6 +119,9 @@ def _retain_system_profile(coord: EnphaseCoordinator) -> bool:
         return False
     if not _type_available(coord, "envoy"):
         return False
+    # A system task can lock cloud edits while a local override still needs release.
+    if local_battery(coord) and _type_available(coord, "encharge"):
+        return True
     available = getattr(coord, "battery_profile_selection_available", None)
     if available is not None:
         return bool(available and not _battery_write_access_explicitly_denied(coord))
@@ -421,6 +425,11 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
         self._coord = coord
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_system_profile"
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if local := local_battery(self._coord):
+            self.async_on_remove(local.subscribe(self.async_write_ha_state))
+
     @property
     def options(self) -> list[str]:
         labels = self._coord.battery_profile_option_labels
@@ -433,6 +442,10 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
             requested := self._pending_profile_label()
         ) is not None and requested not in options:
             options.append(requested)
+        if local := local_battery(self._coord):
+            if not local.released or not self._cloud_available():
+                return list(local.modes)
+            options.extend(local.modes)
         return options
 
     def _pending_profile_label(self) -> str | None:
@@ -448,6 +461,12 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
 
     @property
     def available(self) -> bool:
+        if local := local_battery(self._coord):
+            return bool(local.state and self.options)
+        return self._cloud_available() and bool(self.options)
+
+    def _cloud_available(self) -> bool:
+        """Local access never grants permission to edit the saved profile."""
         if not super().available:
             return False
         if not _type_available(self._coord, "envoy"):
@@ -460,10 +479,15 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
             return False
         if _battery_write_access_explicitly_denied(self._coord):
             return False
-        return not self._coord.battery_settings_read_failed and bool(self.options)
+        return not self._coord.battery_settings_read_failed
 
     @property
     def current_option(self) -> str | None:
+        local = local_battery(self._coord)
+        if local and not local.released:
+            return local.current_label
+        if local and not self._cloud_available():
+            return None
         if (label := self._pending_profile_label()) is not None:
             return label
         selected = self._coord.battery_configuration_profile
@@ -477,13 +501,23 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         return {
+            **(local.attributes if (local := local_battery(self._coord)) else {}),
             "control_update_status": control_request_status(
                 self._coord, "system_profile"
-            )
+            ),
         }
 
     async def async_select_option(self, option: str) -> None:
         labels = self._coord.battery_profile_option_labels
+        if local := local_battery(self._coord):
+            if (mode := local.modes.get(option)) is not None:
+                await local.set_override(mode)
+                return
+            if not local.released or not self._cloud_available():
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="selected_system_profile_unavailable",
+                )
         selected_key = None
         for key, label in labels.items():
             if label == option:

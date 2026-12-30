@@ -183,6 +183,9 @@
     "auth_settings_service_unavailable": {
       "message": "Když je služba Enphase mimo provoz, nastavení ověřování není k dispozici."
     },
+    "battery_override_unconfirmed": {
+      "message": "Režim nebyl potvrzen. Před dalším pokusem zkontrolujte bránu."
+    },
     "battery_profile_update_not_permitted": {
       "message": "Aktualizace profilu baterie nejsou pro tento účet povoleny."
     },
@@ -887,12 +890,14 @@
             "data": {
               "export_limit_controls_enabled": "Povolit ovládání limitu přetoků",
               "grid_profile_controls_enabled": "Povolit instalační ovládání síťového profilu",
+              "local_battery_control": "Místní řízení baterie (experimentální)",
               "local_gateway_enabled": "Místní přístup k bráně",
               "microinverter_power_enabled": "Povolit výkon mikrostřídačů"
             },
             "data_description": {
               "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto.",
               "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
+              "local_battery_control": "Používá nezdokumentované API. Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán.",
               "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány.",
               "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto."
             }
@@ -906,6 +911,7 @@
           "directional_battery_power_enabled": "Povolit výkon baterie podle směru",
           "export_limit_controls_enabled": "Povolit ovládání limitu přetoků",
           "grid_profile_controls_enabled": "Povolit instalační ovládání síťového profilu",
+          "local_battery_control": "Místní řízení baterie (experimentální)",
           "local_gateway_enabled": "Místní přístup k bráně",
           "microinverter_lifetime_energy_enabled": "Povolit celoživotní energii mikrostřídačů",
           "microinverter_power_enabled": "Povolit výkon mikrostřídačů",
@@ -922,6 +928,7 @@
           "directional_battery_power_enabled": "Přidá čtyři senzory výkonu IQ Battery ve wattech pro nabíjení ze sítě a solárních panelů a vybíjení do domácnosti a sítě. Odhady jsou průměry za intervaly hlášení z cloudu Enphase a mohou mít oproti údajům brány zpoždění. Ve výchozím nastavení vypnuto.",
           "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto.",
           "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
+          "local_battery_control": "Používá nezdokumentované API. Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán.",
           "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány.",
           "microinverter_lifetime_energy_enabled": "Povolí všechny senzory celoživotní energie jednotlivých mikrostřídačů. Výchozí: Vypnuto.",
           "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
@@ -1020,7 +1027,8 @@
       "export_limit_cooldown": "Před další změnou vyčkejte do času uvedeného v retry_not_before u senzoru omezení přetoků.",
       "export_limit_invalid_slew": "Zadejte kladné číslo s nejvýše dvěma desetinnými místy.",
       "grid_profile_session_expired": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu.",
-      "export_limit_session_expired": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu."
+      "export_limit_session_expired": "Relace Enlighten vypršela nebo byla odmítnuta. Otevřete Ověřování, spusťte nové ověření a zkuste to znovu.",
+      "local_battery_requires_gateway": "Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán."
     },
     "abort": {
       "migration_no_envoy_sources": "Nejsou k dispozici žádné energetické senzory Enphase Envoy pro migraci.",
@@ -2155,6 +2163,12 @@
           "importexport": "Import a export",
           "importonly": "Pouze import",
           "exportonly": "Pouze export",
+          "local_mode_0": "Místní · Obnovit plán",
+          "local_mode_1": "Místní · Nulová bilance",
+          "local_mode_2": "Místní · Nabíjet ze sítě",
+          "local_mode_3": "Místní · Vybíjet do sítě",
+          "local_mode_4": "Místní · Nevybíjet",
+          "local_mode_5": "Místní · Vybíjet do spotřeby",
           "manual_charging": "Ruční",
           "scheduled_charging": "Naplánováno",
           "green_charging": "Zelené",
