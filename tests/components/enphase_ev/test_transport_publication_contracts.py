@@ -4853,6 +4853,38 @@ async def test_restored_power_requires_fresh_status_after_confirmation(
         restored.mark_runtime_stopped()
 
 
+async def test_identity_only_poll_cannot_extend_restored_idle_power(
+    charging_polls, coordinator_factory
+):
+    from custom_components.enphase_ev.const import EVSE_STATUS_VALID_UNTIL
+    from custom_components.enphase_ev.reload_snapshot import ReloadSnapshot
+    from custom_components.enphase_ev.sensor import EnphasePowerSensor
+
+    coord, serial, start, poll, advance, _ = charging_polls
+    await poll(0, 0, charging=False)
+    await poll(30, 0, charging=False)
+    restored = coordinator_factory(client=coord.client)
+    try:
+        ReloadSnapshot.capture(coord).apply(restored)
+        power = EnphasePowerSensor(restored, serial)
+        restored.client.status.return_value = {"evChargerData": [{"sn": serial}]}
+        advance(90)
+        await restored.async_refresh()
+        assert restored.last_update_success
+        assert not restored.evse_runtime.reload_status_pending
+        assert power.available and power.native_value == 0
+        advance(150)
+        assert restored.data[serial][EVSE_STATUS_VALID_UNTIL] > start + timedelta(
+            seconds=150
+        )
+        assert not power.available
+        restored.client.status.return_value["evChargerData"][0]["charging"] = False
+        await restored.async_refresh()
+        assert power.available and power.native_value == 0
+    finally:
+        restored.mark_runtime_stopped()
+
+
 async def test_meter_deadline_after_summary_failure(charging_polls):
     from custom_components.enphase_ev.const import EVSE_POWER_VALID_UNTIL
 

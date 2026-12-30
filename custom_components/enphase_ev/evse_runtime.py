@@ -590,6 +590,11 @@ class EvseRuntime:
             )
         if not self._normal_status_available(serial):
             return False
+        # An identity-only poll can confirm reload without confirming idle power.
+        if EVSE_RESTORED_POWER_UNTIL in channel and not read_deadline_active(
+            channel[EVSE_RESTORED_POWER_UNTIL]
+        ):
+            return False
         method = channel.get("derived_power_method")
         if method in ("seeded", "lifetime_reset", "idle"):
             # A zero baseline is only publishable with an observed idle state.
