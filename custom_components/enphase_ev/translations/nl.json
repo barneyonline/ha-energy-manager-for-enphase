@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Apparaatfuncties",
             "data": {
+              "evse_auto_live_power": "Live Power starten wanneer het laden van de elektrische auto begint of stopt",
               "schedule_sync_enabled": "Schakel Scheduler-ondersteuning in",
               "battery_schedules_enabled": "Schakel Batterijplanner in",
               "directional_battery_energy_enabled": "Batterij-energie per richting inschakelen",

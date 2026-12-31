@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Ierīču funkcijas",
             "data": {
+              "evse_auto_live_power": "Palaist Live Power, sākot un beidzot elektroauto uzlādi",
               "schedule_sync_enabled": "Iespējot plānotāja atbalstu",
               "battery_schedules_enabled": "Iespējot akumulatora plānotāju",
               "directional_battery_energy_enabled": "Iespējot akumulatora enerģijas uzskaiti pa virzieniem",

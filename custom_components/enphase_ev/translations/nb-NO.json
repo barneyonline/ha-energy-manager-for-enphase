@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Enhetsfunksjoner",
             "data": {
+              "evse_auto_live_power": "Start Live Power når ladingen av elbilen starter eller stopper",
               "schedule_sync_enabled": "Aktiver planleggerstøtte",
               "battery_schedules_enabled": "Aktiver batteriplanlegger",
               "directional_battery_energy_enabled": "Aktiver batterienergi etter retning",

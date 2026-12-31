@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Laiteominaisuudet",
             "data": {
+              "evse_auto_live_power": "Käynnistä Live Power sähköauton latauksen alkaessa ja päättyessä",
               "schedule_sync_enabled": "Ota ajoitustuki käyttöön",
               "battery_schedules_enabled": "Ota akun aikataulutus käyttöön",
               "directional_battery_energy_enabled": "Ota akun energiavirrat käyttöön",

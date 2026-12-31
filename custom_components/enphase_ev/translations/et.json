@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Seadme funktsioonid",
             "data": {
+              "evse_auto_live_power": "Käivita Live Power elektriauto laadimise alguses ja lõpus",
               "schedule_sync_enabled": "Luba ajakava tugi",
               "battery_schedules_enabled": "Luba aku ajastaja",
               "directional_battery_energy_enabled": "Luba aku energia näitamine suuna järgi",

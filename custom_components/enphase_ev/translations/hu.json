@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Eszközfunkciók",
             "data": {
+              "evse_auto_live_power": "A Live Power indítása az elektromos autó töltésének kezdetén és végén",
               "schedule_sync_enabled": "Ütemező támogatás engedélyezése",
               "battery_schedules_enabled": "Az akkumulátor ütemező engedélyezése",
               "directional_battery_energy_enabled": "Akkumulátor-energia megjelenítése irány szerint",

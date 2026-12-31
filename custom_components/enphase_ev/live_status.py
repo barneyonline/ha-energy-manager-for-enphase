@@ -154,6 +154,7 @@ class LiveStatusRuntime:
         self._session_gateway: str | None = None
         self._status = "idle"
         self._live_power_active = False
+        self._auto_retry_at = 0.0
         self._live_power_freshness_s: float | None = None
         self._live_power_ends_at: datetime | None = None
         self._notified_source = "polling"
@@ -440,6 +441,11 @@ class LiveStatusRuntime:
         if self._snapshot is not None:
             return "live_status"
         return "mqtt_sample" if self._sample is not None else "polling"
+
+    @property
+    def auto_live_power_backoff(self) -> bool:
+        """Respect provider delays without changing manual stream control."""
+        return asyncio.get_running_loop().time() < self._auto_retry_at
 
     @property
     def live_power_active(self) -> bool:
@@ -850,6 +856,7 @@ class LiveStatusRuntime:
             except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
                 if (delay := live_status_retry_delay(err)) is not None:
                     retry_at = loop.time() + delay
+                    self._auto_retry_at = max(self._auto_retry_at, retry_at)
                 _LOGGER.debug("Live Power sample failed with %s", type(err).__name__)
             else:
                 if isinstance(result, LivePowerSample):
@@ -1088,6 +1095,8 @@ class LiveStatusRuntime:
                 status = "interrupted"
                 raise
             except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
+                if (delay := live_status_retry_delay(err)) is not None:
+                    self._auto_retry_at = max(self._auto_retry_at, loop.time() + delay)
                 _LOGGER.debug(
                     "Live Status trial stream ended with %s", type(err).__name__
                 )

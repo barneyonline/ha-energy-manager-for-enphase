@@ -170,6 +170,7 @@ from .const import (
     OPT_DEGRADED_SERVICE_REPAIR_ISSUES,
     OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
     OPT_DIRECTIONAL_BATTERY_POWER_ENABLED,
+    OPT_EVSE_AUTO_LIVE_POWER,
     OPT_FAST_POLL_INTERVAL,
     OPT_GRID_PROFILE_CONTROLS_ENABLED,
     OPT_NOMINAL_VOLTAGE,
@@ -619,6 +620,7 @@ class RefreshPipelineContext:
     cold_evse_recovery: bool = False
     first_refresh_followups_task: asyncio.Task[None] | None = None
     auth_refresh_rejected_count_at_start: int = 0
+    live_power_observations: dict[str, tuple[bool, datetime]] | None = None
     status_used_stale: bool = False
     status_stale_network_failure: bool = False
     status_stale_dns_failure: bool = False
@@ -5141,6 +5143,17 @@ class EnphaseCoordinator(
                 self.observe_cloud_incident(self.data or {})
                 raise
             finally:
+                runtime = getattr(self.config_entry, "runtime_data", None)
+                if (
+                    isinstance(runtime, EnphaseRuntimeData)
+                    and runtime.coordinator is self
+                ):
+                    # Failed and cancelled polls break the transition baseline.
+                    runtime.observe_evse_charging(
+                        context.live_power_observations
+                        if outcome == "success"
+                        else None
+                    )
                 self._record_refresh_pipeline_performance(context, outcome=outcome)
 
     def _prepare_new_reload_chargers(self, data: dict[str, dict[str, object]]) -> None:
@@ -5714,6 +5727,13 @@ class EnphaseCoordinator(
             return None, "unknown"
 
         live_charging_serials: set[str] = set()
+        if (
+            status_received_at is not None
+            and self.has_authoritative_evse_status()
+            and self.config_entry is not None
+            and self.config_entry.options.get(OPT_EVSE_AUTO_LIVE_POWER) is True
+        ):
+            context.live_power_observations = {}
         for sn, obj in records:
             conn0 = _first_mapping_or_empty(obj.get("connectors"))
             previous_entry = None
@@ -5843,6 +5863,24 @@ class EnphaseCoordinator(
                     idle_reported_at_ts = max(
                         idle_reported_at_ts or 0.0, reported_at.timestamp()
                     )
+            # Use explicit telemetry before pending commands override the UI state.
+            if context.live_power_observations is not None and (
+                explicit_charging is not None
+                or connector_status_norm in EVSE_ACTIVE_POWER_STATUSES
+                or connector_status_norm in EVSE_INACTIVE_POWER_STATUSES
+                or connector_status_norm
+                in {"AVAILABLE", "IDLE", "PREPARING", "DISCONNECTED"}
+            ):
+                # The server can confirm a transition between charger reports.
+                # Never replace a stale or invalid response clock with a newer one.
+                clock = data_ts if data_ts is not None else status_reported_at
+                observed = (
+                    charger_sample_datetime(clock)
+                    if clock is not None
+                    else status_received_at
+                )
+                if observed is not None:
+                    context.live_power_observations[sn] = (mqtt_charging, observed)
             self._record_actual_charging(sn, actual_charging_flag)
             if (
                 status_refresh_succeeded

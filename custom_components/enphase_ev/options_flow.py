@@ -61,6 +61,7 @@ from .const import (
     OPT_DESCRIPTIVE_ACTIVITY_ENTRIES,
     OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
     OPT_DIRECTIONAL_BATTERY_POWER_ENABLED,
+    OPT_EVSE_AUTO_LIVE_POWER,
     OPT_FAST_POLL_INTERVAL,
     OPT_FAST_WHILE_STREAMING,
     OPT_USE_15_MINUTE_POWER_AVERAGE,
@@ -280,6 +281,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
 
     def _build_features_schema(self) -> probatio.Schema:
         feature_fields: dict[probatio.Marker, object] = {
+            probatio.Optional(
+                OPT_EVSE_AUTO_LIVE_POWER,
+                default=self._entry.options.get(OPT_EVSE_AUTO_LIVE_POWER, False),
+            ): bool,
             probatio.Optional(
                 OPT_SCHEDULE_SYNC_ENABLED,
                 default=self._entry.options.get(
@@ -1590,6 +1595,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             option_data[OPT_SLOW_POLL_INTERVAL] = slow_poll
             for field_key in _TYPE_FIELD_BY_KEY.values():
                 option_data.pop(field_key, None)
+            option_data.pop(OPT_EVSE_AUTO_LIVE_POWER, None)
             option_data.pop(OPT_SCHEDULE_SYNC_ENABLED, None)
             option_data.pop(OPT_BATTERY_SCHEDULES_ENABLED, None)
             option_data.pop(OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED, None)
@@ -1681,6 +1687,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             if isinstance(section_data, dict):
                 device_data.update(section_data)
         options = dict(self._entry.options)
+        if OPT_EVSE_AUTO_LIVE_POWER in device_data:
+            options[OPT_EVSE_AUTO_LIVE_POWER] = bool(
+                device_data[OPT_EVSE_AUTO_LIVE_POWER]
+            )
         options[OPT_SCHEDULE_SYNC_ENABLED] = bool(
             device_data.get(
                 OPT_SCHEDULE_SYNC_ENABLED,

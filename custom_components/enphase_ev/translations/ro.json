@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Funcții ale dispozitivului",
             "data": {
+              "evse_auto_live_power": "Pornește Live Power la începutul și la sfârșitul încărcării mașinii electrice",
               "schedule_sync_enabled": "Activați asistența pentru programator",
               "battery_schedules_enabled": "Activați planificatorul bateriei",
               "directional_battery_energy_enabled": "Activează energia bateriei pe direcții",

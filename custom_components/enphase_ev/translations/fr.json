@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Fonctionnalités des appareils",
             "data": {
+              "evse_auto_live_power": "Démarrer Live Power au début et à la fin de la recharge du véhicule électrique",
               "schedule_sync_enabled": "Activer le planificateur de chargeur EV",
               "battery_schedules_enabled": "Activer le planificateur de batterie",
               "directional_battery_energy_enabled": "Activer le suivi directionnel de l’énergie de la batterie",

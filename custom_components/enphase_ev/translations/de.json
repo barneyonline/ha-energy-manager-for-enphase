@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Gerätefunktionen",
             "data": {
+              "evse_auto_live_power": "Live Power bei Ladebeginn und Ladeende des Elektroautos starten",
               "schedule_sync_enabled": "Aktivieren Sie die Scheduler-Unterstützung",
               "battery_schedules_enabled": "Aktivieren Sie den Batterieplaner",
               "directional_battery_energy_enabled": "Batterieenergie nach Flussrichtung aktivieren",
