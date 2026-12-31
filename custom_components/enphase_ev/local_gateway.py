@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from enum import StrEnum
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -12,6 +13,7 @@ import time
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import aiohttp
+from homeassistant.util import dt as dt_util
 
 from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
 from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
@@ -19,6 +21,7 @@ from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
 from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
 from .local_battery_telemetry import INVENTORY
+from . import local_inverters
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
 from homeassistant.helpers.storage import Store
@@ -28,10 +31,14 @@ _LOGGER = logging.getLogger(__name__)
 _OWNER_RENEWAL_COOLDOWN_SECONDS = 300
 _OBSERVATION_INTERVAL_SECONDS = 60
 _OPTIONAL_READ_TIMEOUT = 4.0
+_INVERTER_INVENTORY_TIMEOUT = 30.0
 _PUBLICATION_ALLOWANCE = 0.25
 _INVENTORY_TIMEOUT = 1.0
 
-type _OptionalResource = Literal["power", "grid", "reserve", "inventory"]
+type _InverterResource = Literal["inverter_power", "inverter_inventory"]
+type _OptionalResource = Literal[
+    "power", "grid", "reserve", "inventory"
+] | _InverterResource
 
 if TYPE_CHECKING:
     from .api import EnphaseEVClient
@@ -79,11 +86,14 @@ class LocalGateway:
 
     def __init__(self, fingerprint: str | None) -> None:
         self._fingerprint = fingerprint
+        self._inverter_task: asyncio.Task[None] | None = None
         self._grid_task: asyncio.Task[None] | None = None
         self._access_retry: dict[_OptionalResource, float] = {
             "power": 0.0,
             "inventory": 0.0,
             "grid": 0.0,
+            "inverter_power": 0.0,
+            "inverter_inventory": 0.0,
             "reserve": 0.0,
         }
         self._power_task: asyncio.Task[None] | None = None
@@ -283,6 +293,11 @@ class LocalGateway:
         task.cancel()
 
     def clear(self, *, preserve_schedule: bool = False) -> None:
+        if self._inverter_task is not None:
+            self.retire_observation(self._inverter_task)
+            self._inverter_task = None
+            assert self._display is not None
+            self._display.set_local_inverters(None)
         if self._grid_task is not None:
             self.retire_observation(self._grid_task)
             self._grid_task = None
@@ -415,6 +430,15 @@ class LocalGateway:
                         eager_start=False,
                     )
                     self._power_task.add_done_callback(self._power_done)
+                if self._inverter_roster(coordinator, scope) and (
+                    self._inverter_task is None or self._inverter_task.done()
+                ):
+                    self._inverter_task = coordinator.hass.async_create_background_task(
+                        self._monitor_inverters(coordinator, scope, display),
+                        "enphase_local_inverters",
+                        eager_start=False,
+                    )
+                    self._inverter_task.add_done_callback(self._inverters_done)
                 if coordinator.battery_has_enpower is True and (
                     self._grid_task is None or self._grid_task.done()
                 ):
@@ -462,7 +486,11 @@ class LocalGateway:
             assert self._fingerprint
             pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
             async with (
-                asyncio.timeout(_OPTIONAL_READ_TIMEOUT),
+                asyncio.timeout(
+                    _INVERTER_INVENTORY_TIMEOUT
+                    if resource == "inverter_inventory"
+                    else _OPTIONAL_READ_TIMEOUT
+                ),
                 client.gateway_session(guarded=True) as session,
             ):
                 gateway = surface.PinnedGateway(session, pin, check)
@@ -521,6 +549,106 @@ class LocalGateway:
             and owner.serial == scope.serial
             and time.monotonic() >= self._device_after
         )
+
+    def _inverters_done(self, task: asyncio.Task[None]) -> None:
+        if self._inverter_task is task:
+            assert self._display is not None
+            self._display.set_local_inverters(None)
+
+    def _inverter_roster(
+        self, coord: EnphaseCoordinator, scope: GatewayScope
+    ) -> frozenset[str]:
+        if (
+            not getattr(coord, "include_inverters", False)
+            or not self._monitor_current(coord, scope)
+            or coord.inventory_view.verified_primary_gateway_identity(
+                require_single=True
+            )
+            != (scope.serial, False)
+        ):
+            return frozenset()
+        return coord.inventory_view.inverter_roster()
+
+    async def _monitor_inverters(
+        self, coord: EnphaseCoordinator, scope: GatewayScope, display: LiveStatusRuntime
+    ) -> None:
+        """Read each document independently, outside the site meter deadline."""
+        while roster := self._inverter_roster(coord, scope):
+            started = asyncio.get_running_loop().time()
+            owner = self._owner
+
+            def current() -> bool:
+                return roster == self._inverter_roster(
+                    coord, scope
+                ) and self._monitor_authorized(scope, owner)
+
+            def authorize() -> None:
+                if not current():
+                    raise ValueError
+
+            async def fetch[T](
+                resource: _InverterResource,
+                path: str,
+                parse: Callable[[object, frozenset[str]], dict[str, T]],
+            ) -> dict[str, T]:
+                def withdraw() -> None:
+                    previous = display.local_inverters
+                    if (
+                        previous is None
+                        or self._inverter_task is not asyncio.current_task()
+                    ):
+                        return
+                    remaining = (
+                        replace(previous, power={})
+                        if resource == "inverter_power"
+                        else replace(previous, reports={})
+                    )
+                    # Retain only timestamps when the other document is pending.
+                    display.set_local_inverters(remaining)
+
+                if self._access_delay(resource) > 0:
+                    return {}
+                try:
+                    async with self._optional_reader(
+                        coord.client,
+                        owner,
+                        authorize,
+                        resource=resource,
+                        on_failure=withdraw,
+                    ) as read:
+                        return parse(await read(path), roster)
+                except (OSError, aiohttp.ClientError, ValueError):
+                    return {}
+
+            power = await fetch(
+                "inverter_power",
+                local_inverters.POWER_PATH,
+                local_inverters.parse_power,
+            )
+            reports = await fetch(
+                "inverter_inventory",
+                local_inverters.INVENTORY_PATH,
+                local_inverters.parse_reports,
+            )
+            if not current():
+                return
+            display.set_local_inverters(
+                (
+                    local_inverters.LocalInverters(
+                        power, reports, dt_util.utcnow(), scope.serial, roster
+                    )
+                    if power or reports
+                    else None
+                ),
+            )
+            await asyncio.sleep(
+                max(
+                    0,
+                    started
+                    + local_inverters.POLL_SECONDS
+                    - asyncio.get_running_loop().time(),
+                )
+            )
 
     def _grid_done(self, task: asyncio.Task[None]) -> None:
         if self._grid_task is task:

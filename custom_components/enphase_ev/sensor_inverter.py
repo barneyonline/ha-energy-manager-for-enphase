@@ -30,6 +30,7 @@ from .cloud_incident import inverter_report_deadline
 from .const import DOMAIN, CLOUD_TELEMETRY_STALE_AFTER_S
 from .entity import callback
 from .coordinator import EnphaseCoordinator
+from .local_inverters import LocalInverters, display_sample
 from .inverter_power import InverterPower, production_entity_id
 from .inverter_telemetry_cooldown import inverter_telemetry_status_attributes
 from .runtime_helpers import (
@@ -54,7 +55,37 @@ def _microinverter_device_info(coord: EnphaseCoordinator) -> DeviceInfo:
     )
 
 
-class InverterSensor(_SiteBaseEntity):
+class _LocalInverterSensor(_SiteBaseEntity):
+    _previous_sunset: datetime | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        runtime = getattr(self._coord, "live_status_runtime", None)
+        if self.device_class == SensorDeviceClass.ENERGY:
+            return
+        if runtime is not None:
+            self.async_on_remove(
+                runtime.subscribe_local_inverters(self._handle_freshness_expiry)
+            )
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, ["sun.sun"], self._sun_changed)
+        )
+
+    @callback
+    def _sun_changed(self, event: Event[Any]) -> None:
+        previous = event.data.get("old_state")
+        current = event.data.get("new_state")
+        if previous and current and previous.state == current.state:
+            return
+        self._previous_sunset = (
+            previous.last_changed
+            if previous and previous.state == "below_horizon"
+            else None
+        )
+        self._handle_freshness_expiry()
+
+
+class InverterSensor(_LocalInverterSensor):
     """Use the same power expiry rules for individuals and arrays."""
 
     _night_sources: tuple[str, ...] = ()
@@ -72,7 +103,7 @@ class InverterSensor(_SiteBaseEntity):
             and self._coord.inventory_view.has_overnight_power_candidates
             and (production := production_entity_id(self._coord))
         ):
-            sources = ("sun.sun", production)
+            sources = (production,)
         if sources != self._night_sources:
             self._unbind_night_sources()
             if sources:
@@ -96,6 +127,21 @@ class InverterSensor(_SiteBaseEntity):
         self._unbind_night_sources()
         await super().async_will_remove_from_hass()
 
+    def _member_power(self, members: tuple[str, ...]) -> InverterPower | None:
+        sample = display_sample(self._coord)
+        if sample and (reading := sample.reading(self._coord, members)):
+            return reading
+        return self._coord.inverter_power(members)
+
+    @staticmethod
+    def _local_power_attributes(reading: InverterPower | None) -> dict[str, str]:
+        if reading and reading.local_sampled_at:
+            return {
+                "source": "local_gateway",
+                "sampled_at_utc": reading.local_sampled_at.isoformat(),
+            }
+        return {}
+
     @abstractmethod
     def _power_reading(self) -> InverterPower | None:
         """Return the measurement that bounds freshness, if any."""
@@ -113,7 +159,9 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
     """Optional live parameter telemetry for one microinverter."""
 
     _attr_has_entity_name = True
-    _unrecorded_attributes = frozenset({"sampled_at", "parameter_ids"})
+    _unrecorded_attributes = frozenset(
+        {"sampled_at", "parameter_ids", "sampled_at_utc"}
+    )
     _attr_translation_key = "inverter_telemetry"
     _attr_device_class = SensorDeviceClass.POWER
     _attr_native_unit_of_measurement = UnitOfPower.WATT
@@ -143,7 +191,7 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
         return dict(telemetry) if isinstance(telemetry, dict) else {}
 
     def _power_reading(self) -> InverterPower | None:
-        return self._coord.inverter_power((self._sn,))
+        return self._member_power((self._sn,))
 
     @property
     def available(self) -> bool:
@@ -175,8 +223,9 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
             "signal_strength": "signal_strength",
             "firmware": "firmware",
         }
-        if (power := self.native_value) is not None:
-            attrs["power_w"] = power
+        reading = self._power_reading()
+        if reading and reading.watts is not None:
+            attrs["power_w"] = reading.watts
         for key, attribute_name in attribute_names.items():
             value = telemetry.get(key)
             if value is not None:
@@ -185,6 +234,12 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
             value = telemetry.get(key)
             if isinstance(value, dict) and value:
                 attrs[key] = dict(value)
+        if local := self._local_power_attributes(reading):
+            attrs.update(local)
+            attrs["sampled_at"] = {
+                **dict(cast(dict[str, object], attrs.get("sampled_at", {}))),
+                "power": local["sampled_at_utc"],
+            }
         if snapshot.get("fw1") is not None:
             attrs["firmware_primary"] = snapshot["fw1"]
         if snapshot.get("fw2") is not None:
@@ -363,7 +418,9 @@ def _microinverter_connectivity_state(snapshot: dict[str, object]) -> str | None
     return inverter_connectivity(total, reporting, not_reporting, unknown)
 
 
-def _microinverter_inventory_snapshot(coord: EnphaseCoordinator) -> dict[str, object]:
+def _microinverter_inventory_snapshot(
+    coord: EnphaseCoordinator, *, diagnostic: bool = False
+) -> dict[str, object]:
     summary_getter = getattr(coord, "microinverter_inventory_summary", None)
     if callable(summary_getter):
         try:
@@ -371,7 +428,12 @@ def _microinverter_inventory_snapshot(coord: EnphaseCoordinator) -> dict[str, ob
         except Exception:  # noqa: BLE001
             snapshot = None
         if isinstance(snapshot, dict):
-            return snapshot
+            local = display_sample(coord)
+            return (
+                local.summary(coord, snapshot, diagnostic=diagnostic)
+                if local
+                else snapshot
+            )
     bucket = coord.inventory_view.type_bucket("microinverter") or {}
     members = bucket.get("devices")
     if isinstance(members, list):
@@ -494,6 +556,8 @@ def _status_observed_at(
     coord: EnphaseCoordinator, snapshot: dict[str, object]
 ) -> datetime | None:
     """Partial status responses cannot renew the missing members' inventory flags."""
+    if isinstance(observed := snapshot.get("local_status_at"), datetime):
+        return observed
     status = coord.endpoint_family_last_success_utc("inverter_status")
     if snapshot.get("uses_inventory_status"):
         inventory = coord.endpoint_family_last_success_utc("inverter_inventory")
@@ -504,34 +568,17 @@ def _status_observed_at(
     return status
 
 
-class _ReportingSensor(_SiteBaseEntity):
-    """Extend current reporting evidence through the night and sunrise grace."""
+def _source_attributes(snapshot: dict[str, object]) -> dict[str, str]:
+    return {"source": "local_gateway"} if "local_sample" in snapshot else {}
 
-    _previous_sunset: datetime | None = None
+
+class _ReportingSensor(_LocalInverterSensor):
+    """Extend current reporting evidence through the night and sunrise grace."""
 
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
         """Keep the sun subscription and expiry timer across a rename."""
         super().async_entity_id_changed(old_entity_id)
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self.async_on_remove(
-            async_track_state_change_event(self.hass, ["sun.sun"], self._sun_changed)
-        )
-
-    @callback
-    def _sun_changed(self, event: Event[Any]) -> None:
-        previous = event.data.get("old_state")
-        current = event.data.get("new_state")
-        if previous and current and previous.state == current.state:
-            return
-        self._previous_sunset = (
-            previous.last_changed
-            if previous and previous.state == "below_horizon"
-            else None
-        )
-        self._handle_freshness_expiry()
 
     def _freshness_deadline(self) -> datetime | None:
         snapshot = _microinverter_inventory_snapshot(self._coord)
@@ -540,6 +587,8 @@ class _ReportingSensor(_SiteBaseEntity):
     def _reporting_deadline(self, snapshot: dict[str, object]) -> datetime | None:
         stamp = snapshot.get("oldest_reporting", snapshot.get("latest_reported"))
         status = _status_observed_at(self._coord, snapshot)
+        if "local_sample" in snapshot:
+            return deadline(stamp, status)
         if snapshot.get("reporting_inverters") == 0:
             # An explicit zero is verified by status, not a historical report.
             return deadline(status)
@@ -624,6 +673,7 @@ class EnphaseMicroinverterConnectivityStatusSensor(_ReportingSensor):
     def extra_state_attributes(self) -> Any:
         snapshot = _microinverter_inventory_snapshot(self._coord)
         return {
+            **_source_attributes(snapshot),
             **inverter_telemetry_status_attributes(self._coord),
             "total_inverters": snapshot.get("total_inverters"),
             "reporting_inverters": (
@@ -685,6 +735,9 @@ class EnphaseMicroinverterReportingCountSensor(_ReportingSensor):
             if isinstance(members, list)
             else []
         )
+        if isinstance(sample := snapshot.get("local_sample"), LocalInverters):
+            for member in safe_members:
+                member.update(sample.member_attributes(member))
         try:
             device_count = int(
                 cast(
@@ -702,6 +755,7 @@ class EnphaseMicroinverterReportingCountSensor(_ReportingSensor):
             else:
                 type_label = "Microinverters"
         return {
+            **_source_attributes(snapshot),
             "type_key": bucket.get("type_key") or "microinverter",
             "type_label": type_label,
             "device_count": device_count,
@@ -731,9 +785,12 @@ class EnphaseMicroinverterReportingCountSensor(_ReportingSensor):
         }
 
 
-class EnphaseMicroinverterLastReportedSensor(ReportDiagnostic):
+class EnphaseMicroinverterLastReportedSensor(_LocalInverterSensor, ReportDiagnostic):
+    def _diagnostic_snapshot(self) -> dict[str, object]:
+        return _microinverter_inventory_snapshot(self._coord, diagnostic=True)
+
     def _report_deadline(self) -> datetime | None:
-        snapshot = _microinverter_inventory_snapshot(self._coord)
+        snapshot = self._diagnostic_snapshot()
         return deadline(
             snapshot.get("oldest_reporting"),
             snapshot.get("latest_reported"),
@@ -762,17 +819,18 @@ class EnphaseMicroinverterLastReportedSensor(ReportDiagnostic):
             return False
         if not super().available:
             return False
-        snapshot = _microinverter_inventory_snapshot(self._coord)
+        snapshot = self._diagnostic_snapshot()
         return snapshot.get("latest_reported") is not None
 
     @property
     def native_value(self) -> Any:
-        return _microinverter_inventory_snapshot(self._coord).get("latest_reported")
+        return self._diagnostic_snapshot().get("latest_reported")
 
     @property
     def extra_state_attributes(self) -> Any:
-        snapshot = _microinverter_inventory_snapshot(self._coord)
+        snapshot = self._diagnostic_snapshot()
         return {
             **self.report_attributes(),
+            **_source_attributes(snapshot),
             "latest_reported_device": snapshot.get("latest_reported_device"),
         }

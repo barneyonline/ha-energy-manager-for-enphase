@@ -60,6 +60,10 @@ class InventoryView:
         """Track site production only for a healthy, empty daily power report."""
         return bool(self.coordinator.inventory_state.overnight_power_candidates)
 
+    def inverter_roster(self) -> frozenset[str]:
+        """Return the current serials for local microinverter monitoring."""
+        return self.inventory_runtime.inverter_roster()
+
     def should_discover_inverter_telemetry(self, serial: str) -> bool:
         """Use the same capability test as inventory topology notifications."""
         return self.inventory_runtime.should_discover_inverter_telemetry(serial)

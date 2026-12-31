@@ -16,6 +16,12 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import aiohttp
 import pytest
 
+from .api_test_helpers import (
+    inverter_inventory,
+    inverter_power_row,
+    inverter_report_row,
+)
+
 from custom_components.enphase_ev.api import EnphaseEVClient
 from custom_components.enphase_ev.api_client.export_limit_surface import (
     SiteLimit,
@@ -737,6 +743,8 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "grid",
         "reserve",
         "inventory",
+        "inverter_power",
+        "inverter_inventory",
     }
     store.async_load.return_value = saved
     replacement = LocalGateway(PIN)
@@ -3480,3 +3488,70 @@ async def test_local_battery_inventory_is_optional(
     assert (monitor.gateway._access_delay("inventory") > 0) is (
         status in (403, "cooldown")
     )
+
+
+@pytest.mark.parametrize("stop", ["roster", "clear", "expired"])
+async def test_local_inverter_monitor(
+    iq_gateway_power_monitor, http, stop, monkeypatch
+):
+    """Both reads use the existing pinned owner session, independently of power."""
+    monitor = iq_gateway_power_monitor
+    gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
+    clock = _MonitorClock(display)
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep", clock.sleep
+    )
+    coord.include_inverters = True
+    coord.inventory_runtime.inverter_roster = lambda: frozenset({"A"})
+    stamp = int(time.time()) - 20
+    power = json.dumps([inverter_power_row("A", stamp, 90)])
+    inventory = json.dumps(inverter_inventory(inverter_report_row("A", stamp)))
+    gateway._next = 0
+    http.side_effect = [
+        response(INFO),
+        response(json.dumps(BODY)),
+        response(power),
+        response(inventory),
+    ]
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    task = gateway._inverter_task
+    assert 58 <= await asyncio.wait_for(clock.intervals.get(), 2) <= 60
+    assert [c.args[0] for c in http.call_args_list[-2:]] == [
+        "https://envoy.local/api/v1/production/inverters",
+        "https://envoy.local/inventory.json?deleted=1",
+    ]
+    assert display.local_inverters.power["A"].watts == 90
+    assert display.local_inverters.reports["A"].communicating
+    if stop == "clear":
+        gateway.clear()
+        await gateway.drain()
+    else:
+
+        if stop == "roster":
+            http.side_effect = [response(power), response(status=500)]
+            await clock.advance()
+            assert not display.local_inverters.reports
+
+        def denied_then_inventory(url, **kwargs):
+            if url.endswith("/inverters"):
+                return response(status=403)
+            # A slow inventory request must never extend a failed power read.
+            assert not display.local_inverters.power
+            assert display.local_inverters.latest_by_serial["A"].timestamp() == stamp
+            return response(inventory)
+
+        http.side_effect = denied_then_inventory
+        await clock.advance()
+        assert not display.local_inverters.power
+        assert display.local_inverters.reports["A"].communicating
+        http.side_effect = [response(status=500)]
+        await clock.advance()
+        assert display.local_inverters is None
+        if stop == "expired":
+            gateway._owner = replace(gateway._owner, expires=0)
+        else:
+            coord.inventory_runtime.inverter_roster = frozenset
+        clock.resume.set()
+        await asyncio.wait_for(task, 2)
+    assert display.local_inverters is None

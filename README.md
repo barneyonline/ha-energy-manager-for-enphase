@@ -237,6 +237,14 @@ report is missing, stale or older than Enlighten, the sensor falls back
 to the cloud. Available power, battery health and cycle counts continue
 to use Enlighten.
 
+With **Local gateway access** enabled, IQ Microinverters can also use local
+readings for individual and array power, Active Microinverters, Connectivity
+Status and Last Reported. The integration checks once a minute, including
+during Live Power. Panels report at different times, often several minutes
+apart. Array power adds the latest reading from each member and may differ
+from the site production meter. Individual power sensors remain optional.
+Microinverter and array lifetime energy continue to use Enlighten.
+
 Sites with a generator or a legacy AC Battery use fallback sources when
 household power is required.
 If a complete reading is unavailable, the sensors use a current MQTT sample

@@ -23,6 +23,7 @@ class InverterPower:
     watts: float | None
     deadline: datetime
     expiry_key: tuple[float | None, datetime | None]
+    local_sampled_at: datetime | None = None
 
 
 def production_entity_id(coord: EnphaseCoordinator) -> str | None:
@@ -88,6 +89,14 @@ def parse_inverter_watts(raw: object) -> float | None:
     return value
 
 
+def cloud_power_timestamp(telemetry: object) -> tuple[bool, datetime | None]:
+    """Distinguish absent timestamps from present but malformed timestamps."""
+    samples = telemetry.get("sampled_at") if isinstance(telemetry, dict) else None
+    if isinstance(samples, dict) and "power" in samples:
+        return True, _gateway_parse_timestamp(samples["power"])
+    return False, None
+
+
 def inverter_power(
     coord: EnphaseCoordinator,
     members: tuple[str, ...],
@@ -124,9 +133,8 @@ def inverter_power(
         ):
             return None
         receipt_deadlines.append(stamp + age)
-        samples = telemetry.get("sampled_at")
-        if isinstance(samples, dict) and "power" in samples:
-            sample = _gateway_parse_timestamp(samples["power"])
+        supplied, sample = cloud_power_timestamp(telemetry)
+        if supplied:
             if sample is None or sample > now:
                 return None
             source_deadlines.append(sample + timedelta(seconds=age))
