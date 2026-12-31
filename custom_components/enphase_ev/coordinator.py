@@ -6038,8 +6038,8 @@ class EnphaseCoordinator(
                 "charging_level",
             ):
                 raw_level = sess.get(key)
-                if raw_level is not None:
-                    session_charge_level = _as_int(raw_level)
+                session_charge_level = _as_int(raw_level)
+                if session_charge_level is not None:
                     break
             raw_miles = sess.get("miles")
             session_miles = _as_float(raw_miles, precision=3)
