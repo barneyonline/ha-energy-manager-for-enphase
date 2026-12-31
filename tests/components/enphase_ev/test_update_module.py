@@ -2091,3 +2091,67 @@ async def test_expiry_applies_catalog_refreshed_by_another_entry(hass):
     assert second.latest_version == "8.2.4500"
     first._expire_source(dt_util.utcnow())
     assert published == [(True, "8.2.4500")]
+
+
+async def test_gateway_health_version(hass, monkeypatch):
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.live_status import LiveStatusRuntime
+    from custom_components.enphase_ev.local_health import GatewayFirmware, parse_health
+
+    coord = DummyCoordinator()
+    coord.live_status_runtime = LiveStatusRuntime()
+    coord.config_entry = SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True})
+    coord.inventory_view.verified_primary_gateway_identity = lambda **kwargs: (
+        "A",
+        False,
+    )
+    manager = DummyCatalogManager(_catalog_payload())
+    history = MagicMock()
+    history.record_installed_version.return_value = []
+    entity = FirmwareUpdateEntity(
+        version_history=history,
+        coordinator=coord,
+        manager=manager,
+        device_type="envoy",
+        translation_key="gateway_firmware",
+        description=UpdateEntityDescription(key="gateway_firmware"),
+        installed_version_getter=_gateway_installed_version,
+    )
+    entity.hass = hass
+    monkeypatch.setattr(CoordinatorEntity, "async_added_to_hass", AsyncMock())
+    monkeypatch.setattr(CoordinatorEntity, "async_will_remove_from_hass", AsyncMock())
+    monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
+    await entity.async_added_to_hass()
+    feed = coord.live_status_runtime.gateway_health
+    try:
+        sample = parse_health("A", {"network": {"web_comm": True}}, None)
+        feed.publish_firmware(GatewayFirmware("B", "8.2.4350"), 30)
+        assert entity.installed_version == "8.2.4300"
+        coord.live_status_runtime.sync_gateway(lambda: "A")
+        assert feed.firmware is None
+        with monkeypatch.context() as patch:
+            schedule = MagicMock()
+            patch.setattr(asyncio.get_running_loop(), "call_later", schedule)
+            feed.publish_firmware(GatewayFirmware("A", "8.2.4350"), 31)
+            feed.publish_firmware(GatewayFirmware("A", "8.2.4350"), 1)
+        delay, expire, value = schedule.call_args.args
+        assert delay == 1
+        assert entity.installed_version == "8.2.4350"
+        assert entity.latest_version == "8.2.4401"
+        assert (
+            entity.extra_state_attributes["installed_version_source"] == "local_gateway"
+        )
+        assert feed.sample is None
+        coord.live_status_runtime.sync_gateway(lambda: "A")
+        feed.publish(sample)
+        expire(value)
+        assert feed.sample.attributes["enlighten_connected"] is True
+        assert entity.installed_version == "8.2.4300"
+        assert "installed_version_source" not in entity.extra_state_attributes
+        assert {
+            call.kwargs["version"]
+            for call in history.record_installed_version.call_args_list
+        } == {"8.2.4300"}
+    finally:
+        feed.publish(None)
+        await entity.async_will_remove_from_hass()

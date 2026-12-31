@@ -104,6 +104,24 @@ error and retry rules.
 
 ### IQ Gateway connectivity
 
+With **Local gateway access** enabled, the existing **Connectivity** sensor
+checks the paired gateway every 30 seconds, including during Live Power.
+Its attributes separate local reachability, the gateway’s connection to
+Enlighten (`enlighten_connected`) and the MQTT connection (`mqtt_state`).
+An otherwise online site shows **Degraded** when the gateway reports that
+web communication has stopped. A reachable gateway can still have trouble
+uploading data.
+
+When available, the sensor shows the primary connection method, Wi-Fi and
+cellular signal strengths with their respective maximums, power-line signal
+level, and MQTT authentication and provisioning status. The optional
+**Last Reported** sensor uses the newer of the gateway’s last Enlighten
+upload and the cloud inventory report. The last local contact and the age of
+the upload in seconds are separate attributes. **Gateway Firmware** can
+use the locally verified installed version. Available releases, installed
+version history and update progress retain their cloud sources. Missing or expired
+local readings fall back to the existing cloud data.
+
 The IQ Gateway **Connectivity** sensor includes **Data Update Pending**
 (`data_update_pending`). It shows whether Enphase reports a pending site data
 update, even when the gateway is connected and live power readings are available.

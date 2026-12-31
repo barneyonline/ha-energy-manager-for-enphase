@@ -37,6 +37,7 @@ from .firmware_catalog import (
     select_catalog_entry,
 )
 from .gateway_software_update import GatewaySoftwareUpdateManager
+from .local_health import current_firmware, feed_for
 from .log_redaction import redact_identifier, redact_text
 from .parsing_helpers import coerce_optional_text as _text
 from .runtime_helpers import (
@@ -408,6 +409,7 @@ class FirmwareUpdateEntity(_FirmwareEntity):
         self._manager: FirmwareCatalogManager = manager
         self._device_type = device_type
         self._installed_version_getter = installed_version_getter
+        self._local_version: str | None = None
         self._version_history = version_history
         self._progress_manager = progress_manager
         self._refresh_task = None
@@ -469,6 +471,8 @@ class FirmwareUpdateEntity(_FirmwareEntity):
             "installed_version_history": self._installed_version_history,
         }
         if self._device_type == "envoy":
+            if self._local_version:
+                attributes["installed_version_source"] = "local_gateway"
             attributes["latest_version_source"] = (
                 ("catalog" if self._source_scope else "gateway_status")
                 if self.latest_version
@@ -542,8 +546,17 @@ class FirmwareUpdateEntity(_FirmwareEntity):
         )
         return attributes
 
+    @callback
+    def _health_changed(self) -> None:
+        if self._local_version != current_firmware(self._coord):
+            self._apply_cached_source()
+            self._schedule_expiry()
+            self.async_write_ha_state()
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if self._device_type == "envoy" and (feed := feed_for(self._coord)):
+            self.async_on_remove(feed.subscribe(self._health_changed, firmware=True))
         if getattr(self._coord, "cached_reload", False) is True:
             self._schedule_catalog_refresh()
         else:
@@ -678,11 +691,16 @@ class FirmwareUpdateEntity(_FirmwareEntity):
         self._country_used = country
         self._locale_used = normalized_locale
 
-        raw_installed = self._installed_version_getter(self._coord)
+        self._local_version = (
+            current_firmware(self._coord) if self._device_type == "envoy" else None
+        )
+        cloud_installed = self._installed_version_getter(self._coord)
+        raw_installed = self._local_version or cloud_installed
         normalized_installed = normalize_version_token(raw_installed)
         self._raw_installed_version = raw_installed
         self._attr_installed_version = normalized_installed
-        self._update_installed_version_history(normalized_installed)
+        # Switching sources during an outage must not record a firmware rollback.
+        self._update_installed_version_history(normalize_version_token(cloud_installed))
 
         selected = select_catalog_entry(
             catalog,

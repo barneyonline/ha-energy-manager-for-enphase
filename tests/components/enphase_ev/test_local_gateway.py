@@ -741,6 +741,8 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "next",
         "power",
         "grid",
+        "health",
+        "mqtt",
         "contacts",
         "reserve",
         "inventory",
@@ -3662,3 +3664,66 @@ async def test_gateway_controller_diagnostics(
     gateway._access_retry["inventory"] = time.monotonic() + 30
     await poll()
     assert display.local_controller is None
+
+
+@pytest.mark.parametrize("stop", ["clear", "remove", "denied"])
+async def test_gateway_health_monitor(
+    iq_gateway_power_monitor, http, monkeypatch, stop
+):
+    """Sample separately from power even if home.json fails or credentials expire."""
+    monitor = iq_gateway_power_monitor
+    gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
+    feed = display.gateway_health
+    clock = _MonitorClock(display)
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep", clock.sleep
+    )
+    remove = feed.subscribe(Mock())
+    feed.subscribe(Mock(), firmware=True)
+    gateway._next = 0
+    info = INFO.replace(b"</device>", b"<software>D8.3.6023</software></device>")
+    home = json.dumps({"network": {"web_comm": True}})
+    live = json.dumps({"connection": {"mqtt_state": "connected"}})
+    http.side_effect = [
+        response(info),
+        response(json.dumps(BODY)),
+        response(home),
+        response(live),
+    ]
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    task = gateway._health_task
+    assert 29 <= await asyncio.wait_for(clock.intervals.get(), 2) <= 30
+    assert [c.args[0] for c in http.call_args_list[-2:]] == [
+        "https://envoy.local/home.json",
+        "https://envoy.local/ivp/livedata/status",
+    ]
+    assert feed.firmware == (gateway._scope.serial, "8.3.6023")
+    assert feed.sample.attributes["enlighten_connected"] is True
+    assert feed.sample.attributes["mqtt_state"] == "connected"
+    assert display.snapshot.solar_w == 812.3
+    if stop == "clear":
+        gateway.clear()
+        await gateway.drain()
+    else:
+        http.side_effect = [response(status=403), response(live)]
+        await clock.advance()
+        assert feed.sample.attributes["mqtt_state"] == "connected"
+        assert "enlighten_connected" not in feed.sample.attributes
+        assert gateway._access_delay("health") > 290
+        assert gateway._access_delay("power") < 0
+        http.side_effect = [response(status=500)]
+        await clock.advance()
+        assert feed.sample is None
+        assert feed.firmware == (gateway._scope.serial, "8.3.6023")
+        gateway._access_retry["health"] = 0
+        http.side_effect = [response(home), response(status=500)]
+        await clock.advance()
+        assert feed.sample.attributes["enlighten_connected"]
+        if stop == "remove":
+            remove()
+        else:
+            http.side_effect = [response(status=401)]
+        clock.resume.set()
+        await asyncio.wait_for(task, 2)
+    assert feed.sample is None

@@ -25,6 +25,7 @@ from .api_models import (
     LiveStatusFrameRejection,
     LiveStatusObservation,
 )
+from .local_health import HealthFeed
 from .live_status_observer import FrameObserver, observe_frames
 from .battery_grid_helpers import normalize_grid_mode_status_value, local_grid_relay
 from .cloud_retry import live_status_retry_delay
@@ -95,6 +96,7 @@ class LiveStatusRuntime:
         self.local_controller: Controller | None = None
         self.local_contacts: Mapping[str, Mapping[str, object]] = MappingProxyType({})
         self._controller_listeners: dict[Callable[[], None], bool] = {}
+        self.gateway_health = HealthFeed()
         self.local_inverters: LocalInverters | None = None
         self._inverter_listeners: set[Callable[[], None]] = set()
         self._relay_received_at = 0.0
@@ -662,6 +664,8 @@ class LiveStatusRuntime:
         """Discard readings from a gateway that is no longer selected."""
         if (
             self.local_relay
+            or self.gateway_health.firmware
+            or self.gateway_health.sample
             or self.local_inverters
             or self._local_gateway
             or self._sample_gateway
@@ -669,6 +673,16 @@ class LiveStatusRuntime:
             or self._capture_gateway
         ):
             serial = read_gateway()
+            if (
+                self.gateway_health.sample
+                and self.gateway_health.sample.serial != serial
+            ):
+                self.gateway_health.publish(None)
+            if (
+                self.gateway_health.firmware
+                and self.gateway_health.firmware.serial != serial
+            ):
+                self.gateway_health.publish_firmware(None)
             if self.local_inverters and self.local_inverters.gateway != serial:
                 self.set_local_inverters(None)
             if self._sample_gateway is not None and self._sample_gateway != serial:

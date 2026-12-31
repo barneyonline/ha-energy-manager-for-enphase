@@ -33,7 +33,8 @@ from .local_meters import (
 from .parsing_helpers import envoy_serial_claims
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
 from .scalar_helpers import coerce_optional_bool as _gateway_optional_bool
-from .availability import deadline
+from .availability import deadline, expired
+from .local_health import current_health, feed_for
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_common import _title_case_status
 from .sensor_snapshot_helpers import (
@@ -1767,7 +1768,44 @@ class EnphaseGatewayIQEnergyRouterSensor(_SiteBaseEntity):
         return attrs
 
 
+_HEALTH_TIMES = frozenset(
+    {
+        "last_local_communication_utc",
+        "last_enlighten_report_utc",
+        "enlighten_report_age_seconds",
+    }
+)
+
+
+def _gateway_report_snapshot(coord: EnphaseCoordinator) -> dict[str, object]:
+    """Never replace a newer cloud report with an older gateway upload."""
+    cloud = _gateway_inventory_snapshot(coord)
+    sample = current_health(coord)
+    if not sample:
+        return cloud
+    result = {**cloud, **sample.timing}
+    latest = cloud.get("latest_reported")
+    if sample.reported and (
+        not isinstance(latest, datetime) or sample.reported > latest
+    ):
+        result.update(
+            source="local_gateway",
+            latest_reported=sample.reported,
+            latest_reported_utc=sample.reported.isoformat(),
+            latest_reported_device={
+                "name": "IQ Gateway",
+                "serial_number": sample.serial,
+            },
+        )
+    return result
+
+
 class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if feed := feed_for(self._coord):
+            self.async_on_remove(feed.subscribe(self.async_write_ha_state))
+
     def _freshness_deadline(self) -> datetime | None:
         snapshot = _gateway_inventory_snapshot(self._coord)
         if _gateway_connectivity_state(snapshot) != "online":
@@ -1786,6 +1824,7 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes.union(
+        _HEALTH_TIMES,
         {
             "latest_reported_utc",
             "latest_reported_device",
@@ -1793,7 +1832,7 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
             "primary_gateway_serial",
             "default_gateway_serial",
             "preferred_gateway_serial",
-        }
+        },
     )
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
@@ -1806,6 +1845,8 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
 
     @property
     def available(self) -> bool:
+        if current_health(self._coord) is not None:
+            return True
         if not super().available:
             return False
         snapshot = _gateway_inventory_snapshot(self._coord)
@@ -1815,14 +1856,24 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
 
     @property
     def native_value(self) -> Any:
+        state = _gateway_connectivity_state(_gateway_inventory_snapshot(self._coord))
+        if sample := current_health(self._coord):
+            link = sample.attributes.get("enlighten_connected")
+            if expired(self._freshness_deadline()):
+                # A successful MQTT read alone cannot renew cloud connectivity.
+                state = None
+            if link is not None and state in (None, "unknown"):
+                state = "online" if link else "offline"
+            elif state == "online" and link is False:
+                state = "degraded"
         return _title_case_status(
-            _gateway_connectivity_state(_gateway_inventory_snapshot(self._coord)),
+            state,
             getattr(self, "hass", None) or self._coord.hass,
         )
 
     @property
     def extra_state_attributes(self) -> Any:
-        snapshot = _gateway_inventory_snapshot(self._coord)
+        snapshot = _gateway_report_snapshot(self._coord)
         attributes = {
             "data_update_pending": snapshot.get("data_update_pending"),
             "total_devices": snapshot.get("total_devices"),
@@ -1857,12 +1908,23 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
         attributes.update(
             {key: snapshot[key] for key in phase_map_keys if key in snapshot}
         )
+        if sample := current_health(self._coord):
+            attributes.update(sample.attributes)
+            attributes.update({k: snapshot[k] for k in _HEALTH_TIMES if k in snapshot})
+            attributes["local_health_source"] = "local_gateway"
         return attributes
 
 
 class EnphaseGatewayLastReportedSensor(ReportDiagnostic):
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if feed := feed_for(self._coord):
+            self.async_on_remove(feed.subscribe(self._handle_freshness_expiry))
+
     def _report_deadline(self) -> datetime | None:
-        snapshot = _gateway_inventory_snapshot(self._coord)
+        snapshot = _gateway_report_snapshot(self._coord)
+        if snapshot.get("source") == "local_gateway":
+            return deadline(snapshot.get("latest_reported"))
         return deadline(
             snapshot.get("oldest_connected"),
             snapshot.get("latest_reported"),
@@ -1874,7 +1936,7 @@ class EnphaseGatewayLastReportedSensor(ReportDiagnostic):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = False
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes.union(
-        {"latest_reported_device"}
+        _HEALTH_TIMES, {"latest_reported_device"}
     )
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
@@ -1889,19 +1951,20 @@ class EnphaseGatewayLastReportedSensor(ReportDiagnostic):
     def available(self) -> bool:
         if not super().available:
             return False
-        snapshot = _gateway_inventory_snapshot(self._coord)
+        snapshot = _gateway_report_snapshot(self._coord)
         return snapshot.get("latest_reported") is not None
 
     @property
     def native_value(self) -> Any:
-        snapshot = _gateway_inventory_snapshot(self._coord)
+        snapshot = _gateway_report_snapshot(self._coord)
         return snapshot.get("latest_reported")
 
     @property
     def extra_state_attributes(self) -> Any:
-        snapshot = _gateway_inventory_snapshot(self._coord)
+        snapshot = _gateway_report_snapshot(self._coord)
         return {
             **self.report_attributes(),
+            **{k: snapshot[k] for k in (*_HEALTH_TIMES, "source") if k in snapshot},
             "latest_reported_device": snapshot.get("latest_reported_device"),
             "without_last_report_count": snapshot.get("without_last_report_count"),
             "total_devices": snapshot.get("total_devices"),
