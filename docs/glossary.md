@@ -62,7 +62,7 @@ An older Enphase battery family that is no longer supported by this integration.
 The Enphase EV charger family. EVSE means electric vehicle supply equipment and is the common API term for charger devices.
 
 **Microinverter**  
-An Enphase inverter attached to solar panels. The integration exposes inventory, connectivity, and lifetime production data when available.
+An Enphase inverter attached to solar panels. The integration exposes inventory, connectivity, and lifetime production data when available. With local gateway access, panel and array power sensors also show daily energy and same-array performance.
 
 **HEMS**  
 Home Energy Management System. In this integration, HEMS endpoints provide extra inventory and energy channels such as heat-pump runtime and consumption data.

@@ -2224,8 +2224,9 @@ allows discovery again. Total capacity and connectivity sensors are unaffected.
 #### Local microinverter monitoring
 
 With local gateway access enabled and one verified gateway, a separate
-60-second task reads `/api/v1/production/inverters` and
-`/inventory.json?deleted=1` through the pinned owner session. It checks
+60-second task reads `/api/v1/production/inverters`,
+`/inventory.json?deleted=1` and `/ivp/pdm/device_data` through the pinned
+owner session. It checks
 the gateway identity and active serial set around each request. Inventory
 can take up to 30 seconds without consuming the site power polling budget.
 A failed document or endpoint-specific HTTP 403 withdraws its own readings.
@@ -2248,6 +2249,74 @@ failures within the same gateway and roster. A power timestamp can advance
 that diagnostic without confirming communication or refreshing status flags.
 Local samples are for display only. No local inverter lifetime counter
 feeds the energy sensors because observed counters tracked daily production.
+
+##### Panel energy and yield
+
+During daylight, the existing array power sensor exposes `panel_energy`
+with `source`, a `panels` mapping keyed by serial, and complete array sums
+in `today_wh`, `yesterday_wh` and `previous_7_days_wh`. This works even when
+individual power sensors are disabled. An enabled individual power sensor
+shows its own record under `panel_energy`. When panel details are available
+but power is missing, the power state is unknown. Home Assistant excludes this
+attribute from recorder history. Cloud power and lifetime values continue
+to follow their usual policies when local counters are unavailable.
+
+Single-channel PCU counters require the timezone reported by Enphase.
+A new site day requires a new report. A same-day counter decrease or older timestamp
+withdraws the row until it recovers. Each panel includes `sampled_at_utc`,
+`gateway_max_w` (unknown measurement window), and the largest power sample
+observed by the running monitor today in `observed_peak_w` and
+`observed_peak_at_utc`. Restarting monitoring or changing the roster resets
+observed peaks. Individual maxima can occur at different times.
+
+The `status` field distinguishes `reporting`, `missing`, `stale` (over 16
+minutes or from a previous site day) and `not_reporting`. A missing counter or communication report
+prevents totals and comparisons for the affected array. An incomplete PCU
+inventory can still verify individual panel counters. Local power and
+connectivity retain their existing inventory rules. Only complete arrays of three or
+more panels with a positive weekly median show
+`previous_7_days_deviation_pct`, relative to their own median for the seven
+completed days. This keeps different orientations separate.
+
+The same panel record includes valid `ac_voltage_v`, `dc_voltage_v`,
+`dc_current_a`, `ac_frequency_hz` and `temperature_c` values from the
+channel's `lastReading`. The gateway reports millivolts, milliamps,
+millihertz and degrees Celsius. Each value is checked independently.
+On an individual power sensor, `local_electrical_fields` lists the local
+keys in `sampled_at`. A newer timestamped cloud reading takes precedence
+for that top-level field. Missing or stale local values leave existing
+cloud telemetry intact. AC current and signal strength remain cloud-only.
+The nested panel record always describes the gateway sample.
+
+For complete arrays with at least three members, samples within six
+minutes of each other, at least 10 W per panel and median power of at
+least 50 W, each complete metric gets a signed difference from the array
+median. These are `ac_voltage_deviation_v`, `dc_voltage_deviation_v`,
+`ac_frequency_deviation_hz` and `temperature_deviation_c`. DC current
+uses `dc_current_deviation_pct` when the median is at least 0.5 A.
+Shade and export limiting can affect these comparisons. The additional
+`low_dc_current` flag appears only for panels with confirmed persistent
+low yield and is true at least 20% below median current. These comparisons
+do not change device status or trigger alarms.
+
+The optional `persistent_low_yield` flag requires seven completed site days
+with export limiting confirmed off and all members observed producing each
+day. Monitoring starts with the next full day. Restarting the monitor,
+changing the roster, losing or changing the timezone, or a missing, stale
+or enabled export setting restarts that observation window. Export status
+must be verified within the configured slow poll interval plus 60 seconds.
+A daytime gap over 16 minutes in panel energy or communication evidence
+restarts qualification for that panel. Overnight silence is expected when
+Home Assistant reports the sun below the horizon.
+The descriptive seven-day comparison remains available during this time.
+
+A panel must fall at least 10% below its array median in all three measures
+to qualify for the flag. They are yesterday's yield, yield over the preceding
+six days and the highest power observed over the seven days. Minimum energy
+medians of 100 Wh and 600 Wh respectively filter out very low production.
+The peak check helps exclude panels that recover after morning shade.
+Repeated differences can still reflect shade or panel ratings. They never
+change connectivity or raise a hardware fault.
 
 `sensor_inverter_array.py` discovers per-array production sensors from authoritative
 inverter inventory on coordinator updates, including array-name changes with

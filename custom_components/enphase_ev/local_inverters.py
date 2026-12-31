@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 from dataclasses import InitVar, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 import math
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +14,13 @@ from homeassistant.util import dt as dt_util
 from .availability import deadline, expired, inverter_connectivity
 from .system_dashboard_helpers import format_inverter_status_summary
 from .inverter_power import InverterPower, cloud_power_timestamp
+from .local_panel_energy import (
+    PanelObservation,
+    MAX_AGE,
+    add_electrical_comparisons,
+    add_yield_comparisons,
+    report_time,
+)
 from .power_validation import valid_meter_number
 from .sensor_snapshot_helpers import parse_gateway_timestamp
 
@@ -58,9 +65,7 @@ class PanelReport:
 def _stamp(value: Any) -> datetime:
     if isinstance(value, str) and value.isdecimal():
         value = int(value)
-    if type(value) is not int or not 0 < value <= dt_util.utcnow().timestamp():
-        raise ValueError
-    return datetime.fromtimestamp(value, UTC)
+    return report_time(value)
 
 
 def parse_power(payload: Any, roster: frozenset[str]) -> dict[str, PanelPower]:
@@ -101,9 +106,15 @@ def parse_reports(payload: Any, roster: frozenset[str]) -> dict[str, PanelReport
             rows[serial] = PanelReport(online, stamp)
     except (KeyError, TypeError) as err:
         raise ValueError("Invalid inverter inventory") from err
-    if rows.keys() != roster:
+    if not rows or not rows.keys() <= roster:
         raise ValueError
     return rows
+
+
+@dataclass(frozen=True, slots=True)
+class PanelDisplay:
+    deadline: datetime | None
+    attributes: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,12 +125,27 @@ class LocalInverters:
     gateway: str = field(repr=False)
     roster: frozenset[str] = field(repr=False)
     previous: InitVar[LocalInverters | None] = None
+    complete_reports: Mapping[str, PanelReport] = field(init=False, repr=False)
+    energy: PanelObservation | None = field(default=None, repr=False)
+    zone: tzinfo | None = None
+    _panel_cache: dict[tuple[str, ...], PanelDisplay] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
     latest_by_serial: Mapping[str, datetime] = field(init=False, repr=False)
 
     def __post_init__(self, previous: LocalInverters | None) -> None:
         object.__setattr__(self, "power", MappingProxyType(dict(self.power)))
         object.__setattr__(self, "reports", MappingProxyType(dict(self.reports)))
 
+        object.__setattr__(
+            self,
+            "complete_reports",
+            (
+                self.reports
+                if self.reports.keys() == self.roster
+                else MappingProxyType({})
+            ),
+        )
         # Carry only diagnostic timestamps between reads of the same equipment.
         latest: dict[str, datetime] = {}
         if (
@@ -130,7 +156,7 @@ class LocalInverters:
             latest.update(previous.latest_by_serial)
         for serial, power in self.power.items():
             latest[serial] = max(latest.get(serial, power.sampled), power.sampled)
-        for serial, report in self.reports.items():
+        for serial, report in self.complete_reports.items():
             latest[serial] = max(latest.get(serial, report.reported), report.reported)
         object.__setattr__(self, "latest_by_serial", MappingProxyType(latest))
 
@@ -144,7 +170,8 @@ class LocalInverters:
         for serial in members:
             panel = self.power.get(serial)
             if panel is None or (
-                self.reports and not self.reports[serial].communicating
+                self.complete_reports
+                and not self.complete_reports[serial].communicating
             ):
                 return None
             telemetry = (coord.inverter_data(serial) or {}).get("telemetry")
@@ -160,10 +187,56 @@ class LocalInverters:
             math.fsum(p.watts for p in panels), until, (None, until), oldest
         )
 
+    def panel_display(self, members: tuple[str, ...]) -> PanelDisplay:
+        """Publish complete array totals only for fresh, communicating panels."""
+        if self.energy is None or self.zone is None or not members:
+            return PanelDisplay(None, {})
+        now = dt_util.utcnow()
+        today = now.astimezone(self.zone).date()
+        cached = self._panel_cache.get(members)
+        if (
+            cached
+            and (cached.deadline is None or now < cached.deadline)
+            and self.received.astimezone(self.zone).date() == today
+        ):
+            return cached
+        until = datetime.combine(
+            today + timedelta(days=1), datetime.min.time(), self.zone
+        ).astimezone(UTC)
+        panels: dict[str, Any] = {}
+        rows = {}
+        for serial in members:
+            if serial not in self.roster:
+                return PanelDisplay(None, {})
+            row = self.energy.rows.get(serial)
+            report = self.reports.get(serial)
+            if row is None or report is None:
+                panels[serial] = {"status": "missing"}
+            elif not report.communicating:
+                panels[serial] = {"status": "not_reporting"}
+            elif (verified := row.verified_at(report, now, self.zone)) is None:
+                panels[serial] = {"status": "stale"}
+            else:
+                until = min(until, verified + MAX_AGE + timedelta(microseconds=1))
+                rows[serial] = row
+                panels[serial] = {"status": "reporting", **row.attributes()}
+        result: dict[str, Any] = {"panels": panels, "source": "local_gateway"}
+        if len(rows) == len(members):
+            result.update(
+                today_wh=math.fsum(row.today for row in rows.values()),
+                yesterday_wh=math.fsum(row.yesterday for row in rows.values()),
+                previous_7_days_wh=math.fsum(row.week for row in rows.values()),
+            )
+            add_yield_comparisons(rows, panels, self.energy.weekly_peaks)
+            add_electrical_comparisons(rows, panels)
+        display = PanelDisplay(until if rows else None, result)
+        self._panel_cache[members] = display
+        return display
+
     def member_attributes(self, member: dict[str, Any]) -> dict[str, str]:
         """Project the matching communication flag onto a copy of a cloud member."""
         serial = str(member.get("serial_number"))
-        report = self.reports.get(serial)
+        report = self.complete_reports.get(serial)
         return (
             report.attributes(member.get("last_report"), self.latest_by_serial[serial])
             if report
@@ -182,7 +255,7 @@ class LocalInverters:
             return cloud
         # Power can advance the timestamp, but only status identifies which
         # members must contribute to the reporting freshness deadline.
-        local_status = bool(self.reports) and not fault
+        local_status = bool(self.complete_reports) and not fault
         cloud_oldest = cloud.get("oldest_reporting")
         latest_serial = max(
             self.latest_by_serial, key=self.latest_by_serial.__getitem__
@@ -200,7 +273,7 @@ class LocalInverters:
                     if isinstance(x, datetime)
                 ),
             )
-        report = self.reports.get(latest_serial)
+        report = self.complete_reports.get(latest_serial)
         device = coord.inverter_data(latest_serial) or {}
         status = report.label if report else None
         if fault:
@@ -232,14 +305,16 @@ class LocalInverters:
             or isinstance(counts, dict)
             and bool(counts.get("warning") or counts.get("error"))
         )
-        online = [row.reported for row in self.reports.values() if row.communicating]
+        online = [
+            row.reported for row in self.complete_reports.values() if row.communicating
+        ]
         oldest = min(online, default=None)
         if diagnostic:
             return self._diagnostic(coord, cloud, oldest, fault)
         # Last Reported includes power samples, which cannot contest PCU status.
-        if fault or not self.reports or expired(deadline(oldest)):
+        if fault or not self.complete_reports or expired(deadline(oldest)):
             return cloud
-        total = len(self.reports)
+        total = len(self.complete_reports)
         reporting = len(online)
         offline = total - reporting
         sun = coord.hass.states.get("sun.sun")

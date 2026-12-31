@@ -26,7 +26,7 @@ from .api_client.local_power import (
     local_power_match,
 )
 from .local_battery_telemetry import INVENTORY, STATUS, SCHEDULER
-from . import local_controller, local_health, local_inverters
+from . import local_controller, local_health, local_inverters, local_panel_energy
 from .local_meters import GatewayMeter, MeterFault
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
@@ -42,7 +42,9 @@ _READ_TIMEOUTS = {"inverter_inventory": 30.0, "health": 24.0}
 _PUBLICATION_ALLOWANCE = 0.25
 _INVENTORY_TIMEOUT = 1.0
 
-type _InverterResource = Literal["inverter_power", "inverter_inventory"]
+type _InverterResource = Literal[
+    "inverter_power", "inverter_inventory", "inverter_energy"
+]
 type _OptionalResource = Literal[
     "power",
     "grid",
@@ -118,6 +120,7 @@ class LocalGateway:
             "mqtt": 0.0,
             "inverter_power": 0.0,
             "inverter_inventory": 0.0,
+            "inverter_energy": 0.0,
             "reserve": 0.0,
         }
         self._power_task: asyncio.Task[None] | None = None
@@ -137,6 +140,7 @@ class LocalGateway:
         self._writable = False
         self.last_reading: SiteLimit | None = None
         self.last_success = 0.0
+        self._export_observation_gap = 0.0
         self._stage = "discovery"
         self._failures = 0
         self._last_failure: dict[str, object] | None = None
@@ -300,7 +304,17 @@ class LocalGateway:
 
     def _success(self, actual: SiteLimit, cloud: SiteLimit) -> None:
         self._failures = 0
-        self.last_success = time.time()
+        observed_at = time.time()
+        previous = self.last_reading
+        # Keep interruptions between inverter polls, including a limit that
+        # was enabled and then disabled before the next panel observation.
+        if previous is None or previous.enabled or previous.serial != actual.serial:
+            self._export_observation_gap = float("inf")
+        else:
+            self._export_observation_gap = max(
+                self._export_observation_gap, observed_at - self.last_success
+            )
+        self.last_success = observed_at
         self.last_reading = actual
         self._result = self._comparison(actual, cloud, int(self.last_success))
 
@@ -666,10 +680,25 @@ class LocalGateway:
             return frozenset()
         return coord.inventory_view.inverter_roster()
 
+    def _consume_export_evidence(self, serial: str, poll_seconds: int) -> bool:
+        """Allow one scheduled settings poll plus a minute for the local read."""
+        limit = self.last_reading
+        gap = self._export_observation_gap
+        self._export_observation_gap = 0.0
+        max_age = poll_seconds + _OBSERVATION_INTERVAL_SECONDS
+        return (
+            gap <= max_age
+            and limit is not None
+            and not limit.enabled
+            and limit.serial == serial
+            and 0 <= time.time() - self.last_success <= max_age
+        )
+
     async def _monitor_inverters(
         self, coord: EnphaseCoordinator, scope: GatewayScope, display: LiveStatusRuntime
     ) -> None:
         """Read each document independently, outside the site meter deadline."""
+        history = local_panel_energy.PanelHistory()
         while roster := self._inverter_roster(coord, scope):
             started = asyncio.get_running_loop().time()
             owner = self._owner
@@ -687,7 +716,7 @@ class LocalGateway:
                 resource: _InverterResource,
                 path: str,
                 parse: Callable[[object, frozenset[str]], dict[str, T]],
-            ) -> dict[str, T]:
+            ) -> dict[str, T] | None:
                 def withdraw() -> None:
                     previous = display.local_inverters
                     if (
@@ -695,16 +724,16 @@ class LocalGateway:
                         or self._inverter_task is not asyncio.current_task()
                     ):
                         return
-                    remaining = (
-                        replace(previous, power={})
-                        if resource == "inverter_power"
-                        else replace(previous, reports={})
-                    )
-                    # Retain only timestamps when the other document is pending.
+                    if resource == "inverter_power":
+                        remaining = replace(previous, power={})
+                    elif resource == "inverter_inventory":
+                        remaining = replace(previous, reports={})
+                    else:
+                        remaining = replace(previous, energy=None)
                     display.set_local_inverters(remaining)
 
                 if self._access_delay(resource) > 0:
-                    return {}
+                    return None
                 try:
                     async with self._optional_reader(
                         coord.client,
@@ -715,26 +744,58 @@ class LocalGateway:
                     ) as read:
                         return parse(await read(path), roster)
                 except (OSError, aiohttp.ClientError, ValueError):
-                    return {}
+                    return None
 
-            power = await fetch(
-                "inverter_power",
-                local_inverters.POWER_PATH,
-                local_inverters.parse_power,
+            power = (
+                await fetch(
+                    "inverter_power",
+                    local_inverters.POWER_PATH,
+                    local_inverters.parse_power,
+                )
+                or {}
             )
-            reports = await fetch(
-                "inverter_inventory",
-                local_inverters.INVENTORY_PATH,
-                local_inverters.parse_reports,
+            reports = (
+                await fetch(
+                    "inverter_inventory",
+                    local_inverters.INVENTORY_PATH,
+                    local_inverters.parse_reports,
+                )
+                or {}
             )
+            counters = await fetch(
+                "inverter_energy",
+                local_panel_energy.PATH,
+                local_panel_energy.parse_energy,
+            )
+            name = coord.reported_site_timezone
+            zone = await dt_util.async_get_time_zone(name) if name else None
             if not current():
                 return
+            received = dt_util.utcnow()
+            sun = coord.hass.states.get("sun.sun")
+            observation = history.update(
+                roster,
+                zone,
+                counters or {},
+                now=received,
+                reports=reports,
+                export_confirmed_off=self._consume_export_evidence(
+                    scope.serial, coord.configured_slow_poll_interval
+                ),
+                daylight=sun is None or sun.state != "below_horizon",
+            )
             display.set_local_inverters(
                 (
                     local_inverters.LocalInverters(
-                        power, reports, dt_util.utcnow(), scope.serial, roster
+                        power,
+                        reports,
+                        received,
+                        scope.serial,
+                        roster,
+                        energy=observation if counters is not None else None,
+                        zone=zone,
                     )
-                    if power or reports
+                    if power or reports or counters is not None
                     else None
                 ),
             )

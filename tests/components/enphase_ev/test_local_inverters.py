@@ -1,7 +1,7 @@
 """Local IQ Gateway microinverter display and fallback."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, timedelta
 import logging
 
 from homeassistant.helpers.entity_component import EntityComponent
@@ -24,6 +24,7 @@ from .api_test_helpers import (
     inverter_power_row as power,
     inverter_report_row as report,
     inverter_inventory as inventory,
+    panel_device,
 )
 
 
@@ -58,8 +59,14 @@ def test_inverter_validation():
 
 
 async def test_local_inverter_entities(
-    hass, coordinator_factory, config_entry, bind_loaded_enphase_entry, monkeypatch
+    hass,
+    coordinator_factory,
+    config_entry,
+    bind_loaded_enphase_entry,
+    monkeypatch,
+    freezer,
 ):
+    freezer.move_to("2026-06-01 12:00:00")
     coord = coordinator_factory(serials=[])
     coord.update_interval = None
     coord.last_update_success = True
@@ -134,6 +141,71 @@ async def test_local_inverter_entities(
     assert last.native_value == now
     assert connection.native_value == "Online"
     assert "source" not in energy.extra_state_attributes
+    from custom_components.enphase_ev.local_panel_energy import (
+        PanelObservation,
+        parse_energy,
+    )
+
+    devices = {sn: panel_device(sn, stamp - 30) for sn in roster}
+    devices["A"]["channels"][0]["lastReading"].update(
+        acVoltageINmV=237816,
+        dcVoltageINmV=21650,
+        dcCurrentINmA=61,
+        acFrequencyINmHz=49983,
+        channelTemp=19,
+    )
+    telemetry = dict(
+        ac_voltage=228,
+        temperature=22,
+        ac_current=1,
+        signal_strength=4,
+        sampled_at=dict(ac_voltage=stamp - 60, temperature=stamp),
+        parameter_ids=dict(ac_voltage=1, temperature=2),
+    )
+    original_data["A"]["telemetry"] = telemetry
+    counters = parse_energy(devices, roster)
+    display.set_local_inverters(
+        replace(sample, energy=PanelObservation(counters, {}), zone=UTC)
+    )
+    details = hass.states.get(array.entity_id).attributes["panel_energy"]
+    assert details["panels"]["A"]["temperature_c"] == 19
+    attrs = hass.states.get(individual.entity_id).attributes
+    assert attrs["temperature_c"] == 22
+    assert attrs["ac_voltage_v"] == 237.816
+    assert attrs["dc_voltage_v"] == 21.65
+    assert attrs["dc_current_a"] == 0.061
+    assert attrs["ac_frequency_hz"] == 49.983
+    assert attrs["signal_strength"] == 4 and attrs["ac_current_a"] == 1
+    assert attrs["parameter_ids"] == {"temperature": 2}
+    assert attrs["sampled_at"]["ac_voltage"] == counters["A"].sampled.isoformat()
+    assert attrs["sampled_at"]["temperature"] == stamp
+    assert "temperature" not in attrs["local_electrical_fields"]
+    assert telemetry["sampled_at"]["ac_voltage"] == stamp - 60
+    assert telemetry["parameter_ids"]["ac_voltage"] == 1
+    telemetry["sampled_at"]["temperature"] = stamp + 60
+    assert individual.extra_state_attributes["temperature_c"] == 19
+    assert "parameter_ids" not in individual.extra_state_attributes
+    assert details["today_wh"] == 1000
+    assert details["yesterday_wh"] == 2400
+    assert details["previous_7_days_wh"] == 16800
+    assert details["panels"]["A"]["gateway_max_w"] == 300
+    assert (
+        hass.states.get(individual.entity_id).attributes["panel_energy"]["today_wh"]
+        == 500
+    )
+    assert "panel_energy" not in energy.extra_state_attributes
+    display.set_local_inverters(
+        replace(sample, power={}, energy=PanelObservation(counters, {}), zone=UTC)
+    )
+    for entity in (array, individual):
+        state = hass.states.get(entity.entity_id)
+        assert state.state == "unknown"
+        assert state.attributes["panel_energy"]["today_wh"] > 0
+    display.set_local_inverters(sample)
+    assert individual.extra_state_attributes["ac_voltage_v"] == 228
+    assert "local_electrical_fields" not in individual.extra_state_attributes
+    del original_data["A"]["telemetry"]
+    assert "panel_energy" not in hass.states.get(array.entity_id).attributes
     original = {
         "serial_number": "A",
         "status": "unknown",
@@ -274,6 +346,69 @@ async def test_local_inverter_entities(
     assert connection.native_value == "Degraded"
     assert count.native_value == 1
     assert array.native_value == 157
+    from pytest_homeassistant.common import async_fire_time_changed
+    from custom_components.enphase_ev.inverter_power import InverterPower
+
+    with monkeypatch.context() as patch:
+        patch.setattr(individual, "_snapshot", lambda: {"array_name": 1})
+        patch.setattr(coord, "inverter_array_members", lambda: {"1": ("B",)})
+        assert individual._members() == ("A",)
+    with monkeypatch.context() as patch:
+        expired = now - timedelta(seconds=1)
+        patch.setattr(
+            coord,
+            "inverter_power",
+            lambda _: InverterPower(None, expired, (None, expired)),
+        )
+        display.set_local_inverters(
+            replace(sample, power={}, energy=PanelObservation(counters, {}), zone=UTC)
+        )
+        assert (
+            now
+            < individual._scheduled_freshness_deadline
+            <= now + timedelta(minutes=16)
+        )
+        assert (
+            array._scheduled_freshness_deadline
+            == individual._scheduled_freshness_deadline
+        )
+
+    for start in (now, now.replace(hour=23, minute=55)):
+        freezer.move_to(start)
+        current = int(start.timestamp())
+        display.set_local_inverters(
+            replace(
+                sample,
+                zone=UTC,
+                received=start,
+                power=parse_power([power(sn, current) for sn in roster], roster),
+                reports=parse_reports(
+                    inventory(*(report(sn, current) for sn in roster)), roster
+                ),
+                energy=PanelObservation(
+                    parse_energy(
+                        {sn: panel_device(sn, current) for sn in roster}, roster
+                    ),
+                    {},
+                ),
+            )
+        )
+        assert (
+            hass.states.get(array.entity_id).attributes["panel_energy"]["today_wh"]
+            == 1000
+        )
+        future = start + timedelta(minutes=17 if start == now else 6)
+        freezer.move_to(future)
+        async_fire_time_changed(hass, future)
+        await hass.async_block_till_done()
+        assert (
+            "today_wh"
+            not in hass.states.get(array.entity_id).attributes["panel_energy"]
+        )
+        assert (
+            hass.states.get(individual.entity_id).attributes["panel_energy"]["status"]
+            == "stale"
+        )
     display.sync_gateway(lambda: "different")
     assert display.local_inverters is None
     assert array.native_value is None
