@@ -3555,3 +3555,20 @@ async def test_local_inverter_monitor(
         clock.resume.set()
         await asyncio.wait_for(task, 2)
     assert display.local_inverters is None
+
+
+async def test_meter_fault_withdraws_power_and_recovers(iq_gateway_power_monitor, http):
+    monitor = iq_gateway_power_monitor
+    display = monitor.display
+    assert display.local_meters[0].healthy
+    http.side_effect = [TimeoutError()]
+    assert await monitor.advance() == 30
+    assert not display.local_meters
+    config = json.loads(monitor.meters)
+    config[0]["statusFlags"] = ["phase_loss"]
+    http.side_effect = [response(json.dumps(config))]
+    assert await monitor.advance() == 30
+    assert display.local_meters[0].flags == ("phase_loss",)
+    assert not display.has_local_power
+    await _assert_iq_gateway_recovery(monitor, http)
+    assert display.local_meters[0].healthy

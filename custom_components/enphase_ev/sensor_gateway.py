@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any, cast
 
@@ -13,6 +14,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .coordinator import EnphaseCoordinator
 from .device_types import is_dry_contact_type_key, member_is_retired
 from .labels import friendly_status_text, status_label
+from .local_meters import (
+    GATEWAY_STATUS_KEYS,
+    GatewayMeter,
+    merge_meter,
+    normalize_gateway_status,
+)
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
 from .scalar_helpers import coerce_optional_bool as _gateway_optional_bool
 from .availability import deadline
@@ -20,7 +27,9 @@ from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagn
 from .sensor_common import _title_case_status
 from .sensor_snapshot_helpers import parse_gateway_timestamp as _gateway_parse_timestamp
 
-_GATEWAY_STATUS_KEYS: tuple[str, ...] = ("statusText", "status")
+_gateway_normalize_status = normalize_gateway_status
+
+_GATEWAY_STATUS_KEYS = GATEWAY_STATUS_KEYS
 
 
 _GATEWAY_MODEL_KEYS: tuple[str, ...] = ("model", "channel_type", "sku_id")
@@ -37,25 +46,6 @@ _GATEWAY_LAST_REPORT_KEYS: tuple[str, ...] = (
 
 
 _GATEWAY_IP_KEYS: tuple[str, ...] = ("ip", "ip_address", "ip-address")
-
-
-def _gateway_normalize_status(value: object) -> str:
-    text = _gateway_clean_text(value)
-    if not text:
-        return "unknown"
-    normalized = text.lower().replace("-", "_").replace(" ", "_")
-    if any(token in normalized for token in ("fault", "error", "critical")):
-        return "error"
-    if "warn" in normalized:
-        return "warning"
-    if any(
-        token in normalized
-        for token in ("not_reporting", "offline", "disconnected", "retired")
-    ):
-        return "not_reporting"
-    if any(token in normalized for token in ("normal", "online", "connected", "ok")):
-        return "normal"
-    return "unknown"
 
 
 def _gateway_member_ip_address(member: dict[str, object]) -> str | None:
@@ -1365,6 +1355,7 @@ class _EnphaseGatewayMeterSensor(_SiteBaseEntity):
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes.union(
         {
             "meter_attributes",
+            "phase_measurements",
             "last_reported_utc",
         }
     )
@@ -1383,8 +1374,26 @@ class _EnphaseGatewayMeterSensor(_SiteBaseEntity):
         )
         self._meter_kind = meter_kind
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (runtime := self._coord.live_status_runtime) is not None:
+            self.async_on_remove(
+                runtime.subscribe_local_meters(self.async_write_ha_state)
+            )
+
     def _member(self) -> dict[str, object] | None:
         return _gateway_meter_member(self._coord, self._meter_kind)
+
+    def _snapshot(self) -> tuple[dict[str, object] | None, GatewayMeter | None]:
+        member = self._member()
+        runtime = self._coord.live_status_runtime
+        if member is None or runtime is None:
+            return member, None
+        for meter in runtime.local_meters:
+            if meter.kind != self._meter_kind:
+                continue
+            return merge_meter(member, meter), meter
+        return member, None
 
     @property
     def available(self) -> bool:
@@ -1395,12 +1404,12 @@ class _EnphaseGatewayMeterSensor(_SiteBaseEntity):
     @property
     def native_value(self) -> Any:
         return _gateway_meter_status_text(
-            self._member(), getattr(self, "hass", None) or self._coord.hass
+            self._snapshot()[0], getattr(self, "hass", None) or self._coord.hass
         )
 
     @property
     def extra_state_attributes(self) -> Any:
-        member = self._member()
+        member, meter = self._snapshot()
         if not isinstance(member, dict):
             return {}
         last_reported = _gateway_meter_last_reported(member)
@@ -1453,6 +1462,16 @@ class _EnphaseGatewayMeterSensor(_SiteBaseEntity):
                 },
             )
         )
+        if meter is not None:
+            attrs.update(
+                source="local_gateway",
+                metering_status=meter.status,
+                status_flags=list(meter.flags),
+                phase_mode=meter.phase_mode,
+                phase_count=meter.phase_count,
+            )
+            if meter.channels:
+                attrs["phase_measurements"] = [asdict(c) for c in meter.channels]
         return attrs
 
 

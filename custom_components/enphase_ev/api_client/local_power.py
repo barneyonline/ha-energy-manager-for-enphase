@@ -18,6 +18,7 @@ from ..local_battery_telemetry import (
     BatteryPower,
     available_kwh,
 )
+from ..local_meters import GatewayMeter, discover_meters
 from ..power_validation import valid_meter_number
 
 METERS = "/ivp/meters"
@@ -47,28 +48,9 @@ def _counter(row: dict[str, Any], key: str) -> float | None:
     return float(value) if valid_meter_number(value) else None
 
 
-def _meter_ids(payload: Any, grid: bool) -> dict[str, int]:
-    required = {"production"}
-    if grid:
-        required.add("net-consumption")
-    ids: dict[str, int] = {}
-    for row in payload:
-        kind = row["measurementType"]
-        if kind not in required or row["state"] != "enabled":
-            continue
-        eid = row["eid"]
-        if (
-            type(eid) is not int
-            or kind in ids
-            or eid in ids.values()
-            or row["meteringStatus"] != "normal"
-            or row["statusFlags"] != []
-        ):
-            raise ValueError
-        ids[kind] = eid
-    if ids.keys() != required:
-        raise ValueError
-    return ids
+def _meter_ids(meters: dict[str, GatewayMeter]) -> dict[str, int]:
+    """Compare meter identities without resetting energy for metadata changes."""
+    return {kind: meter.eid for kind, meter in meters.items()}
 
 
 def _battery_power(payload: Any, expected: frozenset[str]) -> dict[str, BatteryPower]:
@@ -105,7 +87,8 @@ class _CachedCharge:
 class PowerReader:
     """One cache per authenticated gateway. Never combine different meter epochs."""
 
-    meter_ids: dict[str, int] = field(default_factory=dict)
+    meters: dict[str, GatewayMeter] = field(default_factory=dict)
+    meter_samples: tuple[GatewayMeter, ...] = ()
     rediscover_at: float = 0
     battery_inventory: BatteryInventory = field(default_factory=BatteryInventory)
     charge: _CachedCharge | None = None
@@ -133,15 +116,13 @@ class PowerReader:
             raise ValueError
         now = time.monotonic() if started is None else started
         needs_grid = bool(fields & {"grid_w", "home_w"})
-        if now >= self.rediscover_at or needs_grid != (
-            "net-consumption" in self.meter_ids
-        ):
+        if now >= self.rediscover_at or needs_grid != ("consumption" in self.meters):
             meters = await read(METERS)
             with _gateway_payload():
-                ids = _meter_ids(meters, needs_grid)
-                if ids != self.meter_ids:
+                discovered = discover_meters(meters, needs_grid)
+                if _meter_ids(discovered) != _meter_ids(self.meters):
                     self.epoch = object()
-                self.meter_ids = ids
+                self.meters = discovered
             self.rediscover_at = now + 300
         roster_changed = self.charge is not None and batteries != self.charge.roster
         if roster_changed:
@@ -171,21 +152,20 @@ class PowerReader:
                 )
         payload = await read(READINGS)
         with _gateway_payload():
+            meter_ids = {m.eid for m in self.meters.values()}
             readings = [
-                r
-                for r in payload
-                if type(r["eid"]) is int and r["eid"] in self.meter_ids.values()
+                r for r in payload if type(r["eid"]) is int and r["eid"] in meter_ids
             ]
             stamps = {_number(r["timestamp"]) for r in readings}
             rows = {r["eid"]: r for r in readings}
             if (
                 len(stamps) != 1
-                or len(readings) != len(self.meter_ids)
-                or len(rows) != len(self.meter_ids)
+                or len(readings) != len(meter_ids)
+                or len(rows) != len(meter_ids)
             ):
                 raise ValueError
-            production = rows[self.meter_ids["production"]]
-            net = rows[self.meter_ids["net-consumption"]] if needs_grid else {}
+            production = rows[self.meters["production"].eid]
+            net = rows[self.meters["consumption"].eid] if needs_grid else {}
             solar = _number(production["activePower"])
             grid = _number(net["activePower"]) if needs_grid else None
             stamp = stamps.pop()
@@ -215,6 +195,9 @@ class PowerReader:
             telemetry = self.battery_inventory.sample(
                 power_by_serial, self.charge.energy_kwh, self.charge.received_at
             )
+        self.meter_samples = tuple(
+            m.with_reading(rows[m.eid], stamp) for m in self.meters.values()
+        )
         self.last_timestamp = stamp
         return LiveStatusFrame(
             solar,

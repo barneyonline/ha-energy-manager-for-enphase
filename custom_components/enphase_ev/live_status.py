@@ -30,6 +30,7 @@ from .cloud_retry import live_status_retry_delay
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
+    from .local_meters import GatewayMeter
     from .local_inverters import LocalInverters
 
 LIVE_STATUS_FRESHNESS_S = 5
@@ -81,6 +82,8 @@ class LiveStatusRuntime:
         self._energy_listeners: set[Callable[[LiveStatusFrame | None, int], None]] = (
             set()
         )
+        self.local_meters: tuple[GatewayMeter, ...] = ()
+        self._meter_listeners: set[Callable[[], None]] = set()
         self._local_power: LiveStatusFrame | None = None
         self.local_relay: LocalRelay | None = None
         self.local_inverters: LocalInverters | None = None
@@ -250,24 +253,56 @@ class LiveStatusRuntime:
         self._energy_listeners.add(listener)
         return lambda: self._energy_listeners.discard(listener)
 
+    def _publish_meters(self) -> None:
+        for write in tuple(self._meter_listeners):
+            try:
+                write()
+            except ValueError:
+                _LOGGER.warning("A meter entity rejected its state update")
+
+    def subscribe_local_meters(
+        self, listener: Callable[[], None]
+    ) -> Callable[[], None]:
+        self._meter_listeners.add(listener)
+        return lambda: self._meter_listeners.discard(listener)
+
     def clear_local_power(self, *, publish: bool = True) -> None:
         """Release the local overlay and restore the next available source."""
         self._local_gateway = None
         self._update_local_power(None, publish=publish)
 
-    def set_local_power(self, serial: str, frame: LiveStatusFrame) -> None:
+    def set_local_power(
+        self,
+        serial: str,
+        frame: LiveStatusFrame | None,
+        meters: tuple[GatewayMeter, ...] = (),
+    ) -> None:
         self._local_gateway = serial
-        self._update_local_power(frame)
+        self._update_local_power(frame, meters)
 
     def _update_local_power(
-        self, frame: LiveStatusFrame | None, *, publish: bool = True
+        self,
+        frame: LiveStatusFrame | None,
+        meters: tuple[GatewayMeter, ...] = (),
+        *,
+        publish: bool = True,
     ) -> None:
         """Switch the complete set of site sensors together."""
-        if frame is self._local_power:
+        frame_changed = frame is not self._local_power
+        if not frame_changed and (
+            frame is not None or not (meters or self.local_meters)
+        ):
             return
+        self.local_meters = meters
         self._local_power = frame
         self._local_received_at = asyncio.get_running_loop().time()
         self._schedule_local_expiry()
+        if self._unloading_platforms:
+            self._deferred_fallback = True
+        else:
+            self._publish_meters()
+        if not frame_changed:
+            return
         for listener in tuple(self._energy_listeners):
             listener(frame, self.local_power_interval)
         if not publish or self._diagnostic_display_active:
@@ -519,6 +554,7 @@ class LiveStatusRuntime:
             if self._deferred_fallback:
                 self._publish()
                 self._unloading_platforms = False
+                self._publish_meters()
                 self._publish_chargers(self._charger_listeners)
             raise
         finally:

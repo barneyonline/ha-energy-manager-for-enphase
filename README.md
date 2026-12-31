@@ -237,6 +237,19 @@ report is missing, stale or older than Enlighten, the sensor falls back
 to the cloud. Available power, battery health and cycle counts continue
 to use Enlighten.
 
+The existing **Production Meter** and **Consumption Meter** diagnostics on
+IQ Gateway also use Local Gateway Access. Enable these optional entities
+to see meter health, status flags, last report time and phase configuration.
+The Consumption Meter measures net grid exchange. Its readings can differ
+from household consumption.
+
+Open the entity attributes and look for `source: local_gateway` and
+`phase_measurements`. Each valid channel shows voltage, current, frequency,
+active power, apparent power, reactive power and power factor. Inconsistent
+power factors show as unknown. Channel values can differ from site totals
+during load changes. If local readings fail or expire, the entities return
+to cloud status and local measurements disappear.
+
 With **Local gateway access** enabled, IQ Microinverters can also use local
 readings for individual and array power, Active Microinverters, Connectivity
 Status and Last Reported. The integration checks once a minute, including

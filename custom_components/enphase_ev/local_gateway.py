@@ -22,6 +22,7 @@ from .api_client import local_gateway_surface as surface
 from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
 from .local_battery_telemetry import INVENTORY
 from . import local_inverters
+from .local_meters import GatewayMeter, MeterFault
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
 from homeassistant.helpers.storage import Store
@@ -781,12 +782,18 @@ class LocalGateway:
                     resource="power",
                     on_failure=withdraw_power,
                 ) as read:
-                    frame = await reader.sample(
-                        read,
-                        inventory,
-                        started=started,
-                        refresh_inventory=refresh_inventory,
-                    )
+                    faults: tuple[GatewayMeter, ...] = ()
+                    try:
+                        frame = await reader.sample(
+                            read,
+                            inventory,
+                            started=started,
+                            refresh_inventory=refresh_inventory,
+                        )
+                    except MeterFault as fault:
+                        # Complete the final session guard before publishing faults.
+                        faults = fault.meters
+                        frame = None
             except (
                 OSError,
                 aiohttp.ClientError,
@@ -799,12 +806,16 @@ class LocalGateway:
                 if time.monotonic() < self._access_retry["power"]:
                     continue
             else:
-                if frame is not None:
+                if faults:
+                    reader.invalidate()
+                    self._power_status = "unavailable"
+                    display.set_local_power(scope.serial, None, faults)
+                elif frame is not None:
                     self._meter_gateway = scope.serial
                     self._meter_timestamp = reader.last_timestamp
                     self._power_status = "active"
                     self._power_success = int(frame.received_at.timestamp())
-                    display.set_local_power(scope.serial, frame)
+                    display.set_local_power(scope.serial, frame, reader.meter_samples)
             await display.wait_for_local_poll(started)
 
     async def read(self, serial: str, client: EnphaseEVClient) -> SiteLimit:
