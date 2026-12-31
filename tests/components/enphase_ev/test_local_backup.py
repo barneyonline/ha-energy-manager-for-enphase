@@ -13,6 +13,7 @@ from custom_components.enphase_ev.live_status import LiveStatusRuntime, LocalRel
 from custom_components.enphase_ev.local_battery_telemetry import (
     BatteryReading,
     GatewayBatteries,
+    StoredEnergy,
 )
 from custom_components.enphase_ev.sensor import EnphaseGridModeSensor
 
@@ -33,7 +34,7 @@ def relay(second, opened=True, **extra):
     return replace(LocalRelay.from_payload("A", data), received_at=at(second))
 
 
-def frame(second, watts=1000, epoch=1):
+def frame(second, watts=1000, epoch=1, *, available=8, reserved=2):
     now = at(second)
     members = {"a": BatteryReading(now, 80, None, watts)}
     return LiveStatusFrame(
@@ -44,7 +45,9 @@ def frame(second, watts=1000, epoch=1):
         80,
         now,
         gateway_energy=GatewayEnergy(now.timestamp(), epoch, None, None, None, "key"),
-        gateway_batteries=GatewayBatteries(members, 8, now, 2),
+        gateway_batteries=GatewayBatteries(
+            members, StoredEnergy(available, reserved, now)
+        ),
     )
 
 
@@ -201,18 +204,12 @@ async def test_local_runtime_smoothing_and_invalidation(enphase_active_backup):
     assert "backup_available_energy_kwh" not in sensor.extra_state_attributes
     runtime.set_local_power(
         "A",
-        replace(
-            frame(330),
-            gateway_batteries=replace(frame(330).gateway_batteries, reserved_kwh=None),
-        ),
+        frame(330, reserved=None),
     )
     assert "backup_reserved_energy_kwh" not in sensor.extra_state_attributes
     runtime.set_local_power(
         "A",
-        replace(
-            frame(360),
-            gateway_batteries=replace(frame(360).gateway_batteries, energy_kwh=None),
-        ),
+        frame(360, available=None),
     )
     assert sensor.extra_state_attributes["backup_load_w"] == 1200
     assert "backup_available_energy_kwh" not in sensor.extra_state_attributes

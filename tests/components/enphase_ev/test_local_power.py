@@ -384,8 +384,8 @@ async def test_inventory_latency_does_not_shift_energy_poll(
         sample = await reader.sample(
             read, BATTERY_SITE, started=start, refresh_inventory=refresh
         )
-        assert sample.gateway_batteries.energy_kwh == 2.55
-        assert sample.gateway_batteries.reserved_kwh == 2
+        assert sample.gateway_batteries.energy.available_kwh == 2.55
+        assert sample.gateway_batteries.energy.reserved_kwh == 2
         assert refresh.await_count == count
         assert sum(c.args == (AGGREGATE,) for c in read.await_args_list) == count
 

@@ -11,7 +11,11 @@ from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev import sensor
-from custom_components.enphase_ev.api_models import LiveStatusFrame
+from custom_components.enphase_ev.api_models import (
+    LiveStatusFrame,
+    LiveStatusPowerMatch,
+)
+from custom_components.enphase_ev.api_client.local_power import local_power_match
 from custom_components.enphase_ev.local_battery_telemetry import (
     BatteryInventory,
     BatteryPower,
@@ -135,7 +139,9 @@ async def test_local_battery_display(
     power = sensor.EnphaseBatteryAvailablePowerSensor(coord)
     health = sensor.EnphaseBatteryStorageHealthSensor(coord, "a")
     cycles = sensor.EnphaseBatteryStorageCycleCountSensor(coord, "a")
-    entities = [charge, status, energy, last, power, health, cycles]
+    coord._battery_aggregate_status = "normal"
+    overall = sensor.EnphaseBatteryOverallStatusSensor(coord)
+    entities = [charge, status, energy, last, power, health, cycles, overall]
     component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
     component._platforms["sensor"].config_entry = config_entry
     for idx, entity in enumerate(entities):
@@ -145,9 +151,39 @@ async def test_local_battery_display(
     cache = BatteryInventory()
     assert cache.begin_refresh(frozenset(records), 1)
     stamp = int(now.timestamp())
-    cache.accept(inventory(report("a", stamp - 15), report("b", stamp)))
+    cache.accept(
+        inventory(
+            dict(
+                report("a", stamp - 15),
+                temperature=24,
+                maxCellTemp=25,
+                dc_switch_off=False,
+                reported_enc_grid_state="grid-tied",
+                admin_state_str="ENCHG_STATE_READY",
+            ),
+            report("b", stamp),
+        )
+    )
+    cache.accept_status(
+        {
+            "inventory": {
+                "serial_nums": {
+                    "b": {"device_type": 13, "encharge_rated_power": 3840},
+                    "a": {
+                        "device_type": 13,
+                        "encharge_rated_power": 3200,
+                        "reported_grid_mode": "multimode-ongrid",
+                    },
+                    "c": {"device_type": 17},
+                }
+            }
+        }
+    )
+    cache.accept_scheduler(
+        {"Num_of_enc": 2, "Charge From Grid Allowed": True, "Force Discharge": False}
+    )
     sample = cache.sample(
-        measurements(28, 23), StoredEnergy(2.55, 2, datetime.now(UTC))
+        measurements(28, 23), StoredEnergy(2.55, 2, datetime.now(UTC), 100)
     )
     frame = LiveStatusFrame(
         1000, 278, 0, -722, 25, datetime.now(UTC), gateway_batteries=sample
@@ -161,6 +197,20 @@ async def test_local_battery_display(
     assert charge.native_value == 28
     assert status.native_value == "charging"
     assert energy.native_value == 2.55
+    attrs = hass.states.get(status.entity_id).attributes
+    assert attrs["temperature_c"] == 24 and attrs["max_cell_temperature_c"] == 25
+    assert attrs["dc_switch_off"] is False and attrs["rated_power_w"] == 3200
+    assert (
+        attrs["grid_state"] == "grid-tied"
+        and attrs["operating_mode"] == "multimode-ongrid"
+    )
+    assert attrs["admin_state"] == "ENCHG_STATE_READY"
+    assert hass.states.get(overall.entity_id).attributes["local_gateway"] == {
+        "rated_power_w": 7040,
+        "state_of_health_pct": 100,
+        "force_discharge": False,
+        "charge_from_grid_allowed": True,
+    }
     assert (
         hass.states.get(energy.entity_id).attributes["backup_reserved_energy_kwh"] == 2
     )
@@ -174,6 +224,7 @@ async def test_local_battery_display(
     )
     assert charge.native_value == 28
     assert energy.native_value == 2.6
+    assert "local_gateway" not in hass.states.get(overall.entity_id).attributes
     display.set_local_power("gateway", frame)
     assert last.native_value == now
     assert last.extra_state_attributes["latest_reported_device"]["serial_number"] == "b"
@@ -234,7 +285,13 @@ async def test_local_battery_display(
     update(reported_at=now - timedelta(minutes=31))
     assert energy.native_value == 2.6
     display.set_local_power(
-        "gateway", replace(frame, gateway_batteries=replace(sample, energy_kwh=None))
+        "gateway",
+        replace(
+            frame,
+            gateway_batteries=replace(
+                sample, energy=replace(sample.energy, available_kwh=None)
+            ),
+        ),
     )
     assert energy.native_value == 2.6
     display.clear_local_power()
@@ -245,3 +302,119 @@ async def test_local_battery_display(
     for entity in entities:
         await component.async_remove_entity(entity.entity_id)
     assert not display._energy_listeners
+    assert "temperature_c" not in status.extra_state_attributes
+
+
+def test_enphase_optional_diagnostics_invalid():
+    cache = BatteryInventory()
+    cache.begin_refresh(frozenset({"a"}), 1)
+    cache.accept(
+        inventory(
+            dict(
+                report("a", int(time.time())),
+                temperature=True,
+                maxCellTemp=255,
+                dc_switch_off=0,
+                reported_enc_grid_state="ENCHG_STATE_READY",
+                admin_state_str="grid-tied",
+            )
+        )
+    )
+    for items in [
+        None,
+        {"a": None},
+        {"b": {"device_type": 13}},
+        {
+            "a": {
+                "device_type": 13,
+                "encharge_rated_power": True,
+                "reported_grid_mode": "ENCHG_STATE_READY",
+            }
+        },
+    ]:
+        cache.accept_status({"inventory": {"serial_nums": items}})
+    cache.accept_scheduler({"Num_of_enc": True, "Force Discharge": True})
+    sample = cache.sample(
+        {"a": BatteryPower(1, 1)}, StoredEnergy(None, None, datetime.now(UTC))
+    )
+    assert not sample.diagnostics()
+    assert not sample.members["a"].diagnostics.attributes()
+
+
+async def test_enphase_local_power_match_fallback(coordinator_factory, freezer):
+    from custom_components.enphase_ev.live_status import LiveStatusRuntime
+
+    display = LiveStatusRuntime()
+    display.configure_fields(frozenset({"battery_charge_pct"}))
+    charge = sensor.EnphaseBatteryOverallChargeSensor(coordinator_factory())
+    charge._live_status = display
+    live = {
+        "issupported": True,
+        "status": False,
+        "running_PCU_count": 0,
+        "total_PCU_count": 12,
+    }
+
+    def parse(age=0, **changes):
+        return local_power_match(
+            {
+                "meters": {
+                    "last_update": time.time() - age,
+                    "IQPM status": dict(live, **changes),
+                }
+            },
+            5,
+        )
+
+    assert parse(10) is None and parse(-6) is None
+    for bad in [
+        {"issupported": False},
+        {"status": 1},
+        {"running_PCU_count": True},
+        {"running_PCU_count": 13},
+        {"total_PCU_count": 0},
+        {"total_PCU_count": 2**32},
+    ]:
+        assert parse(**bad) is None
+    match = parse()
+    assert match == LiveStatusPowerMatch(False, 0, 12)
+    frame = LiveStatusFrame(None, None, None, 0, 97, datetime.now(UTC))
+    updates = []
+    display.subscribe(
+        "battery_overall_charge",
+        lambda: updates.append(charge.extra_state_attributes),
+        lambda: None,
+    )
+    display.set_local_power("A", frame)
+    assert "power_match" not in updates[-1]
+    display._sample = frame
+    display._publish_mqtt_change()
+    assert "power_match_source" not in updates[-1]
+    display._sample = replace(frame, power_match=LiveStatusPowerMatch(True, 2, 12))
+    display._publish_mqtt_change()
+    assert updates[-1]["power_match_source"] == "mqtt_sample"
+    assert {"power_match", "power_match_source"} <= charge._unrecorded_attributes
+    assert updates[-1]["power_match"]["active_microinverters"] == 2
+    display.set_local_power("A", replace(frame, power_match=match))
+    assert updates[-1]["power_match"] == match.as_dict()
+    assert "power_match_source" not in updates[-1]
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    display.set_local_power("A", replace(frame, power_match=parse(9)))
+    display._set_live_power_active(True)
+    assert display._match_expiry.when() - loop.time() == pytest.approx(1, abs=0.1)
+    assert display._local_expiry.when() - loop.time() == pytest.approx(10, abs=0.1)
+    display._match_expiry.cancel()
+    display._expire_local_match()
+    assert updates[-1]["power_match_source"] == "mqtt_sample"
+    assert display.snapshot.battery_w == 0
+    display.set_local_power("A", replace(frame, power_match=match))
+    with display.defer_removal_fallback():
+        display._match_expiry.cancel()
+        display._expire_local_match()
+        assert display._deferred_fallback
+    display.set_local_power("A", frame)
+    display._clear_site_sample()
+    assert "power_match" not in updates[-1]
+    display.clear_local_power()

@@ -3827,7 +3827,8 @@ class EnphaseBatteryOverallChargeSensor(EnphaseLiveStatusSensor):
     _attr_native_unit_of_measurement = "%"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _unrecorded_attributes = EnphaseLiveStatusSensor._unrecorded_attributes | {
-        "power_match"
+        "power_match",
+        "power_match_source",
     }
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
@@ -3841,8 +3842,16 @@ class EnphaseBatteryOverallChargeSensor(EnphaseLiveStatusSensor):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         attributes = super().extra_state_attributes
-        if (frame := self._live_frame) is not None and frame.power_match is not None:
-            attributes["power_match"] = frame.power_match.as_dict()
+        if (frame := self._live_frame) is not None:
+            match = frame.power_match
+            if attributes.get("source") == "local_gateway" and match is None:
+                assert self._live_status is not None
+                if mqtt := self._live_status.mqtt_snapshot:
+                    match = mqtt.power_match
+                    if match is not None:
+                        attributes["power_match_source"] = self._live_status.mqtt_source
+            if match is not None:
+                attributes["power_match"] = match.as_dict()
         return attributes
 
     def _polled_available(self) -> bool:
@@ -3874,7 +3883,7 @@ class EnphaseBatteryOverallChargeSensor(EnphaseLiveStatusSensor):
         )
 
 
-class EnphaseBatteryOverallStatusSensor(_SiteBaseEntity):
+class EnphaseBatteryOverallStatusSensor(LocalBatterySensor):
     _uses_battery_reports = True
     _attr_translation_key = "battery_overall_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -3907,6 +3916,11 @@ class EnphaseBatteryOverallStatusSensor(_SiteBaseEntity):
     def extra_state_attributes(self) -> Any:
         summary = self._coord.battery_status_summary
         return {
+            **(
+                {"local_gateway": details}
+                if (sample := self._local_site()) and (details := sample.diagnostics())
+                else {}
+            ),
             "worst_storage_key": summary.get("worst_storage_key"),
             "worst_status": summary.get("worst_status"),
             "per_battery_status": summary.get("per_battery_status"),
@@ -4012,7 +4026,7 @@ class EnphaseBatteryAvailableEnergySensor(LocalBatterySensor):
 
     def _local_energy_sample(self) -> GatewayBatteries | None:
         sample = self._local_site()
-        return sample if sample and sample.energy_kwh is not None else None
+        return sample if sample and sample.energy.available_kwh is not None else None
 
     @property
     def available(self) -> bool:
@@ -4025,7 +4039,7 @@ class EnphaseBatteryAvailableEnergySensor(LocalBatterySensor):
     @property
     def native_value(self) -> Any:
         if sample := self._local_energy_sample():
-            return sample.energy_kwh
+            return sample.energy.available_kwh
         summary = self._coord.battery_status_summary
         value = summary.get("site_available_energy_kwh")
         if value is None:
@@ -4040,10 +4054,10 @@ class EnphaseBatteryAvailableEnergySensor(LocalBatterySensor):
         if sample := self._local_energy_sample():
             return {
                 "source": "local_gateway",
-                "sampled_at_utc": sample.energy_received_at.isoformat(),
+                "sampled_at_utc": sample.energy.received_at.isoformat(),
                 **(
-                    {"backup_reserved_energy_kwh": sample.reserved_kwh}
-                    if sample.reserved_kwh is not None
+                    {"backup_reserved_energy_kwh": sample.energy.reserved_kwh}
+                    if sample.energy.reserved_kwh is not None
                     else {}
                 ),
             }

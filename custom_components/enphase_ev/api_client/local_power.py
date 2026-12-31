@@ -11,7 +11,7 @@ import math
 import time
 from typing import Any
 
-from ..api_models import GatewayEnergy, LiveStatusFrame
+from ..api_models import GatewayEnergy, LiveStatusFrame, LiveStatusPowerMatch
 from ..local_battery_telemetry import (
     BATTERY_CACHE_SECONDS,
     BatteryInventory,
@@ -41,6 +41,33 @@ def _number(value: Any) -> float:
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError
     return float(value)
+
+
+def local_power_match(payload: Any, interval: int) -> LiveStatusPowerMatch | None:
+    """Use only a current supported PowerMatch report, including a real zero."""
+    try:
+        meters = payload["meters"]
+        stamp = meters["last_update"]
+        match = meters["IQPM status"]
+        enabled = match["status"]
+        running = match["running_PCU_count"]
+        total = match["total_PCU_count"]
+        supported = match["issupported"]
+    except (KeyError, TypeError):
+        return None
+    now = time.time()
+    if (
+        supported is True
+        and isinstance(enabled, bool)
+        and type(running) is int
+        and type(total) is int
+        and 0 <= running <= total
+        and 0 < total < 2**32
+        and valid_meter_number(stamp)
+        and stamp - 5 <= now < LiveStatusPowerMatch.gateway_deadline(stamp, interval)
+    ):
+        return LiveStatusPowerMatch(enabled, running, total, gateway_timestamp=stamp)
+    return None
 
 
 def _counter(row: dict[str, Any], key: str) -> float | None:
@@ -136,12 +163,18 @@ class PowerReader:
                     soc = _number(aggregate["agg_soc"])
                 if not 0 <= soc <= 100:
                     raise ValueError
+                health = aggregate.get("ENC_agg_soh")
                 self.charge = _CachedCharge(
                     round(soc),
                     StoredEnergy(
                         stored_energy_kwh(aggregate),
                         stored_energy_kwh(aggregate, "ENC_agg_backup_energy"),
                         datetime.now(UTC),
+                        (
+                            float(health)
+                            if valid_meter_number(health) and health <= 100
+                            else None
+                        ),
                     ),
                     now + BATTERY_CACHE_SECONDS,
                     batteries,

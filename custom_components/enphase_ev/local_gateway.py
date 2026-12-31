@@ -19,8 +19,13 @@ from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
 from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
 from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
-from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
-from .local_battery_telemetry import INVENTORY
+from .api_client.local_power import (
+    AGGREGATE,
+    PowerInventory,
+    PowerReader,
+    local_power_match,
+)
+from .local_battery_telemetry import INVENTORY, STATUS, SCHEDULER
 from . import local_controller, local_health, local_inverters
 from .local_meters import GatewayMeter, MeterFault
 from .local_reserve import ReserveReading
@@ -39,7 +44,15 @@ _INVENTORY_TIMEOUT = 1.0
 
 type _InverterResource = Literal["inverter_power", "inverter_inventory"]
 type _OptionalResource = Literal[
-    "power", "grid", "reserve", "inventory", "contacts", "health", "mqtt"
+    "power",
+    "grid",
+    "reserve",
+    "inventory",
+    "contacts",
+    "health",
+    "mqtt",
+    "battery_status",
+    "battery_flags",
 ] | _InverterResource
 
 if TYPE_CHECKING:
@@ -97,6 +110,8 @@ class LocalGateway:
         self._access_retry: dict[_OptionalResource, float] = {
             "power": 0.0,
             "inventory": 0.0,
+            "battery_status": 0.0,
+            "battery_flags": 0.0,
             "grid": 0.0,
             "contacts": 0.0,
             "health": 0.0,
@@ -911,20 +926,46 @@ class LocalGateway:
                 ):
                     raise ValueError
 
+            cutoff = started + _OPTIONAL_READ_TIMEOUT - _PUBLICATION_ALLOWANCE
+
+            def read_budget(resource: _OptionalResource, maximum: float) -> float:
+                """Respect the resource cooldown and leave time to publish meter data."""
+                if self._access_delay(resource) > 0:
+                    return 0.0
+                return min(maximum, cutoff - asyncio.get_running_loop().time())
+
+            async def diagnostic(resource: _OptionalResource, path: str) -> object:
+                remaining = read_budget(resource, 0.75)
+                if remaining <= 0:
+                    return None
+                try:
+                    async with (
+                        asyncio.timeout(remaining),
+                        self._optional_reader(
+                            client, owner, authorize, resource=resource
+                        ) as fetch,
+                    ):
+                        return await fetch(path)
+                except (OSError, aiohttp.ClientError, ValueError):
+                    return None
+
             async def refresh_inventory() -> None:
-                # Meter reads have priority. Leave time for authorization and
-                # publication within the enclosing four-second power budget.
-                cutoff = started + _OPTIONAL_READ_TIMEOUT - _PUBLICATION_ALLOWANCE
-                remaining = cutoff - asyncio.get_running_loop().time()
-                if remaining <= 0 or self._access_delay("inventory") > 0:
+                remaining = read_budget("inventory", _INVENTORY_TIMEOUT)
+                if remaining <= 0:
                     return
                 try:
                     report, self._controller_cache = await self._read_inventory(
-                        client, owner, authorize, min(_INVENTORY_TIMEOUT, remaining)
+                        client, owner, authorize, remaining
                     )
                     reader.battery_inventory.accept(report)
                 except (OSError, aiohttp.ClientError, ValueError):
                     return
+                reader.battery_inventory.accept_status(
+                    await diagnostic("battery_status", STATUS)
+                )
+                reader.battery_inventory.accept_scheduler(
+                    await diagnostic("battery_flags", SCHEDULER)
+                )
 
             try:
                 async with self._optional_reader(
@@ -942,6 +983,14 @@ class LocalGateway:
                             started=started,
                             refresh_inventory=refresh_inventory,
                         )
+                        if frame is not None and frame.battery_w is not None:
+                            live = await diagnostic("mqtt", local_health.LIVE)
+                            frame = replace(
+                                frame,
+                                power_match=local_power_match(
+                                    live, display.local_power_interval
+                                ),
+                            )
                     except MeterFault as fault:
                         # Complete the final session guard before publishing faults.
                         faults = fault.meters

@@ -756,6 +756,21 @@ responses with Retry-After can pause all gateway reads.
   from every included member and show the latest device report in the
   diagnostic. A newer cloud report takes precedence for the affected sensor.
   A failed or expired power frame withdraws the local measurements.
+- Battery Status adds optional temperatures, DC switch state and recognized
+  grid and administrative states from that report. Read `/ivp/ensemble/status`
+  and `/ivp/sc/sched` with the 30-second inventory refresh. Require the same
+  serial set for type 13 battery rows and a complete set of positive ratings
+  before summing watts. Scheduler flags require a matching battery count and
+  explicit booleans. Battery Overall Status keeps its cloud state and adds
+  these site diagnostics alongside `ENC_agg_soh` from the controller.
+- Battery Overall Charge checks `meters["IQPM status"]` in
+  `/ivp/livedata/status` on each successful local battery power sample.
+  Require a supported report less than two polling intervals old with
+  consistent running and total counts. A fresh MQTT frame can supply
+  missing PowerMatch information while local charge stays selected.
+  Each additional GET has a 750 ms ceiling within the existing power
+  deadline. Permission cooldowns are scoped by resource, sharing the
+  live data cooldown with gateway connectivity.
 - These readings only update the existing sensors. Controls, individual
   health, cycle counts and available power keep their existing inputs.
 

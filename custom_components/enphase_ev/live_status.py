@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from types import MappingProxyType
@@ -116,6 +117,7 @@ class LiveStatusRuntime:
         self._local_gateway: str | None = None
         self._local_expiry: asyncio.TimerHandle | None = None
         self._local_received_at = 0.0
+        self._match_expiry: asyncio.TimerHandle | None = None
         self._local_interval_changed = asyncio.Event()
         self._sample: LiveStatusFrame | None = None
         self._sample_gateway: str | None = None
@@ -171,7 +173,7 @@ class LiveStatusRuntime:
 
     @property
     def mqtt_snapshot(self) -> LiveStatusFrame | None:
-        """Local watts carry no MQTT relay, profile or PowerMatch evidence."""
+        """Keep MQTT evidence separate from local display telemetry."""
         return self._snapshot or self._sample
 
     @property
@@ -223,6 +225,31 @@ class LiveStatusRuntime:
             self._local_expiry = self._local_expiry_timer(
                 self._local_received_at, self.clear_local_power
             )
+
+        if self._match_expiry is not None:
+            self._match_expiry.cancel()
+            self._match_expiry = None
+        match = self._local_power.power_match if self._local_power else None
+        if match and match.gateway_timestamp is not None:
+            remaining = (
+                match.gateway_deadline(
+                    match.gateway_timestamp, self.local_power_interval
+                )
+                - time.time()
+            )
+            self._match_expiry = asyncio.get_running_loop().call_later(
+                remaining, self._expire_local_match
+            )
+
+    def _expire_local_match(self) -> None:
+        """Withdraw only PowerMatch, preserving the independent meter deadline."""
+        self._match_expiry = None
+        assert self._local_power is not None
+        self._local_power = replace(self._local_power, power_match=None)
+        if self._unloading_platforms:
+            self._deferred_fallback = True
+        else:
+            self._publish_charge()
 
     def _set_live_power_active(self, active: bool) -> None:
         self._live_power_active = active
@@ -1190,8 +1217,14 @@ class LiveStatusRuntime:
         self._next_display_update = now + _DISPLAY_UPDATE_INTERVAL_S
         self._publish_mqtt_change()
 
+    def _publish_charge(self) -> None:
+        if charge := self._listeners.get("battery_overall_charge"):
+            charge.write_state()
+
     def _publish_mqtt_change(self) -> None:
         if self.source == "local_gateway":
+            # Overall charge may still display PowerMatch from a fresh MQTT sample.
+            self._publish_charge()
             self._publish_modes()
         else:
             self._publish()
