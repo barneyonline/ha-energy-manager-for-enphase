@@ -231,6 +231,36 @@ Enable **Local gateway access** and **Local battery control (experimental)**
 on a site with an IQ System Controller. Use **System Profile** to release early.
 Home Assistant runs the timer, so connectivity loss can delay release.
 
+### Local grid and backup monitoring
+
+With **Local gateway access** and a supported IQ System Controller, open
+**Grid Mode** to see the mains relay, its commanded position and the reported
+battery and solar modes. The relay updates every 30 seconds, or every 5 seconds
+during Live Power. An open relay immediately shows **Off Grid**. Check
+`backup_status` before treating that change as a backup event.
+
+- `unconfirmed` means the relay opened and the integration is waiting for
+  repeated readings and a matching off-grid operating mode.
+- `active` adds the first observed time, elapsed seconds and `off_grid_cause`.
+  The cause stays `unknown` without supporting evidence. A fresh Enlighten
+  outage report can confirm `utility_outage`. A recent Home Assistant disconnect
+  command, an open commanded position and a fresh negative outage report
+  together indicate `user_commanded`.
+- `confirming_reconnection` means the relay has closed once. A second closed
+  reading returns the status to `on_grid` and records the observed duration.
+
+During backup, fresh local readings show solar output, home load, battery
+discharge and stored energy. **Battery Available Energy** also shows the
+reserved energy when reported. `estimated_backup_minutes` projects time to
+empty from recent net battery discharge. It includes energy reserved for
+backup. Changing loads, sunlight, shutdown limits and losses affect actual
+runtime. The estimate disappears when discharge is low or readings expire.
+
+**Backup History** adds completed local intervals while the integration is
+loaded. Overlapping Enlighten records take priority. The calendar still
+requires current cloud history for recent queries. During a cloud outage,
+check **Grid Mode** for the latest local reconnection and duration.
+
 ### Local power monitoring
 
 Enable **Configure → Features → Advanced Features → Local gateway access**

@@ -77,6 +77,7 @@ from .export_limit_runtime import ExportLimitRuntime
 from .grid_profile_runtime import GridProfileRuntime
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .live_status import LiveStatusRuntime
+from .local_health import feed_for
 from .directional_battery_energy import has_directional_battery_entities
 from .energy import EnergyManager
 from .directional_battery_power import (
@@ -4040,6 +4041,11 @@ class EnphaseBatteryAvailableEnergySensor(LocalBatterySensor):
             return {
                 "source": "local_gateway",
                 "sampled_at_utc": sample.energy_received_at.isoformat(),
+                **(
+                    {"backup_reserved_energy_kwh": sample.reserved_kwh}
+                    if sample.reserved_kwh is not None
+                    else {}
+                ),
             }
         sampled_at = self._coord.battery_charge_poll_received_at
         return {
@@ -4281,6 +4287,14 @@ class EnphaseBatteryModeSensor(_LiveModeSensor):
 
 class EnphaseGridModeSensor(_LiveModeSensor):
     _attr_translation_key = "grid_mode"
+    _unrecorded_attributes = _LiveModeSensor._unrecorded_attributes | {
+        "backup_duration_seconds",
+        "backup_solar_w",
+        "backup_load_w",
+        "backup_battery_discharge_w",
+        "backup_available_energy_kwh",
+        "estimated_backup_minutes",
+    }
 
     def __init__(self, coord: EnphaseCoordinator) -> None:
         super().__init__(coord, "grid_mode", "Grid Mode", type_key="enpower")
@@ -4312,6 +4326,14 @@ class EnphaseGridModeSensor(_LiveModeSensor):
         ):
             return observation[0]
         mode = getattr(self._coord, "grid_mode", None)
+        # The reconnect UI can be offered even with closed mains.
+        if (
+            feed_for(self._coord)
+            and mode == "off_grid"
+            and self._coord.grid_mode_source == "grid_outage_context"
+            and self._coord.grid_outage_is_grid_outage is not True
+        ):
+            return "unknown"
         if mode in {"on_grid", "off_grid", "unknown"}:
             return mode
         return "unknown"
@@ -4343,6 +4365,8 @@ class EnphaseGridModeSensor(_LiveModeSensor):
             and (observation := self._live_status.displayed_grid_mode) is not None
         ):
             _, source, reading = observation
+            if (relay := self._live_status.local_relay) is not None:
+                attributes.update(self._live_status.backup.attributes(relay))
             states = [
                 value for value in raw_states if not value.startswith("grid_relay:")
             ]

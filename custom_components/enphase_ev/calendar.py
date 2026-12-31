@@ -14,6 +14,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .availability import expired, family_deadline
+from .local_health import feed_for, matches_gateway
+from .local_backup import BackupInterval
 from .const import (
     DEFAULT_VPP_EVENTS_ENABLED,
     DOMAIN,
@@ -318,6 +320,14 @@ class BackupHistoryCalendarEntity(
             manufacturer="Enphase",
         )
 
+    def _local_intervals(self) -> tuple[BackupInterval, ...]:
+        runtime = self._coord.live_status_runtime
+        if runtime and feed_for(self._coord):
+            monitor = runtime.backup
+            if monitor.serial and matches_gateway(self._coord, monitor.serial):
+                return tuple(monitor.history)
+        return ()
+
     def _iter_history_events(self) -> list[tuple[datetime, datetime]]:
         events: list[tuple[datetime, datetime]] = []
         for item in self._coord.battery_backup_history_events:
@@ -332,7 +342,14 @@ class BackupHistoryCalendarEntity(
             if end <= start:
                 continue
             events.append((start, end))
-        return events
+        # The gateway observes transitions between polls. Prefer any overlapping
+        # Enlighten interval, which can arrive after the local reconnection.
+        for observed in self._local_intervals():
+            if not any(
+                start < observed.end and end > observed.start for start, end in events
+            ):
+                events.append((observed.start, observed.end))
+        return sorted(events)
 
     def _to_calendar_event(self, start: datetime, end: datetime) -> CalendarEvent:
         summary: str | None = None

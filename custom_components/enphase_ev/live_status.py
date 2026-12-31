@@ -26,8 +26,13 @@ from .api_models import (
     LiveStatusObservation,
 )
 from .local_health import HealthFeed
+from .local_backup import BackupMonitor
 from .live_status_observer import FrameObserver, observe_frames
-from .battery_grid_helpers import normalize_grid_mode_status_value, local_grid_relay
+from .battery_grid_helpers import (
+    normalize_grid_mode_status_value,
+    local_grid_relay,
+    RelayDetails,
+)
 from .cloud_retry import live_status_retry_delay
 
 if TYPE_CHECKING:
@@ -70,12 +75,18 @@ class LocalRelay:
     grid_relay: str
     received_at: datetime
     der_states: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+    details: RelayDetails = field(default_factory=RelayDetails)
 
     @classmethod
     def from_payload(cls, serial: str, payload: object) -> LocalRelay:
-        mode, token, states = local_grid_relay(payload)
+        mode, token, states, details = local_grid_relay(payload)
         return cls(
-            serial, mode, token, datetime.now(timezone.utc), MappingProxyType(states)
+            serial,
+            mode,
+            token,
+            datetime.now(timezone.utc),
+            MappingProxyType(states),
+            details,
         )
 
 
@@ -92,6 +103,7 @@ class LiveStatusRuntime:
         self._meter_listeners: set[Callable[[], None]] = set()
         self._local_power: LiveStatusFrame | None = None
         self.local_relay: LocalRelay | None = None
+        self.backup = BackupMonitor(self._publish_relay_change)
         self._controller_expiry: asyncio.TimerHandle | None = None
         self.local_controller: Controller | None = None
         self.local_contacts: Mapping[str, Mapping[str, object]] = MappingProxyType({})
@@ -216,7 +228,16 @@ class LiveStatusRuntime:
         self._live_power_active = active
         self._local_interval_changed.set()
         self._schedule_local_expiry()
-        if self.local_relay is not None:
+        if active and self.backup.start is not None and self._relay_expiry is not None:
+            # A successful ordinary poll may already be older than two live
+            # intervals. Give the live reader time without extending its old deadline.
+            loop = asyncio.get_running_loop()
+            until = min(
+                self._relay_expiry.when(), loop.time() + 2 * self.local_power_interval
+            )
+            self._relay_expiry.cancel()
+            self._relay_expiry = loop.call_at(until, self.clear_local_relay)
+        elif self.local_relay is not None:
             self._schedule_relay_expiry()
 
     def _schedule_relay_expiry(self) -> None:
@@ -273,6 +294,7 @@ class LiveStatusRuntime:
 
     def set_local_relay(self, reading: LocalRelay) -> None:
         """Publish the validated contact independently of power availability."""
+        self.backup.observe(reading)
         self.local_relay = reading
         self._relay_received_at = asyncio.get_running_loop().time()
         self._schedule_relay_expiry()
@@ -289,6 +311,7 @@ class LiveStatusRuntime:
             self._relay_expiry.cancel()
             self._relay_expiry = None
             self.local_relay = None
+            self.backup.reset()
             self._clear_controller()
             if publish:
                 self._publish_relay_change()
@@ -356,6 +379,10 @@ class LiveStatusRuntime:
             return
         self.local_meters = meters
         self._local_power = frame
+        if self.backup.active:
+            self.backup.sample(self._local_gateway, frame, self.local_power_interval)
+            if publish:
+                self._publish_relay_change()
         self._local_received_at = asyncio.get_running_loop().time()
         self._schedule_local_expiry()
         if self._unloading_platforms:
@@ -664,6 +691,7 @@ class LiveStatusRuntime:
         """Discard readings from a gateway that is no longer selected."""
         if (
             self.local_relay
+            or self.backup.history
             or self.gateway_health.firmware
             or self.gateway_health.sample
             or self.local_inverters
@@ -673,6 +701,7 @@ class LiveStatusRuntime:
             or self._capture_gateway
         ):
             serial = read_gateway()
+            self.backup.select(serial)
             if (
                 self.gateway_health.sample
                 and self.gateway_health.sample.serial != serial

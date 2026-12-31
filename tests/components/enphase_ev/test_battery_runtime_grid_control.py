@@ -236,8 +236,14 @@ async def test_refresh_grid_control_check_wraps_non_dict_redaction(
 @pytest.mark.asyncio
 async def test_refresh_grid_outage_context_caches_and_redacts(
     coordinator_factory,
+    config_entry,
+    bind_loaded_enphase_entry,
 ) -> None:
     coord = coordinator_factory()
+    bind_loaded_enphase_entry(coord)
+    coord.config_entry = config_entry
+    monitor = coord.live_status_runtime.backup
+    monitor.start = dt_util.utcnow() - timedelta(seconds=5)
     coord.client.off_grid_due_to_grid_outage = AsyncMock(
         return_value={
             "is_grid_outage": True,
@@ -254,6 +260,7 @@ async def test_refresh_grid_outage_context_caches_and_redacts(
     assert coord.grid_outage_is_grid_outage is True
     assert coord.grid_mode == "off_grid"
     assert coord._grid_outage_context_payload is not None  # noqa: SLF001
+    assert monitor.cause == "utility_outage"
     assert coord._grid_outage_context_payload["token"] == "[redacted]"  # noqa: SLF001
 
     coord._grid_outage_context_cache_until = time.monotonic() + 300  # noqa: SLF001
@@ -1256,8 +1263,12 @@ async def test_async_request_grid_toggle_otp_client_paths(coordinator_factory) -
 @pytest.mark.asyncio
 async def test_async_set_grid_mode_success_logs_and_refreshes(
     coordinator_factory,
+    config_entry,
+    bind_loaded_enphase_entry,
 ) -> None:
     coord = coordinator_factory()
+    bind_loaded_enphase_entry(coord)
+    coord.config_entry = config_entry
     coord.battery_runtime.parse_grid_control_check_payload(  # noqa: SLF001
         {
             "disableGridControl": False,
@@ -1283,6 +1294,7 @@ async def test_async_set_grid_mode_success_logs_and_refreshes(
 
     await coord.battery_runtime.async_set_grid_mode("off_grid", "1234")
 
+    assert coord.live_status_runtime.backup.requested_at is not None
     coord.client.validate_grid_toggle_otp.assert_awaited_once_with("1234")
     coord.client.set_grid_state.assert_awaited_once_with("122447007044", 1)
     coord.client.log_grid_change.assert_awaited_once_with(

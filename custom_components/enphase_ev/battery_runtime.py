@@ -52,6 +52,8 @@ from .battery_schedule_editor import (
     battery_schedule_timezone,
 )
 from .battery_grid_helpers import (
+    accepted_grid_command,
+    outage_evidence,
     grid_relay_candidates,
     normalize_grid_mode_status_value,
 )
@@ -7142,6 +7144,7 @@ class BatteryRuntime:
             state._grid_outage_has_battery = None
             state._grid_outage_is_sunlight_backup = None
             return
+        checked = dt_util.utcnow()
         try:
             payload = await fetcher()
         except Exception as err:  # noqa: BLE001
@@ -7170,6 +7173,8 @@ class BatteryRuntime:
         else:
             state._grid_outage_context_payload = {"value": redacted_payload}
         self.parse_grid_outage_context_payload(payload)
+        if (display := coord.live_status_runtime) is not None:
+            display.backup.record_context(checked, outage_evidence(payload))
         state._grid_outage_context_failures = 0
         state._grid_outage_context_last_success_mono = now
         ttl = GRID_OUTAGE_FALLBACK_TTL
@@ -9290,8 +9295,9 @@ class BatteryRuntime:
         if not callable(setter):
             self.raise_grid_validation("grid_control_unavailable")
         assert callable(setter)
+        requested = dt_util.utcnow()
         try:
-            await setter(envoy_serial, grid_state)
+            response = await setter(envoy_serial, grid_state)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning(
                 "Grid mode set request failed for site %s: %s",
@@ -9303,6 +9309,11 @@ class BatteryRuntime:
                 ),
             )
             self.raise_grid_validation("grid_control_unavailable")
+
+        if (display := coord.live_status_runtime) is not None and accepted_grid_command(
+            response
+        ):
+            display.backup.command(envoy_serial, normalized_mode, requested)
 
         old_state = (
             "OPER_RELAY_OFFGRID_READY_FOR_RESYNC_CMD"

@@ -594,8 +594,36 @@ The sensor maps `closed` to `on_grid` and `open` to `off_grid`, preserves the
 existing relay attribute format and reports `source: local_gateway`.
 Failures, unknown values, gateway changes or two missed intervals withdraw the
 reading and restore the existing MQTT and cloud selection. A relay access
-denial has its own cooldown. Outage context, grid commands and confirmation
-continue to use their existing sources.
+denial has its own cooldown. Grid commands and confirmation retain their
+existing sources. With local access enabled, the Grid Mode display ignores
+an unsupported off-grid inference from the cloud reconnect button alone.
+
+The entry's backup monitor uses existing relay and power polls. It needs
+at least two open samples with an explicit battery or solar multimode off-grid
+indication on the second or a later sample. Missing mode fields preserve
+continuous open observations. A conflicting on-grid mode discards them.
+Two consecutive closed samples complete the interval at the first closure.
+Starting Live Power during an interval allows two live polls for the next
+relay read, capped by the original deadline. Expiry or a failed relay poll
+discards the incomplete interval. This avoids bridging observation gaps
+during gateway restarts. Observed timestamps are bounded by polling cadence
+and may miss short events or the beginning of an ongoing event.
+
+Only an outage context checked during the observed interval can classify a
+utility outage. An accepted Home Assistant off-grid command within the two
+minutes before opening also needs an open administrative contact and a
+negative in-interval outage check to attribute user intent. A positive
+outage report takes precedence. Grid commands and the reconnect UI alone
+cannot confirm a transition. The calendar merges up to 64 completed local
+intervals for the current verified gateway with existing cloud history.
+Unmatched local intervals are in memory only.
+
+While islanded, meter timestamps must be at or after the opening, grid
+exchange within 50 W of zero and battery reports current. The estimate uses
+the reported stored Wh divided by mean discharge over up to 120 seconds.
+It requires at least 30 seconds of observations and both current and average
+discharge of at least 50 W. A power gap or meter epoch change resets smoothing.
+These diagnostics never authorize controls or confirm a requested change.
 
 ### Local gateway health
 

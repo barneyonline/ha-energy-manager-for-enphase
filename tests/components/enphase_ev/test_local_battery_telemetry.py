@@ -15,7 +15,8 @@ from custom_components.enphase_ev.api_models import LiveStatusFrame
 from custom_components.enphase_ev.local_battery_telemetry import (
     BatteryInventory,
     BatteryPower,
-    available_kwh,
+    StoredEnergy,
+    stored_energy_kwh,
 )
 
 
@@ -56,21 +57,34 @@ def test_inventory_validation():
     ):
         with pytest.raises(ValueError):
             cache.accept(bad)
-    assert cache.sample(measurements(28, 23), 2.55, datetime.now(UTC)) is None
+    assert (
+        cache.sample(measurements(28, 23), StoredEnergy(2.55, None, datetime.now(UTC)))
+        is None
+    )
     cache.accept(inventory(a, report("b", now, None)))
     assert not cache.begin_refresh(roster, 1)
-    assert cache.sample({}, None, datetime.now(UTC)) is None
-    sample = cache.sample(measurements(True, 101), None, datetime.now(UTC))
+    assert cache.sample({}, StoredEnergy(None, None, datetime.now(UTC))) is None
+    sample = cache.sample(
+        measurements(True, 101), StoredEnergy(None, None, datetime.now(UTC))
+    )
     assert sample.members["a"].charge_pct is None
     assert sample.members["b"].charge_pct is None
     assert sample.members["b"].led is None
     assert cache.begin_refresh(roster, 31)
-    assert cache.sample(measurements(28, 23), 2.55, datetime.now(UTC)) is None
-    assert available_kwh({"Max_energy": 10000, "ENC_agg_avail_energy": 2550}) == 2.55
-    assert available_kwh({"Max_energy": 10000, "ENC_agg_avail_energy": 0}) == 0
+    assert (
+        cache.sample(measurements(28, 23), StoredEnergy(2.55, None, datetime.now(UTC)))
+        is None
+    )
+    assert (
+        stored_energy_kwh({"Max_energy": 10000, "ENC_agg_avail_energy": 2550}) == 2.55
+    )
+    assert stored_energy_kwh({"Max_energy": 10000, "ENC_agg_avail_energy": 0}) == 0
     for bad in (-1, True, None, 10001):
-        assert available_kwh({"Max_energy": 10000, "ENC_agg_avail_energy": bad}) is None
-    assert available_kwh({"Max_energy": 0, "ENC_agg_avail_energy": 0}) is None
+        assert (
+            stored_energy_kwh({"Max_energy": 10000, "ENC_agg_avail_energy": bad})
+            is None
+        )
+    assert stored_energy_kwh({"Max_energy": 0, "ENC_agg_avail_energy": 0}) is None
 
 
 async def test_local_battery_display(
@@ -132,7 +146,9 @@ async def test_local_battery_display(
     assert cache.begin_refresh(frozenset(records), 1)
     stamp = int(now.timestamp())
     cache.accept(inventory(report("a", stamp - 15), report("b", stamp)))
-    sample = cache.sample(measurements(28, 23), 2.55, datetime.now(UTC))
+    sample = cache.sample(
+        measurements(28, 23), StoredEnergy(2.55, 2, datetime.now(UTC))
+    )
     frame = LiveStatusFrame(
         1000, 278, 0, -722, 25, datetime.now(UTC), gateway_batteries=sample
     )
@@ -145,6 +161,9 @@ async def test_local_battery_display(
     assert charge.native_value == 28
     assert status.native_value == "charging"
     assert energy.native_value == 2.55
+    assert (
+        hass.states.get(energy.entity_id).attributes["backup_reserved_energy_kwh"] == 2
+    )
     older_b = replace(sample.members["b"], reported_at=now - timedelta(minutes=31))
     display.set_local_power(
         "gateway",
