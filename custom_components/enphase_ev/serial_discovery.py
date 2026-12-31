@@ -1,9 +1,15 @@
-"""Authoritative active serial discovery helpers for registry cleanup."""
+"""Serial discovery for monitoring and authoritative registry cleanup."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .const import OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
 from .device_types import normalize_type_key
 from .state_models import BatteryStorageDiscoverySnapshot
+
+if TYPE_CHECKING:
+    from .coordinator import EnphaseCoordinator
 
 
 def inventory_type_available_for_cleanup(coord: object, type_key: str) -> bool | None:
@@ -138,6 +144,24 @@ def active_battery_serials_for_cleanup(coord: object) -> set[str] | None:
     if not discovery.roster_authoritative or discovery.confirmed_serials is None:
         return None
     return set(discovery.confirmed_serials)
+
+
+def monitored_inverters(coord: EnphaseCoordinator) -> frozenset[str]:
+    """Use restored membership for power only, never for cleanup or energy."""
+    # Site-only entries forward sensors before the first settings poll.
+    # Register the paired roster now. Measurements still need fresh evidence.
+    entry = getattr(coord, "config_entry", None)
+    if not (
+        entry
+        and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+        and entry.options.get(OPT_LOCAL_GATEWAY_PIN)
+        and coord.include_inverters
+    ):
+        return frozenset()
+    view = coord.inventory_view
+    if not view.monitor_gateway_serial():
+        return frozenset()
+    return view.inverter_roster()
 
 
 def inverter_inventory_authority(coord: object) -> bool | None:

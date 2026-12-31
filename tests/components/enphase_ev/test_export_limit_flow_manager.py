@@ -186,6 +186,9 @@ async def test_local_gateway_switch(hass, config_entry):
     from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_PIN
 
     flows = hass.config_entries.options
+    from custom_components.enphase_ev.local_recovery import recovery_store
+
+    store = recovery_store(hass, config_entry.entry_id)
     for enabled in (True, False):
         result = await flows.async_init(config_entry.entry_id)
         form = await flows.async_configure(
@@ -208,3 +211,5 @@ async def test_local_gateway_switch(hass, config_entry):
                 config_entry,
                 options={**config_entry.options, OPT_LOCAL_GATEWAY_PIN: "ab" * 32},
             )
+            await store.async_save({"sealed": "previous"})
+    assert not await recovery_store(hass, config_entry.entry_id).async_load()

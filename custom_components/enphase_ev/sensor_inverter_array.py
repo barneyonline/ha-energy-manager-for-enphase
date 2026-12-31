@@ -18,15 +18,18 @@ from .coordinator import EnphaseCoordinator
 from .runtime_data import EnphaseConfigEntry
 from .inverter_power import InverterPower
 from .sensor_inverter import InverterSensor
-from .serial_discovery import inverter_inventory_authority
+from .serial_discovery import inverter_inventory_authority, monitored_inverters
 from .runtime_helpers import inventory_type_available
 
 
-def array_members(coord: EnphaseCoordinator) -> Mapping[str, tuple[str, ...]]:
-    """Expose cached membership only while inverter inventory is authoritative."""
-    if not inverter_inventory_authority(coord):
-        return {}
-    return coord.inverter_array_members()
+def array_members(
+    coord: EnphaseCoordinator, *, power: bool = False
+) -> Mapping[str, tuple[str, ...]]:
+    """Require authoritative inventory unless displaying local power."""
+    authority = inverter_inventory_authority(coord)
+    if authority or (authority is None and power and monitored_inverters(coord)):
+        return coord.inverter_array_members()
+    return {}
 
 
 def _key(name: str, power: bool) -> str:
@@ -65,7 +68,7 @@ class EnphaseInverterArraySensor(InverterSensor):
         self._attr_suggested_display_precision = 1 if power else 3
 
     def _members(self) -> tuple[str, ...]:
-        return array_members(self._coord).get(self._array_name, ())
+        return array_members(self._coord, power=self._power).get(self._array_name, ())
 
     def _observations(self, members: tuple[str, ...]) -> tuple[dict[str, object], ...]:
         return tuple(self._coord.inverter_data(sn) or {} for sn in members)
@@ -145,20 +148,23 @@ def setup_array_sensors(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Discover arrays independently of individual inverter entities."""
-    known: set[str] = set()
+    known: set[tuple[str, bool]] = set()
 
     @callback
     def discover() -> None:
-        names = set(array_members(coord)) - known
-        if names:
+        additions = {
+            (name, power)
+            for power in (False, True)
+            for name in array_members(coord, power=power)
+        } - known
+        if additions:
             async_add_entities(
                 [
                     EnphaseInverterArraySensor(coord, name, power=power)
-                    for name in sorted(names)
-                    for power in (False, True)
+                    for name, power in sorted(additions)
                 ]
             )
-            known.update(names)
+            known.update(additions)
 
     # Names and membership can change without changing the inverter serial list.
     entry.async_on_unload(coord.async_add_listener(discover))

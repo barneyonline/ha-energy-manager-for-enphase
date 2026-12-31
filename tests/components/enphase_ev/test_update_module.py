@@ -2101,10 +2101,7 @@ async def test_gateway_health_version(hass, monkeypatch):
     coord = DummyCoordinator()
     coord.live_status_runtime = LiveStatusRuntime()
     coord.config_entry = SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True})
-    coord.inventory_view.verified_primary_gateway_identity = lambda **kwargs: (
-        "A",
-        False,
-    )
+    coord.inventory_view.matches_monitor = lambda serial: serial == "A"
     manager = DummyCatalogManager(_catalog_payload())
     history = MagicMock()
     history.record_installed_version.return_value = []

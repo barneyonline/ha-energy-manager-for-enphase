@@ -34,6 +34,7 @@ from .parsing_helpers import envoy_serial_claims
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
 from .scalar_helpers import coerce_optional_bool as _gateway_optional_bool
 from .availability import deadline, expired
+from .export_limit_runtime import ExportLimitRuntime, monitoring_only
 from .local_health import current_health, feed_for
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_common import _title_case_status
@@ -1090,9 +1091,8 @@ class EnphaseSystemControllerInventorySensor(_ControllerDiagnostic):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return _gateway_system_controller_member(self._coord) is not None
+        member, reading = self._controller_snapshot()
+        return reading is not None or (member is not None and super().available)
 
     @property
     def native_value(self) -> Any:
@@ -1216,9 +1216,8 @@ class EnphaseDryContactsInventorySensor(_ControllerDiagnostic):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return bool(self._members())
+        snapshot = self._snapshot()
+        return bool(snapshot.local) or (bool(snapshot.members) and super().available)
 
     @property
     def native_value(self) -> Any:
@@ -1517,9 +1516,8 @@ class _EnphaseGatewayMeterSensor(_SiteBaseEntity):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return self._member() is not None
+        member, meter = self._snapshot()
+        return meter is not None or (member is not None and super().available)
 
     @property
     def native_value(self) -> Any:
@@ -1803,6 +1801,9 @@ def _gateway_report_snapshot(coord: EnphaseCoordinator) -> dict[str, object]:
 class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        runtime = getattr(self._coord, "export_limit_runtime", None)
+        if isinstance(runtime, ExportLimitRuntime) and runtime.enabled:
+            self.async_on_remove(runtime.async_add_listener(self.async_write_ha_state))
         if feed := feed_for(self._coord):
             self.async_on_remove(feed.subscribe(self.async_write_ha_state))
 
@@ -1912,6 +1913,8 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
             attributes.update(sample.attributes)
             attributes.update({k: snapshot[k] for k in _HEALTH_TIMES if k in snapshot})
             attributes["local_health_source"] = "local_gateway"
+            if monitoring_only(self._coord):
+                attributes["local_monitoring_only"] = True
         return attributes
 
 
@@ -1949,10 +1952,10 @@ class EnphaseGatewayLastReportedSensor(ReportDiagnostic):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
         snapshot = _gateway_report_snapshot(self._coord)
-        return snapshot.get("latest_reported") is not None
+        return snapshot.get("source") == "local_gateway" or (
+            super().available and snapshot.get("latest_reported") is not None
+        )
 
     @property
     def native_value(self) -> Any:

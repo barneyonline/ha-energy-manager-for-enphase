@@ -97,8 +97,10 @@ class LocalBattery:
             self._ensure_stop_listener()
             self._poll()
         self._listeners.add(listener)
+        unsubscribe = self.coord.export_limit_runtime.async_add_listener(listener)
 
         def remove() -> None:
+            unsubscribe()
             self._listeners.discard(listener)
             if not self._listeners:
                 self._unsubscribe()
@@ -143,6 +145,17 @@ class LocalBattery:
         ):
             self._poll_task = self.coord.hass.async_create_background_task(
                 self.refresh(), "enphase_battery_scheduler"
+            )
+
+    @property
+    def commands_available(self) -> bool:
+        return not self.gateway.monitor_only
+
+    def _require_commands(self) -> None:
+        if not self.commands_available:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="battery_override_unconfirmed",
             )
 
     def allowed(self, mode: int, *, check_gateway: bool = True) -> bool:
@@ -516,8 +529,10 @@ class LocalBattery:
         self, mode: BatteryOverride, minutes: int, target: int | None
     ) -> None:
         """Persist release intent after a fresh preflight and before dispatch."""
+        self._require_commands()
         await self.restore()
         async with self._lock:
+            self._require_commands()
             if self._window_work_pending or not self._active:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
@@ -613,9 +628,13 @@ class LocalBattery:
         observed_window = self._window
         expected = self.state.override if self.state else None
         if mode is not None:
+            self._require_commands()
             await self.restore()
         async with self._lock:
-            if mode is None and not self._active:
+            if mode is not None:
+                # A rejected manual release must not shorten a persisted timer.
+                self._require_commands()
+            elif not self._active:
                 return
             try:
                 # A queued stop must never adopt a window that started while

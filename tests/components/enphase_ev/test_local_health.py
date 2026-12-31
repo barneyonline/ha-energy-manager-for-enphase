@@ -170,6 +170,9 @@ async def test_gateway_entities(
     )
     bind_loaded_enphase_entry(coord)
     coord.config_entry = config_entry
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+
+    export = coord.export_limit_runtime = ExportLimitRuntime(coord)
     coord.inventory_runtime._set_type_device_buckets(
         {
             "envoy": {
@@ -213,6 +216,15 @@ async def test_gateway_entities(
         assert state.state == "unknown"
         assert state.attributes["mqtt_state"] == "connected"
         assert state.attributes["local_reachable"] is True
+        for monitoring in (True, False):
+            export._local.monitor_only = monitoring
+            export._publish()
+            assert (
+                hass.states.get(link.entity_id).attributes.get(
+                    "local_monitoring_only", False
+                )
+                is monitoring
+            )
         feed.publish(None)
         assert hass.states.get(link.entity_id).state == "unavailable"
         snapshot.pop("oldest_connected")
@@ -232,7 +244,10 @@ async def test_gateway_entities(
         )
         assert link.extra_state_attributes["data_update_pending"] is True
         assert link.native_value == "Online" and link.available
+        coord.last_update_success = False
+        coord.last_success_utc = None
         assert last.native_value == now and last.available
+        coord.last_update_success = True
         assert hass.states.get(last.entity_id).attributes["source"] == "local_gateway"
         assert snapshot["latest_reported"] == previous
         feed.publish(parse_health("A", home(int(previous.timestamp()), False), LIVE))

@@ -261,6 +261,25 @@ loaded. Overlapping Enlighten records take priority. The calendar still
 requires current cloud history for recent queries. During a cloud outage,
 check **Grid Mode** for the latest local reconnection and duration.
 
+### Local monitoring during an Enlighten outage
+
+With **Local gateway access** enabled, a paired gateway can continue to supply
+fresh power, meter, battery, grid, connectivity and microinverter readings
+during temporary cloud failures. Look for `local_monitoring_only: true` on
+**Service Status** and on **Connectivity** when local health data is available.
+Cloud settings expire independently. Local export and battery commands wait
+for cloud verification to recover. A timed override may therefore remain
+active past its target or end time. Check the gateway if this occurs.
+
+After a successful online check, supported single-gateway sites can also
+restart Home Assistant during a network outage. This requires the existing
+discovery snapshot, the same paired gateway and a valid owner credential.
+The integration stores an encrypted copy of that credential in private
+Home Assistant storage. Protect backups and the configuration directory,
+which also contain the session needed to decrypt it. Disabling local access
+removes the cache. Initial pairing, renewal and reauthentication still
+require Enlighten. Expired readings become unavailable as usual.
+
 ### Local power monitoring
 
 Enable **Configure → Features → Advanced Features → Local gateway access**

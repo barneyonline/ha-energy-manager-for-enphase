@@ -187,21 +187,23 @@ def feed_for(coord: EnphaseCoordinator) -> HealthFeed | None:
     return None
 
 
-def matches_gateway(coord: EnphaseCoordinator, serial: str) -> bool:
-    return coord.inventory_view.verified_primary_gateway_identity(
-        require_single=True
-    ) == (serial, False)
-
-
 def current_health(coord: EnphaseCoordinator) -> GatewayHealth | None:
     feed = feed_for(coord)
-    if feed and (sample := feed.sample) and matches_gateway(coord, sample.serial):
+    if (
+        feed
+        and (sample := feed.sample)
+        and coord.inventory_view.matches_monitor(sample.serial)
+    ):
         return sample
     return None
 
 
 def current_firmware(coord: EnphaseCoordinator) -> str | None:
     feed = feed_for(coord)
-    if feed and (firmware := feed.firmware) and matches_gateway(coord, firmware.serial):
+    if (
+        feed
+        and (firmware := feed.firmware)
+        and coord.inventory_view.matches_monitor(firmware.serial)
+    ):
         return firmware.version
     return None
