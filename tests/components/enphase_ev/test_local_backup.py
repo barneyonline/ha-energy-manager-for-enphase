@@ -15,6 +15,7 @@ from custom_components.enphase_ev.local_battery_telemetry import (
     GatewayBatteries,
     StoredEnergy,
 )
+from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor import EnphaseGridModeSensor
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
@@ -58,15 +59,12 @@ async def enphase_backup_site(hass, freezer):
     coord = SimpleNamespace(
         live_status_runtime=runtime,
         config_entry=SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True}),
-        inventory_view=SimpleNamespace(
-            verified_primary_gateway_identity=lambda **kw: ("A", False)
-        ),
+        inventory_view=SimpleNamespace(matches_monitor=lambda serial: serial == "A"),
         grid_mode_source="grid_outage_context",
         grid_mode="off_grid",
         grid_outage_is_grid_outage=False,
         grid_outage_show_grid_connect=True,
         site_id="site",
-        battery_backup_history_events=[],
         backup_history_allowance=60,
     )
     sensor = EnphaseGridModeSensor(coord)
@@ -84,16 +82,21 @@ async def enphase_active_backup(enphase_backup_site):
     return enphase_backup_site
 
 
-async def test_local_outage_and_restoration(enphase_backup_site):
+async def test_local_outage_and_restoration(enphase_backup_site, coordinator_factory):
     coord, runtime, sensor = enphase_backup_site
-    calendar = BackupHistoryCalendarEntity(coord)
+    site = coordinator_factory()
+    site.config_entry = coord.config_entry
+    site.config_entry.runtime_data = EnphaseRuntimeData(site)
+    site.config_entry.runtime_data.live_status = runtime
+    site.inventory_view = coord.inventory_view
+    calendar = BackupHistoryCalendarEntity(site)
     assert sensor.native_value == "unknown"
     coord.grid_outage_is_grid_outage = True
     assert sensor.native_value == "off_grid"
     coord.grid_outage_is_grid_outage = False
     coord.grid_mode = "on_grid"
     assert sensor.native_value == "on_grid"
-    assert not calendar._iter_history_events()
+    assert not site.battery_backup_history_index.intervals
     runtime.set_local_relay(relay(0))
     assert sensor.native_value == "off_grid"
     assert "backup_observed_since_utc" not in sensor.extra_state_attributes
@@ -111,22 +114,48 @@ async def test_local_outage_and_restoration(enphase_backup_site):
     runtime.set_local_relay(relay(90, False))
     assert sensor.extra_state_attributes["backup_status"] == "confirming_reconnection"
     assert sensor.native_value == "on_grid"
-    assert not calendar._iter_history_events()
+    assert not site.battery_backup_history_index.intervals
     runtime.set_local_relay(relay(120, False))
     assert sensor.extra_state_attributes["last_backup_duration_seconds"] == 90
     assert sensor.extra_state_attributes["last_backup_cause"] == "utility_outage"
-    assert calendar._iter_history_events() == [(at(0), at(90))]
-    coord.endpoint_family_last_success_utc = lambda family: at(150)
-    coord.endpoint_family_has_failures = lambda family: False
+    assert site.battery_backup_history_index.intervals == ((at(0), at(90)),)
+    index = site.battery_backup_history_index
+    assert calendar.event.start == at(0)
+    assert site.battery_backup_history_index is index
+    site.note_endpoint_family_success("battery_backup_history")
     events = await calendar.async_get_events(None, at(-60), at(120))
     assert [(event.start, event.end) for event in events] == [(at(0), at(90))]
-    coord.battery_backup_history_events = [{"start": at(-2), "end": at(84)}]
-    assert calendar._iter_history_events() == [(at(-2), at(84))]
-    coord.battery_backup_history_events = []
+    site._battery_backup_history_events = [{"start": at(-2), "end": at(84)}]
+    assert site.battery_backup_history_index.intervals == ((at(-2), at(84)),)
+    site._battery_backup_history_events = []
+    assert site.battery_backup_history_index.intervals == ((at(0), at(90)),)
+    site._battery_backup_history_events = [{"start": at(90), "end": at(120)}]
+    assert site.battery_backup_history_index.intervals == (
+        (at(0), at(90)),
+        (at(90), at(120)),
+    )
+    site._battery_backup_history_events = []
+    assert site.battery_backup_history_index.intervals == ((at(0), at(90)),)
+    # Replayed observations cannot duplicate an already displayed local event.
+    runtime.backup.history = (*runtime.backup.history, runtime.backup.history[0])
+    assert site.battery_backup_history_index.intervals == ((at(0), at(90)),)
     coord.config_entry.options.clear()
-    assert not calendar._iter_history_events()
+    assert not site.battery_backup_history_index.intervals
     runtime.sync_gateway(lambda: "B")
     assert not runtime.backup.history
+
+
+async def test_local_history_retains_latest_64_intervals(enphase_backup_site):
+    _, runtime, _ = enphase_backup_site
+    monitor = runtime.backup
+    for start in range(0, 65 * 120, 120):
+        monitor.observe(relay(start))
+        monitor.observe(relay(start + 30))
+        monitor.observe(relay(start + 60, False))
+        monitor.observe(relay(start + 90, False))
+    assert len(monitor.history) == 64
+    assert monitor.history[0].start == at(120)
+    assert monitor.history[-1].start == at(64 * 120)
 
 
 @pytest.mark.parametrize(

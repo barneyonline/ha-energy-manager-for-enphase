@@ -860,9 +860,16 @@ class ChargeFromGridSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[mis
     def available(self) -> bool:
         if local := local_battery(self._coord):
             charging = local.grid_charge_override
-            return charging is not None and (
-                charging
-                or (local.released and local.allowed(BatteryOverride.CHARGE_FROM_GRID))
+            return (
+                local.commands_available
+                and charging is not None
+                and (
+                    charging
+                    or (
+                        local.released
+                        and local.allowed(BatteryOverride.CHARGE_FROM_GRID)
+                    )
+                )
             )
         return bool(
             super().available

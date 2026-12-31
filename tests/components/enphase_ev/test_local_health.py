@@ -170,6 +170,9 @@ async def test_gateway_entities(
     )
     bind_loaded_enphase_entry(coord)
     coord.config_entry = config_entry
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+
+    export = coord.export_limit_runtime = ExportLimitRuntime(coord)
     coord.inventory_runtime._set_type_device_buckets(
         {
             "envoy": {
@@ -213,6 +216,15 @@ async def test_gateway_entities(
         assert state.state == "unknown"
         assert state.attributes["mqtt_state"] == "connected"
         assert state.attributes["local_reachable"] is True
+        for monitoring in (True, False):
+            export._local.monitor_only = monitoring
+            export._publish()
+            assert (
+                hass.states.get(link.entity_id).attributes.get(
+                    "local_monitoring_only", False
+                )
+                is monitoring
+            )
         feed.publish(None)
         assert hass.states.get(link.entity_id).state == "unavailable"
         snapshot.pop("oldest_connected")
@@ -232,7 +244,10 @@ async def test_gateway_entities(
         )
         assert link.extra_state_attributes["data_update_pending"] is True
         assert link.native_value == "Online" and link.available
+        coord.last_update_success = False
+        coord.last_success_utc = None
         assert last.native_value == now and last.available
+        coord.last_update_success = True
         assert hass.states.get(last.entity_id).attributes["source"] == "local_gateway"
         assert snapshot["latest_reported"] == previous
         feed.publish(parse_health("A", home(int(previous.timestamp()), False), LIVE))
@@ -254,4 +269,91 @@ async def test_gateway_entities(
         feed.publish(None)
         await link.async_remove()
         await last.async_remove()
+        assert not feed.listeners
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_profile_and_export_diagnostics(
+    hass,
+    config_entry,
+    coordinator_factory,
+    bind_loaded_enphase_entry,
+    monkeypatch,
+    enabled,
+):
+    from unittest.mock import AsyncMock
+    from custom_components.enphase_ev.const import OPT_GRID_PROFILE_CONTROLS_ENABLED
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+    from custom_components.enphase_ev.sensor import (
+        EnphaseCurrentGridProfileSensor,
+        EnphaseExportLimitSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.update_interval = None
+    coord.last_update_success = True
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={
+            OPT_LOCAL_GATEWAY_ENABLED: enabled,
+            OPT_GRID_PROFILE_CONTROLS_ENABLED: True,
+        },
+    )
+    bind_loaded_enphase_entry(coord)
+    coord.config_entry = config_entry
+    coord.export_limit_runtime = ExportLimitRuntime(coord)
+    coord.grid_profile_runtime = Mock()
+    coord.grid_profile_runtime.current_profile_available = True
+    name = "AS/NZS 4777.2: 2020 Australia A Region"
+    coord.grid_profile_runtime.current_profile_display.return_value = name + " (1.3.12)"
+    coord.grid_profile_runtime.current_profile_attributes.side_effect = lambda: {
+        "profile_id": "grid"
+    }
+    monkeypatch.setattr(
+        coord.inventory_view, "matches_monitor", lambda serial: serial == "A"
+    )
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.sensor_base.inventory_type_available",
+        lambda *_args: True,
+    )
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    grid, export = EnphaseCurrentGridProfileSensor(coord), EnphaseExportLimitSensor(
+        coord
+    )
+    grid.entity_id = "sensor.test_local_profile"
+    export.entity_id = "sensor.test_local_export"
+    await component.async_add_entities([grid, export])
+    runtime = coord.live_status_runtime
+    feed = runtime.scheduler_status
+    try:
+        assert len(feed.listeners) == (2 if enabled else 0)
+        fetch = AsyncMock(
+            return_value={
+                "profile": {"profile_name": name},
+                "events": ["PEL Active", "0"],
+                "disco": {"status": "Closed"},
+            }
+        )
+        await feed.poll("A", fetch)
+        if enabled:
+            fetch.assert_awaited_once()
+            assert (
+                hass.states.get(grid.entity_id).attributes["local_profile_name_matches"]
+                is True
+            )
+            assert grid.extra_state_attributes["local_disconnect_state"] == "closed"
+            assert export.extra_state_attributes["local_pel_active"] is False
+            assert export.native_value is None
+            runtime.sync_gateway(lambda: "A")
+            assert feed.sample
+            runtime.sync_gateway(lambda: "B")
+            assert feed.sample is None
+        else:
+            fetch.assert_not_awaited()
+        assert "local_pel_active" not in export.extra_state_attributes
+        assert grid.extra_state_attributes == {"profile_id": "grid"}
+    finally:
+        await grid.async_remove()
+        await export.async_remove()
         assert not feed.listeners

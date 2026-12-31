@@ -269,6 +269,11 @@ async def test_controller_and_load_state(hass, controller_site):
     runtime.set_controller(reading, source)
     source["NC1"]["relay_state"] = "open"
     assert dry.native_value == "Closed"
+    controller_site.coord.last_success_utc = None
+    controller_site.coord.last_update_success = False
+    assert system.available and dry.available
+    runtime.clear_local_relay()
+    assert not system.available and not dry.available
 
 
 async def test_controller_identity(hass, controller_site):

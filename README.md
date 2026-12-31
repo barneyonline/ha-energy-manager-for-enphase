@@ -122,6 +122,24 @@ use the locally verified installed version. Available releases, installed
 version history and update progress retain their cloud sources. Missing or expired
 local readings fall back to the existing cloud data.
 
+Check `local_equipment` on **Connectivity** for recent observations of
+microinverters, batteries, the system controller and enabled meters. Each
+group shows the number observed, a warning count, up to 12 warnings and
+the 12 most recent recoveries among devices with fresh readings.
+Device positions refer to serial-number order within the current group.
+The count includes only fresh observations. A stale reading from one
+device leaves other devices' warnings visible. Recovery times reflect
+when Home Assistant saw the change. Panel observations require daylight.
+The IQ Gateway diagnostics download includes the same summary.
+
+The existing **Grid Profile** sensor can show the local profile name,
+whether the name matches the cloud profile, and the scheduler's disconnect
+state. The name comparison cannot verify a profile revision. **Export Limit**
+shows `local_pel_active` when the gateway reports power export limiting
+activity. A configured limit can be idle. This flag cannot tell you how
+much solar production was lost or why. Both sensors share a 30-second
+local check. Their existing settings and confirmation rules still apply.
+
 The IQ Gateway **Connectivity** sensor includes **Data Update Pending**
 (`data_update_pending`). It shows whether Enphase reports a pending site data
 update, even when the gateway is connected and live power readings are available.
@@ -256,10 +274,31 @@ empty from recent net battery discharge. It includes energy reserved for
 backup. Changing loads, sunlight, shutdown limits and losses affect actual
 runtime. The estimate disappears when discharge is low or readings expire.
 
-**Backup History** adds completed local intervals while the integration is
-loaded. Overlapping Enlighten records take priority. The calendar still
-requires current cloud history for recent queries. During a cloud outage,
-check **Grid Mode** for the latest local reconnection and duration.
+**Backup History** retains up to 64 completed local intervals across
+Home Assistant restarts. Overlapping Enlighten records take priority.
+During a cloud outage, `history_partial` indicates incomplete coverage and
+`local_observed_intervals` counts retained observations. Recent queries
+without a matching observation can still be unavailable. An interruption
+during backup leaves a gap. Check **Grid Mode** for the current relay state.
+
+### Local monitoring during an Enlighten outage
+
+With **Local gateway access** enabled, a paired gateway can continue to supply
+fresh power, meter, battery, grid, connectivity and microinverter readings
+during temporary cloud failures. Look for `local_monitoring_only: true` on
+**Service Status** and on **Connectivity** when local health data is available.
+Cloud settings expire independently. Local export and battery commands wait
+for cloud verification to recover. A timed override may therefore remain
+active past its target or end time. Check the gateway if this occurs.
+
+After a successful online check, supported single-gateway sites can also
+restart Home Assistant during a network outage. This requires the existing
+discovery snapshot, the same paired gateway and a valid owner credential.
+The integration stores an encrypted copy of that credential in private
+Home Assistant storage. Protect backups and the configuration directory,
+which also contain the session needed to decrypt it. Disabling local access
+removes the cache. Initial pairing, renewal and reauthentication still
+require Enlighten. Expired readings become unavailable as usual.
 
 ### Local power monitoring
 

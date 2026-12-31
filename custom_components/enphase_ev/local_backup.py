@@ -5,24 +5,19 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.util import dt as dt_util
 
 from .availability import deadline, expired
+from .local_backup_store import MAX_INTERVALS, BackupInterval, BackupStore
 
 if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
     from .api_models import LiveStatusFrame
     from .live_status import LocalRelay
-
-
-@dataclass(frozen=True, slots=True)
-class BackupInterval:
-    start: datetime
-    end: datetime
-    cause: str
 
 
 class BackupMonitor:
@@ -32,8 +27,51 @@ class BackupMonitor:
         self._publish = publish
         self._expiry: asyncio.TimerHandle | None = None
         self.serial: str | None = None
-        self.history: deque[BackupInterval] = deque(maxlen=64)
+        self.history: tuple[BackupInterval, ...] = ()
+        self._store: BackupStore | None = None
+        self._monitor_identity: Callable[[], str | None] | None = None
         self.reset()
+
+    async def async_setup_store(
+        self,
+        hass: HomeAssistant,
+        entry_id: str,
+        site_id: str,
+        monitor_identity: Callable[[], str | None],
+    ) -> None:
+        """Merge persisted observations with any completed during startup."""
+        store = BackupStore(hass, entry_id, site_id)
+        if not await store.load():
+            return
+        self._store = store
+        self._monitor_identity = monitor_identity
+        serial = monitor_identity()
+        if self.serial is None or self.serial != serial:
+            self.select(serial)
+            return
+        restored = store.select(self.serial)
+        if self.history:
+            cutoff = self.history[0].start
+            self.history = (
+                *(row for row in restored if row.end <= cutoff),
+                *self.history,
+            )[-MAX_INTERVALS:]
+            store.update(self.history)
+        else:
+            self.history = restored
+
+    async def async_close_store(self) -> None:
+        self._monitor_identity = None
+        store, self._store = self._store, None
+        if store:
+            await store.close()
+
+    def sync_identity(self, fallback: Callable[[], str | None]) -> None:
+        """Never let an EVSE or a preferred but ambiguous gateway erase history."""
+        if self._monitor_identity:
+            self.select(self._monitor_identity())
+        elif self.history:
+            self.select(fallback())
 
     def reset(self) -> None:
         self.start: datetime | None = None
@@ -55,12 +93,14 @@ class BackupMonitor:
     def select(self, serial: str | None) -> None:
         if self.serial != serial:
             self.reset()
-            self.history.clear()
+            self.history = ()
             self.serial = serial
+            if self._store and serial:
+                self.history = self._store.select(serial)
 
     def command(self, serial: str, mode: str, at: datetime) -> None:
         # The accepted command is evidence of intent only, never of relay position.
-        if self.serial is None:
+        if self.serial is None and self._store is None:
             self.select(serial)
         if self.serial == serial and (
             self.start is None or (mode == "off_grid" and at <= self.start)
@@ -103,7 +143,11 @@ class BackupMonitor:
                 self.closed = now
                 return
             if self.closed and self.closed > self.start and now > self.closed:
-                self.history.append(BackupInterval(self.start, self.closed, self.cause))
+                # Publish a new bounded snapshot only on confirmed reconnection.
+                interval = BackupInterval(self.start, self.closed, self.cause)
+                self.history = (*self.history, interval)[-MAX_INTERVALS:]
+                if self._store:
+                    self._store.update(self.history)
             self.reset()
             return
 

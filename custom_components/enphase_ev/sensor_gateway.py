@@ -15,7 +15,6 @@ from .coordinator import EnphaseCoordinator
 from .device_types import (
     is_dry_contact_type_key,
     member_is_retired,
-    controller_identity_source,
     is_controller_channel,
 )
 from .labels import friendly_status_text, relay_position_label, status_label
@@ -30,10 +29,15 @@ from .local_meters import (
     merge_meter,
     normalize_gateway_status,
 )
-from .parsing_helpers import envoy_serial_claims
+from .local_controller import (
+    controller_inventory as _controller_inventory,
+    controller_report_matches,
+)
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
 from .scalar_helpers import coerce_optional_bool as _gateway_optional_bool
 from .availability import deadline, expired
+from .export_limit_runtime import ExportLimitRuntime, monitoring_only
+from .local_equipment_health import equipment_attributes
 from .local_health import current_health, feed_for
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_common import _title_case_status
@@ -778,32 +782,6 @@ def _gateway_meter_last_reported(member: dict[str, object] | None) -> datetime |
     return None
 
 
-def _controller_inventory(
-    coord: EnphaseCoordinator,
-) -> tuple[dict[str, object] | None, bool]:
-    """Preserve cloud selection but reject additional physical controller claims."""
-    bucket = coord.inventory_view.type_bucket("envoy") or {}
-    members = bucket.get("devices")
-    if not isinstance(members, list):
-        return None, False
-    selected = None
-    alternate = None
-    count = 0
-    for member in members:
-        if not isinstance(member, dict):
-            continue
-        source = controller_identity_source(member)
-        if source is None:
-            continue
-        count += 1
-        if source == "primary":
-            if selected is None:
-                selected = dict(member)
-        else:
-            alternate = dict(member)
-    return selected or alternate, count == 1
-
-
 def _gateway_system_controller_member(
     coord: EnphaseCoordinator,
 ) -> dict[str, object] | None:
@@ -1031,12 +1009,9 @@ class _ControllerDiagnostic(_SiteBaseEntity):
         reading = runtime.local_controller
         if (
             reading is None
-            or envoy_serial_claims(member) != {reading.serial}
+            or not controller_report_matches(member, reading.serial, reading.reported)
             or not reading.fresh()
         ):
-            return member, None
-        last = _controller_last_reported(member)
-        if last is not None and last.timestamp() > reading.reported:
             return member, None
         return member, reading
 
@@ -1090,9 +1065,8 @@ class EnphaseSystemControllerInventorySensor(_ControllerDiagnostic):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return _gateway_system_controller_member(self._coord) is not None
+        member, reading = self._controller_snapshot()
+        return reading is not None or (member is not None and super().available)
 
     @property
     def native_value(self) -> Any:
@@ -1216,9 +1190,8 @@ class EnphaseDryContactsInventorySensor(_ControllerDiagnostic):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return bool(self._members())
+        snapshot = self._snapshot()
+        return bool(snapshot.local) or (bool(snapshot.members) and super().available)
 
     @property
     def native_value(self) -> Any:
@@ -1517,9 +1490,8 @@ class _EnphaseGatewayMeterSensor(_SiteBaseEntity):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return self._member() is not None
+        member, meter = self._snapshot()
+        return meter is not None or (member is not None and super().available)
 
     @property
     def native_value(self) -> Any:
@@ -1803,8 +1775,23 @@ def _gateway_report_snapshot(coord: EnphaseCoordinator) -> dict[str, object]:
 class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        runtime = getattr(self._coord, "export_limit_runtime", None)
+        if isinstance(runtime, ExportLimitRuntime) and runtime.enabled:
+            self.async_on_remove(runtime.async_add_listener(self.async_write_ha_state))
         if feed := feed_for(self._coord):
             self.async_on_remove(feed.subscribe(self.async_write_ha_state))
+            self.async_on_remove(
+                feed.subscribe_equipment(self._handle_freshness_expiry)
+            )
+
+    def _freshness_schedule(self) -> tuple[datetime | None, object]:
+        cloud = self._freshness_deadline()
+        feed = feed_for(self._coord)
+        equipment = feed.equipment.next_expiry() if feed else None
+        until = min(
+            (d for d in (cloud, equipment) if d and not expired(d)), default=None
+        )
+        return until, until
 
     def _freshness_deadline(self) -> datetime | None:
         snapshot = _gateway_inventory_snapshot(self._coord)
@@ -1826,6 +1813,7 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
     _unrecorded_attributes = _SiteBaseEntity._unrecorded_attributes.union(
         _HEALTH_TIMES,
         {
+            "local_equipment",
             "latest_reported_utc",
             "latest_reported_device",
             "property_keys",
@@ -1845,7 +1833,7 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
 
     @property
     def available(self) -> bool:
-        if current_health(self._coord) is not None:
+        if current_health(self._coord) is not None or equipment_attributes(self._coord):
             return True
         if not super().available:
             return False
@@ -1857,8 +1845,9 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
     @property
     def native_value(self) -> Any:
         state = _gateway_connectivity_state(_gateway_inventory_snapshot(self._coord))
-        if sample := current_health(self._coord):
-            link = sample.attributes.get("enlighten_connected")
+        sample = current_health(self._coord)
+        if sample or equipment_attributes(self._coord):
+            link = sample.attributes.get("enlighten_connected") if sample else None
             if expired(self._freshness_deadline()):
                 # A successful MQTT read alone cannot renew cloud connectivity.
                 state = None
@@ -1912,6 +1901,10 @@ class EnphaseGatewayConnectivityStatusSensor(_SiteBaseEntity):
             attributes.update(sample.attributes)
             attributes.update({k: snapshot[k] for k in _HEALTH_TIMES if k in snapshot})
             attributes["local_health_source"] = "local_gateway"
+        local = equipment_attributes(self._coord)
+        attributes.update(local)
+        if (sample or local) and monitoring_only(self._coord):
+            attributes["local_monitoring_only"] = True
         return attributes
 
 
@@ -1949,10 +1942,10 @@ class EnphaseGatewayLastReportedSensor(ReportDiagnostic):
 
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
         snapshot = _gateway_report_snapshot(self._coord)
-        return snapshot.get("latest_reported") is not None
+        return snapshot.get("source") == "local_gateway" or (
+            super().available and snapshot.get("latest_reported") is not None
+        )
 
     @property
     def native_value(self) -> Any:

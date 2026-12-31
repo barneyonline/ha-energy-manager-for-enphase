@@ -354,6 +354,7 @@ def runtime(hass):
     entry.add_to_hass(hass)
     coord = SimpleNamespace(
         live_status_runtime=None,
+        inventory_view=SimpleNamespace(primary_gateway_serial=lambda: None),
         hass=hass,
         config_entry=entry,
         site_id="123",
@@ -8467,6 +8468,7 @@ def paired_entry(runtime, hass):
         },
     )
     serial = "123456789012"
+    coord.inventory_view = SimpleNamespace(primary_gateway_serial=lambda: serial)
     client = coord.client
     client._cookie = "session"
     client.devices_details.return_value = {
@@ -8478,7 +8480,7 @@ def paired_entry(runtime, hass):
 @pytest.fixture
 def paired_export(runtime, paired_entry):
     from custom_components.enphase_ev.api_client.export_limit_surface import SiteLimit
-    from custom_components.enphase_ev.local_gateway import LocalGateway
+    from custom_components.enphase_ev.local_gateway import GatewayScope, LocalGateway
 
     coord, client, serial = paired_entry
     cloud = SiteLimit(serial, False, False, 0.0, 0.0)
@@ -8489,7 +8491,7 @@ def paired_export(runtime, paired_entry):
     local._owner = replace(
         local._owner, token="test", serial=serial, expires=int(time.time()) + 600
     )
-    local._scope = (serial, client.credential_revision)
+    local._scope = GatewayScope(serial, client.credential_revision)
     return coord, client, local, cloud, target
 
 
@@ -9266,3 +9268,102 @@ async def test_local_mismatch_survives_reload_until_verified(runtime, paired_exp
         finally:
             restored.stop()
             await restored.async_wait_for_intent_transactions()
+
+
+@pytest.mark.parametrize(
+    "stage", ["settings", "inventory", "identity", "replacement", "cold", "recheck"]
+)
+async def test_local_cache_revocation(runtime, paired_export, stage):
+    from custom_components.enphase_ev.local_gateway import GatewayScope
+
+    _, client, local, cloud, _ = paired_export
+    local._scope = GatewayScope(cloud.serial, client.credential_revision)
+    await runtime._load()
+    if stage == "cold":
+        local._scope = None
+    if stage in ("replacement", "cold"):
+        client.async_get_export_limit_settings.return_value = replace(
+            cloud, serial="other"
+        )
+        client.devices_details.side_effect = TimeoutError()
+    elif stage == "settings":
+        client.async_get_export_limit_settings.side_effect = (
+            aiohttp.ClientResponseError(None, (), status=403)
+        )
+    elif stage == "inventory":
+        client.devices_details.side_effect = aiohttp.ClientResponseError(
+            None, (), status=403
+        )
+    elif stage == "identity":
+        client.devices_details.return_value = {"envoys": []}
+    with patch.object(local.cache, "forget") as forget:
+        if stage == "recheck":
+            with pytest.raises(ServiceValidationError):
+                await runtime._read(
+                    recheck=SimpleNamespace(inventory_identity=("different", None))
+                )
+        elif stage == "identity":
+            await runtime.async_refresh()
+            assert runtime.snapshot is None
+        else:
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_refresh()
+        forget.assert_awaited_once()
+
+
+@pytest.mark.parametrize("deferred_by", ["runtime", "activation"])
+async def test_deferred_cloud_read_attempts_local_bootstrap(
+    runtime, paired_export, deferred_by
+):
+    from custom_components.enphase_ev.api_client.errors import ActivationReadDeferred
+
+    _, client, local, _, _ = paired_export
+    with patch.object(local, "restore_monitor") as restore:
+        if deferred_by == "runtime":
+            runtime._retry_at = time.monotonic() + 300
+            await runtime.async_refresh(background=True)
+            client.async_get_export_limit_settings.assert_not_awaited()
+        else:
+            client.async_get_export_limit_settings.side_effect = (
+                ActivationReadDeferred()
+            )
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_refresh(background=True)
+        restore.assert_awaited_once_with(runtime.coordinator)
+
+
+async def test_verified_replacement_forgets_old_pairing_before_comparison(
+    runtime, paired_export
+):
+    from custom_components.enphase_ev.local_recovery import recovery_store
+
+    coord, client, local, cloud, _ = paired_export
+    await runtime._load()
+    await local.cache.store.async_save({"sealed": "previous"})
+    replacement = replace(cloud, serial="999999999999")
+    client.async_get_export_limit_settings.return_value = replacement
+    client.devices_details.return_value = {
+        "envoys": [{"id": 201, "serial_number": replacement.serial}]
+    }
+    with patch.object(local, "read", side_effect=TimeoutError):
+        await runtime.async_refresh(background=True)
+        await local._task
+    assert runtime.snapshot.gateway == "201"
+    assert coord.inventory_view.primary_gateway_serial() == cloud.serial
+    assert not await recovery_store(
+        coord.hass, coord.config_entry.entry_id
+    ).async_load()
+
+
+async def test_cloud_failure_retires_incomplete_local_session(runtime, paired_export):
+    _, client, local, _, _ = paired_export
+    with patch.object(local, "read", side_effect=TimeoutError):
+        await runtime.async_refresh()
+        await local._task
+    assert local._owner.usable and local.last_reading is None
+    client.async_get_export_limit_settings.side_effect = TimeoutError()
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert not local._owner.usable
+    with pytest.raises(ValueError):
+        await local.battery_scheduler(client, MagicMock(), mode=-1)

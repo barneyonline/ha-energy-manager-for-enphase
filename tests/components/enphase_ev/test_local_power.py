@@ -525,7 +525,12 @@ async def test_meter_entity_overlay(
     frame = await reader.sample(
         AsyncMock(side_effect=reports.__getitem__), BATTERY_SITE
     )
+    coord.last_update_success = False
+    coord.last_success_utc = None
+    assert not production.available and not consumption.available
     runtime.set_local_power("site", frame, reader.meter_samples)
+    assert production.available and consumption.available
+    coord.last_update_success = True
     state = hass.states.get(production.entity_id)
     assert state.state == "Normal"
     attrs = state.attributes

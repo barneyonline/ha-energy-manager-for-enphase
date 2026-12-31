@@ -138,6 +138,10 @@ async def test_local_inverter_entities(
     assert individual.native_value == 82
     assert array.native_value == 157
     assert count.native_value == 2
+    with monkeypatch.context() as offline:
+        offline.setattr(coord, "last_update_success", False)
+        offline.setattr(coord, "last_success_utc", None)
+        assert all(entity.available for entity in entities[:-1])
     assert last.native_value == now
     assert connection.native_value == "Online"
     assert "source" not in energy.extra_state_attributes
