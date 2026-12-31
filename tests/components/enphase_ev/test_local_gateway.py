@@ -20,6 +20,7 @@ from .api_test_helpers import (
     inverter_inventory,
     inverter_power_row,
     inverter_report_row,
+    panel_device,
 )
 
 from custom_components.enphase_ev.api import EnphaseEVClient
@@ -750,6 +751,7 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "battery_flags",
         "inverter_power",
         "inverter_inventory",
+        "inverter_energy",
     }
     store.async_load.return_value = saved
     replacement = LocalGateway(PIN)
@@ -3569,9 +3571,9 @@ async def test_local_battery_inventory_is_optional(
 
 @pytest.mark.parametrize("stop", ["roster", "clear", "expired"])
 async def test_local_inverter_monitor(
-    iq_gateway_power_monitor, http, stop, monkeypatch
+    iq_gateway_power_monitor, http, stop, monkeypatch, freezer
 ):
-    """Both reads use the existing pinned owner session, independently of power."""
+    """All reads use the existing pinned owner session, independently of power."""
     monitor = iq_gateway_power_monitor
     gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
     clock = _MonitorClock(display)
@@ -3579,8 +3581,10 @@ async def test_local_inverter_monitor(
         "custom_components.enphase_ev.local_gateway.asyncio.sleep", clock.sleep
     )
     coord.include_inverters = True
+    coord.configured_slow_poll_interval = 300
+    coord.reported_site_timezone = "UTC"
     coord.inventory_runtime.inverter_roster = lambda: frozenset({"A"})
-    stamp = int(time.time()) - 20
+    stamp = int(time.time())
     power = json.dumps([inverter_power_row("A", stamp, 90)])
     inventory = json.dumps(inverter_inventory(inverter_report_row("A", stamp)))
     gateway._next = 0
@@ -3589,17 +3593,50 @@ async def test_local_inverter_monitor(
         response(json.dumps(BODY)),
         response(power),
         response(inventory),
+        response(json.dumps({"1": panel_device("A", stamp)})),
     ]
     gateway.observe(coord, CLOUD, Mock())
     await gateway._task
     task = gateway._inverter_task
     assert 58 <= await asyncio.wait_for(clock.intervals.get(), 2) <= 60
-    assert [c.args[0] for c in http.call_args_list[-2:]] == [
+    assert [c.args[0] for c in http.call_args_list[-3:]] == [
         "https://envoy.local/api/v1/production/inverters",
         "https://envoy.local/inventory.json?deleted=1",
+        "https://envoy.local/ivp/pdm/device_data",
     ]
     assert display.local_inverters.power["A"].watts == 90
     assert display.local_inverters.reports["A"].communicating
+    assert display.local_inverters.energy.rows["A"].today == 500
+    assert not display.local_inverters.energy.weekly_peaks
+    http.side_effect = [response(power), response(inventory), response("{}")]
+    await clock.advance()
+    assert display.local_inverters.panel_display(("A",)).attributes["panels"]["A"] == {
+        "status": "missing"
+    }
+    coord.inventory_runtime.inverter_roster = lambda: frozenset({"A", "B", "C"})
+    http.side_effect = [
+        response(json.dumps([inverter_power_row(sn, stamp, 90) for sn in "ABC"])),
+        response(
+            json.dumps(
+                inverter_inventory(*(inverter_report_row(sn, stamp) for sn in "AB"))
+            )
+        ),
+        response(json.dumps({sn: panel_device(sn, stamp) for sn in "ABC"})),
+    ]
+    await clock.advance()
+    partial = display.local_inverters
+    assert not partial.complete_reports
+    assert partial.panel_display(("A", "B")).attributes["today_wh"] == 1000
+    assert partial.panel_display(("C",)).attributes["panels"]["C"] == {
+        "status": "missing"
+    }
+    coord.inventory_runtime.inverter_roster = lambda: frozenset({"A"})
+    coord.reported_site_timezone = None
+    http.side_effect = [response(power), response(inventory), response(status=403)]
+    await clock.advance()
+    assert gateway._access_delay("inverter_energy") > 0
+    assert display.local_inverters.energy is None
+    assert display.local_inverters.power["A"].watts == 90
     if stop == "clear":
         gateway.clear()
         await gateway.drain()
@@ -3801,3 +3838,21 @@ async def test_gateway_health_monitor(
         clock.resume.set()
         await asyncio.wait_for(task, 2)
     assert feed.sample is None
+
+
+def test_panel_export_freshness_tracks_settings_poll(freezer):
+    gateway = LocalGateway(PIN)
+    gateway.last_reading = replace(CLOUD, enabled=False)
+    gateway.last_success = time.time() - 300
+    assert gateway._consume_export_evidence(SERIAL, 300)
+    assert not gateway._consume_export_evidence(SERIAL, 60)
+    assert not gateway._consume_export_evidence("other", 300)
+
+    off = replace(CLOUD, enabled=False)
+    gateway._success(CLOUD, CLOUD)
+    gateway._success(off, off)
+    assert not gateway._consume_export_evidence(SERIAL, 300)
+    assert gateway._consume_export_evidence(SERIAL, 300)
+    gateway.last_success = time.time() - 400
+    gateway._success(off, off)
+    assert not gateway._consume_export_evidence(SERIAL, 300)

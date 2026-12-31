@@ -181,3 +181,23 @@ def inverter_report_row(serial, stamp, online=True):
 
 def inverter_inventory(*members):
     return [dict(type="ACB", devices=[]), dict(type="PCU", devices=list(members))]
+
+
+def panel_device(
+    serial, stamp, today=500, yesterday=1200, week=8400, watts=90, maximum=300
+):
+    """Single provisioned PCU in a mixed gateway device document."""
+    return dict(
+        devName="pcu",
+        sn=serial,
+        active=True,
+        modGone=False,
+        channels=[
+            dict(
+                lastReading=dict(endDate=stamp),
+                wattHours=dict(today=today, yesterday=yesterday, week=week),
+                watts=dict(now=watts, max=maximum),
+                lifetime=dict(joulesProduced=1),
+            )
+        ],
+    )
