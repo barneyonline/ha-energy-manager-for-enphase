@@ -251,10 +251,19 @@ class LiveStatusRuntime:
         else:
             self._publish_charge()
 
+    def _withdraw_overdue_relay(self, *, publish: bool) -> None:
+        """A delayed event loop may deliver a new reading before its overdue timer."""
+        if (
+            self._relay_expiry is not None
+            and asyncio.get_running_loop().time() >= self._relay_expiry.when()
+        ):
+            self.clear_local_relay(publish=publish)
+
     def _set_live_power_active(self, active: bool) -> None:
         self._live_power_active = active
         self._local_interval_changed.set()
         self._schedule_local_expiry()
+        self._withdraw_overdue_relay(publish=True)
         if active and self.backup.start is not None and self._relay_expiry is not None:
             # A successful ordinary poll may already be older than two live
             # intervals. Give the live reader time without extending its old deadline.
@@ -321,6 +330,7 @@ class LiveStatusRuntime:
 
     def set_local_relay(self, reading: LocalRelay) -> None:
         """Publish the validated contact independently of power availability."""
+        self._withdraw_overdue_relay(publish=False)
         self.backup.observe(reading)
         self.local_relay = reading
         self._relay_received_at = asyncio.get_running_loop().time()
@@ -716,9 +726,9 @@ class LiveStatusRuntime:
 
     def sync_gateway(self, read_gateway: Callable[[], str | None]) -> None:
         """Discard readings from a gateway that is no longer selected."""
+        self.backup.sync_identity(read_gateway)
         if (
             self.local_relay
-            or self.backup.history
             or self.gateway_health.firmware
             or self.gateway_health.sample
             or self.local_inverters
@@ -728,7 +738,6 @@ class LiveStatusRuntime:
             or self._capture_gateway
         ):
             serial = read_gateway()
-            self.backup.select(serial)
             if (
                 self.gateway_health.sample
                 and self.gateway_health.sample.serial != serial

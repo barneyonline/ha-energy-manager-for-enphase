@@ -136,7 +136,7 @@ from .parsing_helpers import (
 )
 from .runtime_helpers import coerce_int, coerce_optional_int
 from .service_validation import raise_translated_service_validation
-from .local_backup import BackupInterval as LocalBackupInterval
+from .local_backup_store import BackupInterval as LocalBackupInterval
 from .local_health import feed_for
 from .runtime_health import RuntimeHealthServices
 from .scalar_helpers import coerce_binary_bool, coerce_device_serial
@@ -5002,7 +5002,7 @@ class BatteryRuntime:
         )
         return True
 
-    def _local_backup_history(self) -> tuple[LocalBackupInterval, ...]:
+    def local_backup_history(self) -> tuple[LocalBackupInterval, ...]:
         runtime = self.coordinator.live_status_runtime
         if runtime and feed_for(self.coordinator):
             monitor = runtime.backup
@@ -5016,7 +5016,7 @@ class BatteryRuntime:
     def backup_history_index(self) -> BackupHistoryIndex:
         """Build the calendar index once per replacement of the verified history."""
         source = self.battery_state._battery_backup_history_events
-        local = self._local_backup_history()
+        local = self.local_backup_history()
         if source is self._history_source and local is self._local_history:
             return self._history_index
 

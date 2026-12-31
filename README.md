@@ -256,10 +256,12 @@ empty from recent net battery discharge. It includes energy reserved for
 backup. Changing loads, sunlight, shutdown limits and losses affect actual
 runtime. The estimate disappears when discharge is low or readings expire.
 
-**Backup History** adds completed local intervals while the integration is
-loaded. Overlapping Enlighten records take priority. The calendar still
-requires current cloud history for recent queries. During a cloud outage,
-check **Grid Mode** for the latest local reconnection and duration.
+**Backup History** retains up to 64 completed local intervals across
+Home Assistant restarts. Overlapping Enlighten records take priority.
+During a cloud outage, `history_partial` indicates incomplete coverage and
+`local_observed_intervals` counts retained observations. Recent queries
+without a matching observation can still be unavailable. An interruption
+during backup leaves a gap. Check **Grid Mode** for the current relay state.
 
 ### Local monitoring during an Enlighten outage
 

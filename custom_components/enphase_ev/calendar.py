@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .availability import expired, family_deadline
+from .local_health import feed_for
 from .const import (
     DEFAULT_VPP_EVENTS_ENABLED,
     DOMAIN,
@@ -292,6 +293,31 @@ class BackupHistoryCalendarEntity(
         self._coord = coord
         self._attr_unique_id = f"{DOMAIN}_site_{coord.site_id}_backup_history"
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        runtime = self._coord.live_status_runtime
+        if runtime and feed_for(self._coord):
+            previous = self._coord.battery_runtime.local_backup_history()
+
+            @callback
+            def publish_changes() -> None:
+                nonlocal previous
+                current = self._coord.battery_runtime.local_backup_history()
+                if current != previous:
+                    previous = current
+                    self.async_write_ha_state()
+
+            self.async_on_remove(runtime.subscribe_modes(publish_changes))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        if observations := self._coord.battery_runtime.local_backup_history():
+            return {
+                "local_observed_intervals": len(observations),
+                "history_partial": not self._history_current(),
+            }
+        return {}
+
     def _history_current(self) -> bool:
         until = family_deadline(self._coord, "battery_backup_history")
         return (
@@ -302,7 +328,10 @@ class BackupHistoryCalendarEntity(
 
     @property
     def available(self) -> bool:
-        if not self._history_current():
+        if (
+            not self._history_current()
+            and not self._coord.battery_runtime.local_backup_history()
+        ):
             return False
         if not _type_available(self._coord, "encharge"):
             return False
@@ -354,16 +383,32 @@ class BackupHistoryCalendarEntity(
             start_date = start_date.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
         if end_date.tzinfo is None:
             end_date = end_date.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+        # Compare instants even when the query spans a repeated local hour.
+        start_date = dt_util.as_utc(start_date)
+        end_date = dt_util.as_utc(end_date)
+        if end_date <= start_date:
+            return []
         verified = self._coord.endpoint_family_last_success_utc(
             "battery_backup_history"
         )
-        if verified is None or (not self._history_current() and end_date > verified):
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="report_failed"
-            )
-        return [
+        partial = verified is None or (
+            not self._history_current() and end_date > verified
+        )
+        events = [
             self._to_calendar_event(start, end)
             for start, end in self._coord.battery_backup_history_index.between(
                 start_date, end_date
             )
         ]
+        # An uncovered offline range cannot establish uninterrupted grid service.
+        if partial and not (
+            events
+            and any(
+                row.end > start_date and row.start < end_date
+                for row in self._coord.battery_runtime.local_backup_history()
+            )
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="report_failed"
+            )
+        return events
