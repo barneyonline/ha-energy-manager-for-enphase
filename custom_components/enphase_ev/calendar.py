@@ -14,8 +14,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .availability import expired, family_deadline
-from .local_health import feed_for
-from .local_backup import BackupInterval
 from .const import (
     DEFAULT_VPP_EVENTS_ENABLED,
     DOMAIN,
@@ -320,39 +318,6 @@ class BackupHistoryCalendarEntity(
             manufacturer="Enphase",
         )
 
-    def _local_intervals(self) -> tuple[BackupInterval, ...]:
-        runtime = self._coord.live_status_runtime
-        if runtime and feed_for(self._coord):
-            monitor = runtime.backup
-            if monitor.serial and self._coord.inventory_view.matches_monitor(
-                monitor.serial
-            ):
-                return tuple(monitor.history)
-        return ()
-
-    def _iter_history_events(self) -> list[tuple[datetime, datetime]]:
-        events: list[tuple[datetime, datetime]] = []
-        for item in self._coord.battery_backup_history_events:
-            if not isinstance(item, dict):
-                continue
-            start = item.get("start")
-            end = item.get("end")
-            if not isinstance(start, datetime) or not isinstance(end, datetime):
-                continue
-            if start.tzinfo is None or end.tzinfo is None:
-                continue
-            if end <= start:
-                continue
-            events.append((start, end))
-        # The gateway observes transitions between polls. Prefer any overlapping
-        # Enlighten interval, which can arrive after the local reconnection.
-        for observed in self._local_intervals():
-            if not any(
-                start < observed.end and end > observed.start for start, end in events
-            ):
-                events.append((observed.start, observed.end))
-        return sorted(events)
-
     def _to_calendar_event(self, start: datetime, end: datetime) -> CalendarEvent:
         summary: str | None = None
         try:
@@ -373,17 +338,10 @@ class BackupHistoryCalendarEntity(
 
     @property
     def event(self) -> CalendarEvent | None:
-        now = dt_util.now()
-        next_upcoming: tuple[datetime, datetime] | None = None
-        for start, end in self._iter_history_events():
-            if start <= now < end:
-                return self._to_calendar_event(start, end)
-            if start > now:
-                next_upcoming = (start, end)
-                break
-        if next_upcoming is None:
-            return None
-        return self._to_calendar_event(next_upcoming[0], next_upcoming[1])
+        interval = self._coord.battery_backup_history_index.current_or_next(
+            dt_util.utcnow()
+        )
+        return self._to_calendar_event(*interval) if interval else None
 
     async def async_get_events(
         self,
@@ -403,9 +361,9 @@ class BackupHistoryCalendarEntity(
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="report_failed"
             )
-        out: list[CalendarEvent] = []
-        for event_start, event_end in self._iter_history_events():
-            if event_end <= start_date or event_start >= end_date:
-                continue
-            out.append(self._to_calendar_event(event_start, event_end))
-        return out
+        return [
+            self._to_calendar_event(start, end)
+            for start, end in self._coord.battery_backup_history_index.between(
+                start_date, end_date
+            )
+        ]
