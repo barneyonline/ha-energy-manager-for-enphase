@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.helpers import device_registry as dr
 
 from custom_components.enphase_ev import diagnostics
@@ -24,6 +25,27 @@ from custom_components.enphase_ev.const import (
 )
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL, RANDOM_SITE_ID
+
+
+def test_repair_diagnostics_hide_site_context_and_keep_status() -> None:
+    placeholders = {
+        "site_id": RANDOM_SITE_ID,
+        "site_name": "Private site",
+        "last_error": f"Failed for {RANDOM_SITE_ID}",
+        "last_status": "503",
+    }
+    data = {"entry_id": "private-entry", "site_metrics": {"site_id": RANDOM_SITE_ID}}
+    keys = diagnostics.ISSUE_KEYS_TO_REDACT
+    assert async_redact_data(placeholders, keys) == {
+        "site_id": "**REDACTED**",
+        "site_name": "**REDACTED**",
+        "last_error": "**REDACTED**",
+        "last_status": "503",
+    }
+    assert async_redact_data(data, keys) == {
+        "entry_id": "**REDACTED**",
+        "site_metrics": "**REDACTED**",
+    }
 
 
 def test_history_pagination_health_is_detached_and_contains_only_counts(

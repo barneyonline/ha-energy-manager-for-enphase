@@ -21,6 +21,15 @@ from .scalar_helpers import coerce_snapshot_bool
 
 DIAGNOSTIC_CAPTURE_ERRORS = (RuntimeError, TypeError, ValueError, AttributeError)
 
+# Core 2027.1+ exports repair data separately from our diagnostics payload.
+ISSUE_KEYS_TO_REDACT = {
+    CONF_SITE_ID,
+    "site_name",
+    "entry_id",
+    "site_metrics",
+    "last_error",
+}
+
 TO_REDACT = [
     OPT_LOCAL_GATEWAY_PIN,
     "e_auth_token",
