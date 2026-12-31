@@ -650,7 +650,32 @@ measured at sample time. The primary carrier is matched by interface
 name. Only numeric signal readings and recognized connection states are
 copied. Network addresses, Wi-Fi names and task IDs from these documents
 are discarded. MQTT counters and task IDs cannot confirm control requests.
-Equipment health and alarms retain their existing inventory and event sources.
+Connectivity also displays a bounded `local_equipment` summary from existing
+power, controller and inverter polls. Concurrent power and controller reads
+share a single inventory request. Each reader checks authorization and keeps
+its own timeout. Only the other reader may reuse a response less than five
+seconds old with the same owner session and battery roster. The existing
+parsed controller cache retains its own freshness rules. Equipment groups require matched
+inventory. The gateway device diagnostics include the same anonymous summary.
+A missed connectivity poll cannot erase a fresh warning. Connectivity
+reschedules its own expiry on equipment changes. Meter status follows the
+discovery receipt, with 330 seconds for normal status and 60 seconds for
+faults. Other observations expire after two poll periods, with separate device
+report limits of 90 seconds for the controller, ten minutes for batteries
+and 16 minutes for daylight inverter reports. Explicit fresh normal reports
+can establish recovery. Missing data cannot. This summary leaves cloud
+alarms, task status and power validation unchanged.
+
+Grid Profile and Export Limit subscribers share a single optional
+`GET /ivp/sc/status` before the slower home read on each health cycle.
+It has a two-second budget, 40-second expiry and five-minute retry delay
+for missing or malformed data. Scheduler authorization failures and
+Retry-After responses defer only the scheduler check. A longer server delay
+takes precedence. The shared credential and device-wide cooldown are unchanged. Extract the profile display name,
+open or closed disconnect state and a single explicit PEL event flag.
+Only the cloud display's trailing numeric version is ignored for comparison.
+No profile revision, curtailment cause, lost energy or command confirmation
+can be inferred from this diagnostic snapshot.
 
 ### Local System Controller and Dry Contacts
 
@@ -908,8 +933,9 @@ pinned settings, telemetry and control requests. Redirects and
 environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
 The gateway authenticates the signature. The token is renewed on the next eligible read within
-one hour of expiry. Settings access denial or an HTTP 401 on an optional
-read invalidates it.
+one hour of expiry. Settings access denial invalidates the token. An HTTP
+401 on an optional read also invalidates it, except on the scheduler status
+endpoint (`/ivp/sc/status`), which has its own access cooldown.
 An HTTP 403 pauses only the affected optional reader for at least five minutes,
 respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.

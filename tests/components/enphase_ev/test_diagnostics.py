@@ -2202,9 +2202,18 @@ async def test_device_diagnostics_heatpump_runtime_errors_are_swallowed(
 
 @pytest.mark.asyncio
 async def test_device_diagnostics_envoy_includes_gateway_summary(
-    hass, config_entry
+    hass, config_entry, freezer
 ) -> None:
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.local_meters import GatewayMeter
+
+    freezer.move_to("2027-01-01 01:00:00")
     coord = DummyCoordinator()
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_LOCAL_GATEWAY_ENABLED: True}
+    )
+    coord.config_entry = config_entry
+    coord.inventory_view.matches_monitor = lambda serial: serial == "private-gateway"
     coord.inventory_view.type_bucket = lambda type_key: (
         {  # type: ignore[attr-defined]
             "type_label": "Gateway",
@@ -2239,6 +2248,13 @@ async def test_device_diagnostics_envoy_includes_gateway_summary(
     )
     config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
 
+    runtime = coord.live_status_runtime = config_entry.runtime_data.live_status
+    runtime.meter_observations = (
+        GatewayMeter("production", 987654, "normal", ("phase_loss",), None, None),
+    )
+    runtime.gateway_health.equipment.meters(
+        "private-gateway", runtime.meter_observations
+    )
     dev_reg = dr.async_get(hass)
     device = dev_reg.async_get_or_create(
         config_entry_id=config_entry.entry_id,
@@ -2248,6 +2264,21 @@ async def test_device_diagnostics_envoy_includes_gateway_summary(
     )
 
     result = await diagnostics.async_get_device_diagnostics(hass, config_entry, device)
+    local = result["local_equipment"]
+    assert local == {
+        "production_meter": {
+            "observed": 1,
+            "warning_count": 1,
+            "warnings": [
+                {
+                    "device_index": 1,
+                    "status": "warning",
+                    "first_observed_utc": "2027-01-01T01:00:00+00:00",
+                }
+            ],
+        }
+    }
+    assert "987654" not in str(local) and "private-gateway" not in str(local)
     summary = result["gateway_summary"]
     assert result["type_key"] == "envoy"
     assert summary["connectivity"] == "degraded"

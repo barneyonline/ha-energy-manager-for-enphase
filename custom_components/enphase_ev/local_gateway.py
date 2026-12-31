@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 import aiohttp
 from homeassistant.util import dt as dt_util
 
+from .availability import deadline, expired
 from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
 from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
 from xml.etree.ElementTree import ParseError
@@ -26,9 +27,15 @@ from .api_client.local_power import (
     local_power_match,
 )
 from .local_battery_telemetry import INVENTORY, STATUS, SCHEDULER
-from . import local_controller, local_health, local_inverters, local_panel_energy
+from . import (
+    local_controller,
+    local_health,
+    local_inverters,
+    local_panel_energy,
+    local_scheduler_status,
+)
 from .local_recovery import MonitorCache
-from .local_meters import GatewayMeter, MeterFault
+from .local_meters import MeterFault
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
 from homeassistant.helpers.storage import Store
@@ -39,9 +46,10 @@ _OWNER_RENEWAL_COOLDOWN_SECONDS = 300
 _OBSERVATION_INTERVAL_SECONDS = 60
 _OPTIONAL_READ_TIMEOUT = 4.0
 # home.json can take more than 20 seconds when the cloud link is down.
-_READ_TIMEOUTS = {"inverter_inventory": 30.0, "health": 24.0}
+_READ_TIMEOUTS = {"inverter_inventory": 30.0, "health": 24.0, "scheduler_status": 2.0}
 _PUBLICATION_ALLOWANCE = 0.25
 _INVENTORY_TIMEOUT = 1.0
+_SUNRISE_GRACE_SECONDS = 30 * 60
 
 type _InverterResource = Literal[
     "inverter_power", "inverter_inventory", "inverter_energy"
@@ -54,6 +62,7 @@ type _OptionalResource = Literal[
     "contacts",
     "health",
     "mqtt",
+    "scheduler_status",
     "battery_status",
     "battery_flags",
 ] | _InverterResource
@@ -99,6 +108,17 @@ class SchedulerConflict(GatewayConflict):
         self.reading = reading
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _InventorySnapshot:
+    owner: surface.OwnerCredential
+    batteries: frozenset[str]
+    source: Literal["power", "controller"]
+    received: float
+    report: object
+    controller: local_controller.Controller | None
+    failed: bool = False
+
+
 class LocalGateway:
     """One pinned client per entry, scoped to a verified cloud identity."""
 
@@ -110,6 +130,8 @@ class LocalGateway:
         self._firmware: str | None = None
         self._firmware_until = 0.0
         self._inverter_task: asyncio.Task[None] | None = None
+        self._inventory_lock = asyncio.Lock()
+        self._inventory_snapshot: _InventorySnapshot | None = None
         self._controller_cache: local_controller.Controller | None = None
         self._grid_task: asyncio.Task[None] | None = None
         self._access_retry: dict[_OptionalResource, float] = {
@@ -121,6 +143,7 @@ class LocalGateway:
             "contacts": 0.0,
             "health": 0.0,
             "mqtt": 0.0,
+            "scheduler_status": 0.0,
             "inverter_power": 0.0,
             "inverter_inventory": 0.0,
             "inverter_energy": 0.0,
@@ -337,6 +360,8 @@ class LocalGateway:
     def clear(self, *, preserve_schedule: bool = False) -> None:
         self._firmware = None
         if self._display is not None:
+            self._display.gateway_health.equipment.clear()
+            self._display.scheduler_status.clear()
             self._display.gateway_health.publish_firmware(None)
         if self._health_task is not None:
             self.retire_observation(self._health_task)
@@ -348,6 +373,7 @@ class LocalGateway:
             self._inverter_task = None
             assert self._display is not None
             self._display.set_local_inverters(None)
+        self._inventory_snapshot = None
         self._controller_cache = None
         if self._grid_task is not None:
             self.retire_observation(self._grid_task)
@@ -600,11 +626,11 @@ class LocalGateway:
                     ),
                     self._firmware_until - time.monotonic(),
                 )
-            if display.gateway_health.listeners and (
-                self._health_task is None or self._health_task.done()
-            ):
+            if (
+                display.gateway_health.listeners or display.scheduler_status.listeners
+            ) and (self._health_task is None or self._health_task.done()):
                 self._health_task = coordinator.hass.async_create_background_task(
-                    self._monitor_health(coordinator, scope, display.gateway_health),
+                    self._monitor_health(coordinator, scope, display),
                     "enphase_local_gateway_health",
                     eager_start=False,
                 )
@@ -686,7 +712,9 @@ class LocalGateway:
         resource: _OptionalResource,
     ) -> None:
         """Keep access denials scoped to the optional reader that received them."""
-        if response.status == 403:
+        # This optional scheduler endpoint has its own permission and retry
+        # budget. Never pause relay or power reads for a scheduler failure.
+        if response.status == 403 or resource == "scheduler_status":
             retry = time.monotonic() + max(300, response.retry_after or 0)
             self._access_retry[resource] = retry
             await self._save_deadlines()
@@ -739,19 +767,27 @@ class LocalGateway:
         if self._health_task is task:
             assert self._display is not None
             self._display.gateway_health.publish(None)
+            self._display.scheduler_status.clear()
 
     async def _monitor_health(
         self,
         coord: EnphaseCoordinator,
         scope: GatewayScope,
-        feed: local_health.HealthFeed,
+        display: LiveStatusRuntime,
     ) -> None:
         """Run slow home.json reads outside the meter, relay and command deadlines."""
 
+        feed = display.gateway_health
+        scheduler = display.scheduler_status
+
+        def withdraw() -> None:
+            feed.publish(None)
+            scheduler.clear()
+
         def current() -> bool:
-            return bool(feed.listeners) and self._monitor_matches_inventory(
-                coord, scope
-            )
+            return bool(
+                feed.listeners or scheduler.listeners
+            ) and self._monitor_matches_inventory(coord, scope)
 
         while current():
             started = time.monotonic()
@@ -772,13 +808,23 @@ class LocalGateway:
                 except (OSError, aiohttp.ClientError, ValueError):
                     return None
 
-            home = await fetch("health", local_health.HOME)
-            live = await fetch("mqtt", local_health.LIVE)
-            if await self._wait_for_device(lambda: feed.publish(None)):
+            if scheduler.listeners and self._access_delay("scheduler_status") <= 0:
+                retry = await scheduler.poll(
+                    scope.serial,
+                    lambda: fetch("scheduler_status", local_scheduler_status.PATH),
+                )
+                if retry and self._access_delay("scheduler_status") <= 0:
+                    self._access_retry["scheduler_status"] = time.monotonic() + 300
+                    await self._save_deadlines()
+            if feed.listeners:
+                home = await fetch("health", local_health.HOME)
+                live = await fetch("mqtt", local_health.LIVE)
+            if await self._wait_for_device(withdraw):
                 continue
             if not current() or not self._monitor_authorized(scope, owner):
                 return
-            feed.publish(local_health.parse_health(scope.serial, home, live))
+            if feed.listeners:
+                feed.publish(local_health.parse_health(scope.serial, home, live))
             await asyncio.sleep(
                 max(0, started + local_health.POLL_SECONDS - time.monotonic())
             )
@@ -859,8 +905,38 @@ class LocalGateway:
                         resource=resource,
                         on_failure=withdraw,
                     ) as read:
-                        return parse(await read(path), roster)
+                        payload = await read(path)
                 except (OSError, aiohttp.ClientError, ValueError):
+                    return None
+                if resource == "inverter_inventory":
+                    sun = coord.hass.states.get("sun.sun")
+                    # Unknown daylight and sunrise grace cannot establish recovery.
+                    if sun and (
+                        sun.state == "below_horizon"
+                        or (
+                            sun.state == "above_horizon"
+                            and expired(
+                                deadline(
+                                    sun.last_changed, seconds=_SUNRISE_GRACE_SECONDS
+                                )
+                            )
+                        )
+                    ):
+                        try:
+                            display.gateway_health.equipment.inverters(
+                                scope.serial,
+                                payload,
+                                roster,
+                                daylight=sun.state == "above_horizon",
+                            )
+                        except ValueError:
+                            _LOGGER.warning(
+                                "Could not update inverter health observations"
+                            )
+                try:
+                    return parse(payload, roster)
+                except ValueError:
+                    withdraw()
                     return None
 
             power = (
@@ -979,7 +1055,11 @@ class LocalGateway:
                 if display.controller_requested and started >= next_diagnostics:
                     next_diagnostics = started + local_controller.POLL_SECONDS
                     await self._controller_diagnostics(
-                        client, owner, authorize, display
+                        coordinator,
+                        owner,
+                        authorize,
+                        display,
+                        frozenset(coordinator.iter_battery_serials()),
                     )
             # Ending Live Power must not postpone the next controller read.
             await display.wait_for_local_poll(
@@ -991,27 +1071,72 @@ class LocalGateway:
 
     async def _read_inventory(
         self,
-        client: EnphaseEVClient,
+        coordinator: EnphaseCoordinator,
         owner: surface.OwnerCredential,
         authorize: Callable[[], None],
         timeout: float,
+        display: LiveStatusRuntime,
+        batteries: frozenset[str],
+        *,
+        source: Literal["power", "controller"],
     ) -> tuple[object, local_controller.Controller | None]:
-        """Read one authorized inventory snapshot within the caller's budget."""
-        async with (
-            asyncio.timeout(timeout),
-            self._optional_reader(
-                client, owner, authorize, resource="inventory"
-            ) as read,
-        ):
-            report = await read(INVENTORY)
-        return report, local_controller.controller(report)
+        """Share a concurrent poll without extending either reader's budget."""
+        async with asyncio.timeout(timeout) as budget, self._inventory_lock:
+            authorize()
+            cached = self._inventory_snapshot
+            if (
+                cached is not None
+                and cached.owner is owner
+                and cached.batteries == batteries
+                and cached.source != source
+                and time.monotonic() - cached.received < 5
+            ):
+                if cached.failed:
+                    raise ValueError
+                return cached.report, cached.controller
+            if self._access_delay("inventory") > 0:
+                raise ValueError
+            # Keep the same deadline after lock acquisition. Convert a read
+            # timeout inside the lock so the other reader sees that failure.
+            until = budget.when()
+            budget.reschedule(None)
+            try:
+                async with (
+                    asyncio.timeout_at(until),
+                    self._optional_reader(
+                        coordinator.client, owner, authorize, resource="inventory"
+                    ) as read,
+                ):
+                    report = await read(INVENTORY)
+            except (OSError, aiohttp.ClientError, ValueError):
+                if owner is self._owner:
+                    self._inventory_snapshot = _InventorySnapshot(
+                        owner,
+                        batteries,
+                        source,
+                        time.monotonic(),
+                        None,
+                        None,
+                        failed=True,
+                    )
+                raise
+            equipment = display.gateway_health.equipment
+            equipment.batteries(owner.serial, report, batteries)
+            controller = local_controller.controller(report)
+            if controller is not None:
+                equipment.controller(coordinator, owner.serial, controller)
+            self._inventory_snapshot = _InventorySnapshot(
+                owner, batteries, source, time.monotonic(), report, controller
+            )
+            return report, controller
 
     async def _controller_diagnostics(
         self,
-        client: EnphaseEVClient,
+        coordinator: EnphaseCoordinator,
         owner: surface.OwnerCredential,
         authorize: Callable[[], None],
         display: LiveStatusRuntime,
+        batteries: frozenset[str],
     ) -> None:
         """Reuse recent battery inventory, with a bounded independent fallback."""
         cached = self._controller_cache
@@ -1022,7 +1147,13 @@ class LocalGateway:
         elif self._access_delay("inventory") <= 0:
             try:
                 _, reading = await self._read_inventory(
-                    client, owner, authorize, _INVENTORY_TIMEOUT
+                    coordinator,
+                    owner,
+                    authorize,
+                    _INVENTORY_TIMEOUT,
+                    display,
+                    batteries,
+                    source="controller",
                 )
             except (OSError, aiohttp.ClientError, ValueError):
                 pass
@@ -1036,7 +1167,7 @@ class LocalGateway:
                 async with (
                     asyncio.timeout(2),
                     self._optional_reader(
-                        client, owner, authorize, resource="contacts"
+                        coordinator.client, owner, authorize, resource="contacts"
                     ) as read,
                 ):
                     states = await read(local_controller.CONTACTS)
@@ -1131,7 +1262,13 @@ class LocalGateway:
                     return
                 try:
                     report, self._controller_cache = await self._read_inventory(
-                        client, owner, authorize, remaining
+                        coordinator,
+                        owner,
+                        authorize,
+                        remaining,
+                        display,
+                        inventory.batteries,
+                        source="power",
                     )
                     reader.battery_inventory.accept(report)
                 except (OSError, aiohttp.ClientError, ValueError):
@@ -1151,7 +1288,8 @@ class LocalGateway:
                     resource="power",
                     on_failure=withdraw_power,
                 ) as read:
-                    faults: tuple[GatewayMeter, ...] = ()
+                    previous_meters = reader.meters
+                    meter_fault: MeterFault | None = None
                     try:
                         frame = await reader.sample(
                             read,
@@ -1169,7 +1307,7 @@ class LocalGateway:
                             )
                     except MeterFault as fault:
                         # Complete the final session guard before publishing faults.
-                        faults = fault.meters
+                        meter_fault = fault
                         frame = None
             except (
                 OSError,
@@ -1183,16 +1321,27 @@ class LocalGateway:
                 if time.monotonic() < self._access_retry["power"]:
                     continue
             else:
-                if faults:
+                if meter_fault:
                     reader.invalidate()
                     self._power_status = "unavailable"
-                    display.set_local_power(scope.serial, None, faults)
+                    display.gateway_health.equipment.retire_meters(
+                        scope.serial, meter_fault.disabled
+                    )
+                    display.set_local_power(scope.serial, None, meter_fault.meters)
                 elif frame is not None:
                     self._meter_gateway = scope.serial
                     self._meter_timestamp = reader.last_timestamp
                     self._power_status = "active"
                     self._power_success = int(frame.received_at.timestamp())
                     display.set_local_power(scope.serial, frame, reader.meter_samples)
+                elif (
+                    reader.meters is not previous_meters and not display.has_local_power
+                ):
+                    # Discovery can confirm recovery while the power sample is
+                    # still frozen. Never renew a frame with a repeated timestamp.
+                    display.set_local_power(
+                        scope.serial, None, tuple(reader.meters.values())
+                    )
             await display.wait_for_local_poll(started)
 
     @asynccontextmanager

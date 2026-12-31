@@ -14,6 +14,7 @@ from .const import CONF_EMAIL, CONF_SITE_ID, DOMAIN, OPT_LOCAL_GATEWAY_PIN
 from .device_types import parse_type_identifier
 from .energy import SiteEnergyFlow
 from .evse_status_health import async_load_status_history
+from .local_equipment_health import equipment_attributes
 from .log_redaction import redact_text
 from .runtime_data import EnphaseConfigEntry, get_runtime_data
 from .evse_runtime import smart_charging_attributes
@@ -856,6 +857,7 @@ async def async_get_device_diagnostics(
             except (TypeError, ValueError):
                 gateway_count = 0
             payload["gateway_summary"] = _gateway_summary(safe_devices, gateway_count)
+            payload.update(equipment_attributes(coord))
         elif type_key == "microinverter":
             payload["microinverter_summary"] = _microinverter_summary(payload)
         if type_key in ("envoy", "encharge") and coord is not None:

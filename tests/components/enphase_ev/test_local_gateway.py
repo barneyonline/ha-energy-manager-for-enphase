@@ -744,6 +744,7 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "grid",
         "health",
         "mqtt",
+        "scheduler_status",
         "contacts",
         "reserve",
         "inventory",
@@ -3594,7 +3595,7 @@ async def test_local_battery_inventory_is_optional(
 
 @pytest.mark.parametrize("stop", ["roster", "clear", "expired"])
 async def test_local_inverter_monitor(
-    iq_gateway_power_monitor, http, stop, monkeypatch, freezer
+    iq_gateway_power_monitor, http, stop, monkeypatch, freezer, caplog
 ):
     """All reads use the existing pinned owner session, independently of power."""
     monitor = iq_gateway_power_monitor
@@ -3604,6 +3605,7 @@ async def test_local_inverter_monitor(
         "custom_components.enphase_ev.local_gateway.asyncio.sleep", clock.sleep
     )
     coord.include_inverters = True
+    coord.hass.states.async_set("sun.sun", "above_horizon")
     coord.configured_slow_poll_interval = 300
     coord.reported_site_timezone = "UTC"
     coord.inventory_runtime.inverter_roster = lambda: frozenset({"A"})
@@ -3629,6 +3631,9 @@ async def test_local_inverter_monitor(
     ]
     assert display.local_inverters.power["A"].watts == 90
     assert display.local_inverters.reports["A"].communicating
+    assert "inverter" not in display.gateway_health.equipment.attributes(coord).get(
+        "local_equipment", {}
+    )
     assert display.local_inverters.energy.rows["A"].today == 500
     assert not display.local_inverters.energy.weekly_peaks
     gateway.detach_cloud()
@@ -3636,11 +3641,57 @@ async def test_local_inverter_monitor(
     assert 598 <= await clock.advance() <= 600
     assert display.local_inverters is None
     gateway._device_after = 0
+    sun = coord.hass.states.get("sun.sun")
+    sun.last_changed = datetime.now(UTC) - timedelta(minutes=30)
     http.side_effect = [response(power), response(inventory), response("{}")]
     await clock.advance()
+    assert (
+        display.gateway_health.equipment.attributes(coord)["local_equipment"][
+            "inverter"
+        ]["observed"]
+        == 1
+    )
     assert display.local_inverters.panel_display(("A",)).attributes["panels"]["A"] == {
         "status": "missing"
     }
+    offline = json.dumps(
+        inverter_inventory(inverter_report_row("A", stamp, online=False))
+    )
+    equipment = display.gateway_health.equipment
+    http.side_effect = [response(power), response(offline), response("{}")]
+    await clock.advance()
+    assert (
+        equipment.attributes(coord)["local_equipment"]["inverter"]["warning_count"] == 1
+    )
+    with patch.object(equipment, "inverters", side_effect=ValueError):
+        http.side_effect = [response(power), response(inventory), response("{}")]
+        await clock.advance()
+        assert display.local_inverters.reports["A"].communicating
+        assert "Could not update inverter health observations" in caplog.text
+    coord.hass.states.async_remove("sun.sun")
+    http.side_effect = [response(power), response(inventory), response("{}")]
+    await clock.advance()
+    assert (
+        equipment.attributes(coord)["local_equipment"]["inverter"]["warning_count"] == 1
+    )
+    coord.inventory_runtime.inverter_roster = lambda: frozenset({"A", "B"})
+    coord.hass.states.async_set("sun.sun", "above_horizon")
+    coord.hass.states.get("sun.sun").last_changed = datetime.now(UTC) - timedelta(
+        minutes=30
+    )
+    mixed = inverter_inventory(
+        inverter_report_row("A", stamp, online=False),
+        dict(inverter_report_row("B", stamp), device_status=["unknown"]),
+    )
+    http.side_effect = [response(power), response(json.dumps(mixed)), response("{}")]
+    await clock.advance()
+    summary = equipment.attributes(coord)["local_equipment"]["inverter"]
+    assert summary["observed"] == summary["warning_count"] == 1
+    assert not display.local_inverters.reports
+    coord.hass.states.async_set("sun.sun", "below_horizon")
+    http.side_effect = [response(power), response(offline), response("{}")]
+    await clock.advance()
+    assert not equipment.attributes(coord)
     coord.inventory_runtime.inverter_roster = lambda: frozenset({"A", "B", "C"})
     http.side_effect = [
         response(json.dumps([inverter_power_row(sn, stamp, 90) for sn in "ABC"])),
@@ -3666,6 +3717,15 @@ async def test_local_inverter_monitor(
     assert display.local_inverters.energy is None
     assert display.local_inverters.power["A"].watts == 90
     if stop == "clear":
+
+        def malformed_then_inventory(url, **kwargs):
+            if url.endswith("/inverters"):
+                return response("[]")
+            assert not display.local_inverters.power
+            return response(inventory)
+
+        http.side_effect = malformed_then_inventory
+        await clock.advance()
         gateway.clear()
         await gateway.drain()
     else:
@@ -3706,6 +3766,30 @@ async def test_local_inverter_monitor(
         assert display.local_inverters.reports["A"].communicating
 
 
+async def test_enphase_meter_recovery_with_repeated_power_timestamp(
+    iq_gateway_power_monitor, http
+):
+    monitor = iq_gateway_power_monitor
+    display = monitor.display
+    http.side_effect = [TimeoutError()]
+    await monitor.advance()
+    config = json.loads(monitor.meters)
+    config[0]["statusFlags"] = ["phase_loss"]
+    http.side_effect = [response(json.dumps(config))]
+    await monitor.advance()
+    http.side_effect = [response(monitor.meters), response(monitor.sample)]
+    await monitor.advance()
+    meter = display.gateway_health.equipment.attributes(monitor.coord)[
+        "local_equipment"
+    ]["production_meter"]
+    assert meter["warning_count"] == 0
+    assert "last_recovered_utc" in meter
+    assert not display.local_meters and not display.has_local_power
+    http.side_effect = [response(monitor.fresh)]
+    await monitor.advance()
+    assert display.has_local_power
+
+
 async def test_meter_fault_withdraws_power_and_recovers(iq_gateway_power_monitor, http):
     monitor = iq_gateway_power_monitor
     display = monitor.display
@@ -3718,6 +3802,22 @@ async def test_meter_fault_withdraws_power_and_recovers(iq_gateway_power_monitor
     http.side_effect = [response(json.dumps(config))]
     assert await monitor.advance() == 30
     assert display.local_meters[0].flags == ("phase_loss",)
+    equipment = display.gateway_health.equipment
+    assert (
+        equipment.attributes(monitor.coord)["local_equipment"]["production_meter"][
+            "warning_count"
+        ]
+        == 1
+    )
+    # A missing row is not confirmation that the meter has been disabled.
+    http.side_effect = [response("[]")]
+    assert await monitor.advance() == 30
+    assert equipment.attributes(monitor.coord)
+    for eid in (2, 1):
+        config[0].update(state="disabled", eid=eid)
+        http.side_effect = [response(json.dumps(config))]
+        assert await monitor.advance() == 30
+        assert bool(equipment.attributes(monitor.coord)) == (eid != 1)
     assert not display.has_local_power
     await _assert_iq_gateway_recovery(monitor, http)
     assert display.local_meters[0].healthy
@@ -3751,6 +3851,20 @@ async def test_gateway_controller_diagnostics(
             ],
         )
     ]
+    coord.iter_battery_serials = lambda: ["battery"]
+    report.append(
+        dict(
+            type="ENCHARGE",
+            devices=[
+                dict(
+                    serial_num="battery",
+                    communicating=False,
+                    device_status=[],
+                    last_rpt_date=int(time.time()),
+                )
+            ],
+        )
+    )
     http.side_effect = [
         response(INFO),
         response(json.dumps(BODY)),
@@ -3766,6 +3880,12 @@ async def test_gateway_controller_diagnostics(
         "https://envoy.local" + path
         for path in (INVENTORY, local_controller.CONTACTS, local_controller.SETTINGS)
     ]
+    from custom_components.enphase_ev.local_equipment_health import equipment_attributes
+
+    coord.inventory_view.type_bucket = lambda key: {}
+    assert (
+        equipment_attributes(coord)["local_equipment"]["battery"]["warning_count"] == 1
+    )
     assert display.local_contacts["NC1"]["relay_state"] == "open"
     assert display.local_controller.connected
     http.side_effect = [response('{"mains_oper_state":"open"}')]
@@ -3780,7 +3900,11 @@ async def test_gateway_controller_diagnostics(
                 raise ValueError
 
         await gateway._controller_diagnostics(
-            coord.client, gateway._owner, authorize, display
+            coord,
+            gateway._owner,
+            authorize,
+            display,
+            frozenset(coord.iter_battery_serials()),
         )
 
     await poll()
@@ -4288,3 +4412,191 @@ async def test_offline_setup_requires_recoverable_failure(
         await coord.async_bootstrap_first_refresh()
     assert raised.value is error
     assert restore.await_count == int(isinstance(cause, TimeoutError))
+
+
+@pytest.mark.parametrize("status", [200, 401, 403, 429, 503])
+async def test_shared_scheduler_monitor(
+    iq_gateway_power_monitor, http, monkeypatch, status
+):
+    """Two consumers share one scheduled GET and an optional denial stays local."""
+    monitor = iq_gateway_power_monitor
+    gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
+    clock = _MonitorClock(display)
+    # Whole seconds keep exact deadline subtraction independent of host uptime.
+    monotonic = Mock(return_value=int(time.monotonic()) + 1)
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.local_gateway.time",
+        Mock(wraps=time, monotonic=monotonic),
+    )
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.local_gateway.asyncio.sleep", clock.sleep
+    )
+    listeners = [Mock(), Mock()]
+    for listener in listeners:
+        display.scheduler_status.subscribe(listener)
+    gateway._next = 0
+    report = {"events": ["PEL Active", "0"], "profile": {"profile_name": "Grid A"}}
+    http.side_effect = [
+        response(INFO),
+        response(json.dumps(BODY)),
+        response(json.dumps(report)),
+    ]
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    assert await asyncio.wait_for(clock.intervals.get(), 2) == 30
+    assert display.scheduler_status.sample.pel_active is False
+    assert all(listener.call_count == 1 for listener in listeners)
+    assert [
+        c.args[0] for c in http.call_args_list if c.args[0].endswith("/ivp/sc/status")
+    ] == ["https://envoy.local/ivp/sc/status"]
+    assert http.call_args_list[-1].args[0].endswith("/ivp/sc/status")
+    # An existing short cooldown must not start another five-minute delay.
+    gateway._access_retry["scheduler_status"] = monotonic() + 10
+    before = http.call_count
+    await clock.advance()
+    assert http.call_count == before
+    monotonic.return_value += 30
+    store = SimpleNamespace(
+        async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+    )
+    await gateway.restore_deadlines(store)
+    owner_before = gateway._owner
+    http.side_effect = [response(status=status)]
+    await clock.advance()
+    assert gateway._owner is owner_before
+    assert gateway._access_delay("scheduler_status") == (
+        600 if status in (429, 503) else 300
+    )
+    assert gateway._access_delay("grid") < 0
+    assert gateway._access_delay("power") < 0
+    store.async_load.return_value = store.async_save.call_args.args[0]
+    restored = LocalGateway(PIN)
+    await restored.restore_deadlines(store)
+    assert restored._access_delay("scheduler_status") == pytest.approx(
+        gateway._access_delay("scheduler_status"), abs=1
+    )
+    assert display.scheduler_status.sample is None
+    assert display.snapshot.solar_w == 812.3
+
+
+@pytest.mark.parametrize("communicating", [True, False])
+async def test_battery_read_supplies_controller_health_without_optional_entities(
+    iq_gateway_power_monitor, http, communicating
+):
+    from custom_components.enphase_ev.local_equipment_health import equipment_attributes
+
+    monitor = iq_gateway_power_monitor
+    assert not monitor.display.controller_requested
+    monitor.coord.inventory_view.type_bucket = lambda key: {
+        "devices": [{"serial_number": "ctrl", "channel_type": "enpower"}]
+    }
+    device = dict(
+        serial_num="ctrl",
+        last_rpt_date=int(time.time()),
+        communicating=communicating,
+        device_status=["envoy.global.ok", "prop.done"],
+    )
+    replies = _enphase_battery_responses(monitor)
+    replies[-1] = response(
+        json.dumps(
+            [
+                dict(type="ENPOWER", devices=[device]),
+                dict(
+                    type="ENCHARGE",
+                    devices=[dict(device, serial_num="a", communicating=True)],
+                ),
+            ]
+        )
+    )
+    http.side_effect = [*replies, response("{}"), response("{}"), response("{}")]
+    await monitor.advance()
+    groups = equipment_attributes(monitor.coord)["local_equipment"]
+    assert groups["controller"]["warning_count"] == int(not communicating)
+    assert groups["battery"]["observed"] == 1
+    assert monitor.display.local_controller is None
+    assert (
+        sum(
+            call.args[0].endswith("/ivp/ensemble/inventory")
+            for call in http.call_args_list
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("status", [200, 500, "stall"])
+@pytest.mark.parametrize("first", ["power", "controller"])
+async def test_enphase_concurrent_inventory_readers_share_request(
+    iq_gateway_power_monitor, http, first, status
+):
+    monitor = iq_gateway_power_monitor
+    gateway = monitor.gateway
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    reply = response("[]", status=status)
+    sample = reply.__aenter__.return_value
+
+    async def pause():
+        started.set()
+        await resume.wait()
+        return sample
+
+    reply.__aenter__.side_effect = pause
+    http.side_effect = [reply, response("[]")]
+    authorize = Mock()
+
+    def read(source, timeout=2):
+        return gateway._read_inventory(
+            monitor.coord,
+            gateway._owner,
+            authorize,
+            timeout,
+            monitor.display,
+            frozenset({"a"}),
+            source=source,
+        )
+
+    second = "power" if first == "controller" else "controller"
+    if status == "stall":
+        with pytest.raises(TimeoutError):
+            await read(first, 0)
+        assert started.is_set()
+        with pytest.raises(ValueError):
+            await read(second)
+        assert http.call_args_list[-1].args[0].endswith("/ivp/ensemble/inventory")
+        return
+    pending = asyncio.create_task(read(first))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        with pytest.raises(TimeoutError):
+            await read(second, 0)
+        follower = asyncio.create_task(read(second))
+    finally:
+        resume.set()
+    if status == 500:
+        for task in (pending, follower):
+            with pytest.raises(ValueError):
+                await task
+    else:
+        assert await pending == await follower == ([], None)
+    authorize.side_effect = ValueError
+    with pytest.raises(ValueError):
+        await read(second)
+    authorize.side_effect = None
+    gateway._access_retry["inventory"] = time.monotonic() + 10
+    with pytest.raises(ValueError):
+        await read(first)
+    gateway._access_retry["inventory"] = 0
+
+    def inventory_count():
+        return sum(
+            call.args[0].endswith("/ivp/ensemble/inventory")
+            for call in http.call_args_list
+        )
+
+    assert inventory_count() == 1
+    assert await read(first) == ([], None)
+    assert inventory_count() == 2
+    http.side_effect = [response(status=401)]
+    with pytest.raises(ValueError):
+        await read(first)
+    assert not gateway._owner.usable
