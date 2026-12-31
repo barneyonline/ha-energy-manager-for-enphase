@@ -376,3 +376,289 @@ async def test_inventory_latency_does_not_shift_energy_poll(
         )
         assert refresh.await_count == count
         assert sum(c.args == (AGGREGATE,) for c in read.await_args_list) == count
+
+
+def _phase(stamp, **kwargs):
+    return dict(
+        dict(
+            timestamp=stamp,
+            eid=10,
+            activePower=940,
+            voltage=235,
+            freq=50,
+            current=5,
+            pwrFactor=0.8,
+            apparentPower=1175,
+            reactivePower=-705,
+        ),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+async def test_local_meter_channels(iq_gateway_power_reports, count):
+    reports = iq_gateway_power_reports
+    config = reports[METERS][0]
+    config.update(phaseCount=count, phaseMode="three")
+    solar = reports[READINGS][2]
+    stamp = solar["timestamp"]
+    solar.update(
+        channels=[_phase(stamp, eid=10 + i) for i in range(count)]
+        + [_phase(stamp, voltage=4) for _ in range(3 - count)],
+        voltage=245,
+        pwrFactor=-1,
+    )
+    reader = PowerReader()
+    read = AsyncMock(side_effect=reports.__getitem__)
+    frame = await reader.sample(read, BATTERY_SITE)
+    assert frame.solar_w == solar["activePower"]
+    production, consumption = reader.meter_samples
+    assert (
+        set(reader.meters)
+        == {production.kind, consumption.kind}
+        == {"production", "consumption"}
+    )
+    assert consumption.channels == ()
+    assert production.reported.timestamp() == stamp
+    assert [c.channel for c in production.channels] == list(range(1, count + 1))
+    assert production.channels[0].voltage_v == 235
+    assert production.channels[0].power_factor == 0.8
+    assert production.phase_mode == "three"
+    assert await reader.sample(read, BATTERY_SITE) is None
+    assert [call.args[0] for call in read.await_args_list].count(METERS) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(voltage=False),
+        dict(current=-1),
+        dict(reactivePower=float("nan")),
+        dict(activePower=True),
+        dict(apparentPower=-5),
+        dict(freq=0),
+        dict(timestamp=1),
+    ],
+)
+async def test_bad_channel_does_not_break_power(iq_gateway_power_reports, change):
+    reports = iq_gateway_power_reports
+    reports[METERS][0].update(phaseCount=1)
+    solar = reports[READINGS][2]
+    solar["channels"] = [_phase(solar["timestamp"], **change)]
+    await _assert_only_aggregate_power(reports)
+
+
+async def _add_meter_entities(hass, *entities, config_entry=None):
+    import logging
+    from homeassistant.helpers.entity_component import EntityComponent
+
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    for entity in entities:
+        entity._attr_entity_registry_enabled_default = True
+        entity.entity_id = f"sensor.test_{entity._meter_kind}_meter"
+    await component.async_add_entities(list(entities))
+
+
+async def test_meter_entity_overlay(
+    hass,
+    config_entry,
+    bind_loaded_enphase_entry,
+    coordinator_factory,
+    iq_gateway_power_reports,
+):
+    from custom_components.enphase_ev.sensor_gateway import (
+        EnphaseGatewayConsumptionMeterSensor,
+        EnphaseGatewayProductionMeterSensor,
+    )
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+
+    coord = coordinator_factory(serials=[])
+    coord.last_update_success = True
+    coord.update_interval = None
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_LOCAL_GATEWAY_ENABLED: True}
+    )
+    bind_loaded_enphase_entry(coord)
+    coord.config_entry = config_entry
+    devices = [
+        dict(
+            name=f"{kind} Meter",
+            channel_type=f"{kind.lower()}_meter",
+            status="not_reporting",
+            connected=False,
+        )
+        for kind in ("Production", "Consumption")
+    ]
+    coord.inventory_runtime._set_type_device_buckets(
+        {"envoy": {"count": 2, "devices": devices}}, ["envoy"]
+    )
+    runtime = coord.live_status_runtime
+    production = EnphaseGatewayProductionMeterSensor(coord)
+    consumption = EnphaseGatewayConsumptionMeterSensor(coord)
+    await _add_meter_entities(hass, production, consumption, config_entry=config_entry)
+    assert hass.states.get(production.entity_id).state == "Not Reporting"
+    reports = iq_gateway_power_reports
+    grid, _, solar = reports[READINGS]
+    for config in reports[METERS][:2]:
+        config.update(phaseCount=1, phaseMode="three")
+    stamp = solar["timestamp"]
+    solar["channels"] = [
+        _phase(stamp),
+        _phase(stamp, voltage=2),
+        _phase(stamp, voltage=6),
+    ]
+    grid["channels"] = [_phase(stamp, pwrFactor=-1)]
+    reader = PowerReader()
+    frame = await reader.sample(
+        AsyncMock(side_effect=reports.__getitem__), BATTERY_SITE
+    )
+    runtime.set_local_power("site", frame, reader.meter_samples)
+    state = hass.states.get(production.entity_id)
+    assert state.state == "Normal"
+    attrs = state.attributes
+    assert attrs["source"] == "local_gateway"
+    assert attrs["connected"] is True
+    assert attrs["last_reported_utc"] == reader.meter_samples[0].reported.isoformat()
+    assert attrs["phase_count"] == 1
+    assert attrs["phase_mode"] == "three"
+    assert attrs["status_flags"] == []
+    assert attrs["phase_measurements"] == [
+        dict(
+            channel=1,
+            voltage_v=235,
+            current_a=5,
+            frequency_hz=50,
+            active_power_w=940,
+            apparent_power_va=1175,
+            reactive_power_var=-705,
+            power_factor=0.8,
+        )
+    ]
+    assert (
+        consumption.extra_state_attributes["phase_measurements"][0]["power_factor"]
+        is None
+    )
+    assert devices[0]["connected"] is False
+    for status, label in (("error", "Error"), ("warning", "Warning")):
+        devices[0].update(status=status, statusText="Normal")
+        assert production.native_value == label
+        assert devices[0]["statusText"] == "Normal"
+        mixed = production.extra_state_attributes
+        assert mixed["status_text"] == label
+        assert mixed["status_source"] == "cloud"
+        assert mixed["connected"] is True
+        assert mixed["phase_measurements"] == attrs["phase_measurements"]
+    del devices[0]["statusText"]
+    devices[0]["status"] = "not_reporting"
+    runtime.sync_gateway(lambda: "replacement")
+    assert hass.states.get(production.entity_id).state == "Not Reporting"
+    assert "phase_measurements" not in hass.states.get(production.entity_id).attributes
+    fault = replace(
+        reader.meter_samples[0], flags=("phase_loss",), reported=None, channels=()
+    )
+    runtime.set_local_power("site", None, (fault,))
+    assert production.native_value == "Warning"
+    assert production.extra_state_attributes["status_flags"] == ["phase_loss"]
+    assert "phase_measurements" not in production.extra_state_attributes
+    assert consumption.native_value == "Not Reporting"
+    assert production.extra_state_attributes["connected"] is None
+    runtime.set_local_power("site", None, (replace(fault, status="offline"),))
+    assert production.extra_state_attributes["connected"] is False
+    runtime.set_local_power("site", None, (replace(fault, flags=("error",)),))
+    assert production.native_value == "Error"
+    assert production.extra_state_attributes["status_source"] == "local_gateway"
+    runtime.set_local_power("site", None, (replace(fault, status="error"),))
+    assert production.native_value == "Error"
+    runtime.clear_local_power()
+    assert hass.states.get(production.entity_id).state == "Not Reporting"
+    assert "source" not in production.extra_state_attributes
+    for entity in (production, consumption):
+        await entity.async_remove()
+    assert not runtime._meter_listeners
+
+
+async def test_meter_without_local_runtime(hass, coordinator_factory):
+    from custom_components.enphase_ev.sensor_gateway import (
+        EnphaseGatewayProductionMeterSensor,
+    )
+
+    coord = coordinator_factory(serials=[])
+    coord.update_interval = None
+    entity = EnphaseGatewayProductionMeterSensor(coord)
+    await _add_meter_entities(hass, entity)
+    assert coord.live_status_runtime is None
+    assert entity.extra_state_attributes == {}
+    await entity.async_remove()
+
+
+@pytest.mark.parametrize("count,second", [(2, 10), (1, 11), (2, False)])
+async def test_ambiguous_channel_inventory(iq_gateway_power_reports, count, second):
+    reports = iq_gateway_power_reports
+    reports[METERS][0].update(phaseCount=count)
+    solar = reports[READINGS][2]
+    stamp = solar["timestamp"]
+    solar["channels"] = [_phase(stamp), _phase(stamp, eid=second)]
+    await _assert_only_aggregate_power(reports)
+
+
+async def test_meter_listener_failure_and_expiry(iq_gateway_power_frame, caplog):
+    from custom_components.enphase_ev.local_meters import GatewayMeter
+
+    runtime = LiveStatusRuntime()
+    seen = []
+    runtime.subscribe_local_meters(Mock(side_effect=ValueError))
+    runtime.subscribe_local_energy(lambda frame, _: seen.append(frame))
+    sample = GatewayMeter("production", 1, "normal", (), "three", 1)
+    runtime.set_local_power("site", iq_gateway_power_frame, (sample,))
+    assert seen == [iq_gateway_power_frame]
+    warning = "A meter entity rejected its state update"
+    assert caplog.messages.count(warning) == 1
+    runtime._local_received_at -= 61
+    runtime._schedule_local_expiry()
+    expired = asyncio.Event()
+    runtime.subscribe_local_meters(expired.set)
+    await asyncio.wait_for(expired.wait(), 2)
+    assert not runtime.local_meters
+    assert seen == [iq_gateway_power_frame, None]
+    assert caplog.messages.count(warning) == 2
+
+
+async def _assert_only_aggregate_power(reports):
+    solar = reports[READINGS][2]
+    reader = PowerReader()
+    frame = await reader.sample(
+        AsyncMock(side_effect=reports.__getitem__), BATTERY_SITE
+    )
+    assert frame.solar_w == solar["activePower"]
+    assert reader.meter_samples[0].channels == ()
+
+
+@pytest.mark.parametrize(
+    "factor, expected", [(0.8, 0.8), (0.800001, None), (0.7, 0.7), (0.699999, None)]
+)
+async def test_power_factor_tolerance(iq_gateway_power_reports, factor, expected):
+    reports = iq_gateway_power_reports
+    reports[METERS][0].update(phaseCount=1)
+    solar = reports[READINGS][2]
+    solar["channels"] = [
+        _phase(
+            solar["timestamp"], activePower=750, apparentPower=1000, pwrFactor=factor
+        )
+    ]
+    reader = PowerReader()
+    await reader.sample(AsyncMock(side_effect=reports.__getitem__), BATTERY_SITE)
+    assert reader.meter_samples[0].channels[0].power_factor == expected
+
+
+async def test_meter_publication_deferred_during_unload(iq_gateway_power_frame):
+    runtime = LiveStatusRuntime()
+    write = Mock()
+    runtime.subscribe_local_meters(write)
+    runtime.set_local_power("site", iq_gateway_power_frame)
+    write.reset_mock()
+    with pytest.raises(RuntimeError), runtime.defer_removal_fallback():
+        runtime.clear_local_power()
+        write.assert_not_called()
+        raise RuntimeError
+    write.assert_called_once()

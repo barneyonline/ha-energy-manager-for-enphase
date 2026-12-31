@@ -633,6 +633,32 @@ requests an owner token or wakes a cloud poll.
   integration keep their own data sources. External automations that use these
   sensors see the new values and cadence.
 
+#### Local meter diagnostics
+
+The optional Production Meter and Consumption Meter entities retain their
+cloud discovery and identity. They subscribe to the same local power cycle
+and expiry timer. No extra HTTP requests are needed. Discovery matches
+enabled production and net-consumption meters by unique EID. The five-minute
+configuration cache supplies `phase_mode`, `phase_count`, `metering_status`
+and `status_flags`. A current meter reading supplies `connected` and
+`last_reported_utc`. An explicit meter fault invalidates site power and
+can still report its flags after the session guard succeeds. Cloud equipment
+errors take precedence. A cloud warning remains visible unless the gateway
+reports an error. The `status_source` attribute identifies the selected status
+independently of local measurements. Failed or expired reads restore cloud diagnostics.
+
+`phase_measurements` lists the original one-based channel position,
+`voltage_v`, `current_a`, `frequency_hz`, `active_power_w`, `apparent_power_va`,
+`reactive_power_var` and `power_factor`. The gateway may report three slots
+with only one configured phase. Require the configured number of distinct
+channels at the meter timestamp. The 80–400 V and 40–70 Hz filters exclude
+unwired inputs and implausible readings. These are display filters only.
+Power factor stays unknown for zero apparent power, a sign mismatch, an
+out-of-range value or a difference over 0.05 from channel watts divided by VA.
+Measurements can differ from aggregate readings during load changes.
+Channel readings never feed site power or energy calculations. Channel attributes are
+excluded from recorder history.
+
 #### Local IQ Battery telemetry
 
 On battery sites, the power reader also requests `/ivp/ensemble/inventory`
