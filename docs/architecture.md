@@ -616,7 +616,11 @@ negative in-interval outage check to attribute user intent. A positive
 outage report takes precedence. Grid commands and the reconnect UI alone
 cannot confirm a transition. The calendar merges up to 64 completed local
 intervals for the current verified gateway with existing cloud history.
-Unmatched local intervals are in memory only.
+Completed observations use a private versioned Home Assistant store per
+entry, with site and gateway checks on restore. Writes are coalesced and
+flushed at unload. A missing identity leaves saved observations dormant.
+A different gateway clears them. Open intervals, power samples and command
+intent are never restored. Entry removal deletes the store.
 
 While islanded, meter timestamps must be at or after the opening, grid
 exchange within 50 W of zero and battery reports current. The estimate uses
@@ -1852,7 +1856,10 @@ Request eligibility, retry delays and device measurement deadlines stay unchange
 An explicit failure ends the allowance immediately.
 
 After expiry or failure, backup queries ending by the last verified read can
-still use the saved events. A rejected response preserves the complete history
+still use the saved events. Later queries can return partial history when
+a matched local interval intersects the requested range. An uncovered range
+still fails rather than returning a misleading empty result.
+A rejected response preserves the complete history
 and records the validation reason in the endpoint's last error without storing
 the rejected payload. System history needs a complete scan to confirm an empty
 range. For chargers the version source is firmware details, while the catalogue
