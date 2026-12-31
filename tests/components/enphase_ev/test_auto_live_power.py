@@ -51,10 +51,11 @@ def live_site(hass, coordinator_factory, config_entry, monkeypatch):
     return runtime
 
 
-async def refresh(runtime, charging, **fields):
+async def refresh(runtime, charging, *, response_ts=None, **fields):
     coord = runtime.coordinator
     coord.client.status.return_value = {
-        "evChargerData": [{"sn": RANDOM_SERIAL, "charging": charging, **fields}]
+        "ts": response_ts,
+        "evChargerData": [{"sn": RANDOM_SERIAL, "charging": charging, **fields}],
     }
     await coord.async_refresh()
     assert coord.last_update_success
@@ -80,6 +81,37 @@ async def test_auto_live_power_transition(live_site, initial):
         runtime.coordinator.client.stream_live_power.assert_awaited_once()
     finally:
         await runtime.live_status.async_stop()
+
+
+async def test_unplug_alone_confirms_stop(live_site):
+    try:
+        await refresh(live_site, True)
+        await refresh(live_site, None, pluggedIn=False)
+        live_site.coordinator.client.stream_live_power.assert_awaited_once()
+    finally:
+        await live_site.live_status.async_stop()
+
+
+async def test_stream_throttle_defers_scheduled_samples(live_site):
+    coord = live_site.coordinator
+    live = live_site.live_status
+    coord.client.stream_live_power.side_effect = aiohttp.ClientResponseError(
+        Mock(), (), status=503, headers={"Retry-After": "240"}
+    )
+    sample = AsyncMock(return_value=None)
+    try:
+        await refresh(live_site, False)
+        await refresh(live_site, True)
+        await live._task
+        live.start_sampling(
+            coord.hass, lambda: "GW", sample, interval=timedelta(seconds=30)
+        )
+        await asyncio.sleep(0)
+        sample.assert_not_awaited()
+        assert live._sample_timer.when() >= live._auto_retry_at
+    finally:
+        await live.async_stop_sampling()
+        await live.async_stop()
 
 
 @pytest.mark.parametrize("source", ["sample", "stream"])
@@ -142,19 +174,13 @@ async def test_auto_live_power_invalid_reports_and_reload(live_site):
     runtime = live_site
     coord = runtime.coordinator
     now = datetime.now(timezone.utc)
-    await refresh(runtime, True, status_reported_at=now.timestamp())
-    await refresh(runtime, False, status_reported_at=now.timestamp())
-    await refresh(
-        runtime, False, status_reported_at=(now - timedelta(seconds=1)).timestamp()
-    )
-    await refresh(
-        runtime, False, status_reported_at=(now - timedelta(days=1)).timestamp()
-    )
+    await refresh(runtime, True, response_ts=now.timestamp())
+    await refresh(runtime, False, response_ts=now.timestamp())
+    await refresh(runtime, False, response_ts=(now - timedelta(seconds=1)).timestamp())
+    await refresh(runtime, False, response_ts=(now - timedelta(days=1)).timestamp())
     await refresh(runtime, True)
     await refresh(runtime, None, connectorStatusType="UNAVAILABLE")
-    await refresh(
-        runtime, None, status_reported_at="invalid", connectorStatusType="AVAILABLE"
-    )
+    await refresh(runtime, None, response_ts="invalid", connectorStatusType="AVAILABLE")
     await refresh(runtime, False)
     coord.config_entry.runtime_data = EnphaseRuntimeData(coord)
     coord.config_entry.runtime_data.live_status.configure_fields(frozenset())
@@ -239,6 +265,7 @@ async def test_auto_live_power_standalone_profile(live_site, monkeypatch, phases
         (300, 0, 0, True),
         (900, 900, 0, True),
         (10, 10, 0, True),
+        (10, 10, None, True),
         (10, 0, 300, False),
         (10, 0, 5, False),
         (10, 0, 6, False),
@@ -253,11 +280,15 @@ async def test_auto_live_power_status_clocks(
     cloud = Mock(_json=AsyncMock())
     try:
         for charging, age, response_age in [
-            (False, idle_age, 5),
+            (False, idle_age, 5 if server_age is not None else None),
             (True, charging_age, server_age),
         ]:
             cloud._json.return_value = {
-                "meta": {"serverTimeStamp": (now - response_age) * 1000},
+                "meta": (
+                    {"serverTimeStamp": (now - response_age) * 1000}
+                    if response_age is not None
+                    else {}
+                ),
                 "data": {
                     "chargers": [
                         {

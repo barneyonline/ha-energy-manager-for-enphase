@@ -5869,17 +5869,17 @@ class EnphaseCoordinator(
             # Use explicit telemetry before pending commands override the UI state.
             if context.live_power_observations is not None and (
                 explicit_charging is not None
+                or explicit_plugged is False
                 or connector_status_norm in EVSE_ACTIVE_POWER_STATUSES
                 or connector_status_norm in EVSE_INACTIVE_POWER_STATUSES
                 or connector_status_norm
                 in {"AVAILABLE", "IDLE", "PREPARING", "DISCONNECTED"}
             ):
-                # The server can confirm a transition between charger reports.
-                # Never replace a stale or invalid response clock with a newer one.
-                clock = data_ts if data_ts is not None else status_reported_at
+                # A charger meter report can span several status transitions.
+                # Use receipt time only when the response clock is absent.
                 observed = (
-                    charger_sample_datetime(clock)
-                    if clock is not None
+                    charger_sample_datetime(data_ts)
+                    if data_ts is not None
                     else status_received_at
                 )
                 if observed is not None:

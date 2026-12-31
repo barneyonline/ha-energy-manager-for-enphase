@@ -772,7 +772,6 @@ class LiveStatusRuntime:
         interval_s = interval.total_seconds() if interval is not None else 0.0
         last_tick_at = 0.0
         sampled_at = 0.0
-        retry_at = 0.0
 
         def schedule_expiry() -> None:
             if self._sample_expiry is not None:
@@ -798,11 +797,11 @@ class LiveStatusRuntime:
             if self._sample_timer is not None:
                 self._sample_timer.cancel()
             self._sample_timer = loop.call_at(
-                max(last_tick_at + interval_s, retry_at), tick
+                max(last_tick_at + interval_s, self._auto_retry_at), tick
             )
 
         async def sample(serial: str, ready: asyncio.Event) -> None:
-            nonlocal retry_at, sampled_at
+            nonlocal sampled_at
             seen_chargers: set[str] = set()
             fields = self._required_fields
             published_site: LiveStatusFrame | None = None
@@ -855,8 +854,7 @@ class LiveStatusRuntime:
                 result = await read_sample(serial, publish)
             except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
                 if (delay := live_status_retry_delay(err)) is not None:
-                    retry_at = loop.time() + delay
-                    self._auto_retry_at = max(self._auto_retry_at, retry_at)
+                    self._auto_retry_at = max(self._auto_retry_at, loop.time() + delay)
                 _LOGGER.debug("Live Power sample failed with %s", type(err).__name__)
             else:
                 if isinstance(result, LivePowerSample):
@@ -883,7 +881,7 @@ class LiveStatusRuntime:
             last_tick_at = loop.time()
             schedule_next()
             if (
-                loop.time() < retry_at
+                self.auto_live_power_backoff
                 or (self._task is not None and not self._task.done())
                 or (self._sample_task is not None and not self._sample_task.done())
             ):
