@@ -63,6 +63,11 @@ exclusions narrows the surviving sites. Device lookups use the entry-scoped
 registry API directly. Migrated composite device IDs resolve through their
 current split devices.
 
+Core 2027.1 and later use `ISSUE_KEYS_TO_REDACT` to hide site identifiers,
+site names, entry IDs, site metrics and error text in exported repair data
+and translation placeholders. This does not redact issue IDs or change
+the repair shown in Home Assistant.
+
 Entry-specific Repairs carry `config_entry_id`. Diagnostic issue
 IDs are entry-scoped. Migrating a legacy diagnostic preserves its dismissal only
 when its saved site matches the entry. System-event reconciliation uses
