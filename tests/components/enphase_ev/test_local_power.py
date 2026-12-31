@@ -362,18 +362,30 @@ async def test_inventory_latency_does_not_shift_energy_poll(
     """Both caches use scheduled starts even if gateway latency varies."""
     reader = PowerReader()
     reports = iq_gateway_power_reports
-    reports[AGGREGATE].update(Max_energy=10000, ENC_agg_avail_energy=2550)
+    reports[AGGREGATE].update(
+        Max_energy=10000, ENC_agg_avail_energy=2550, ENC_agg_backup_energy=2000
+    )
     read = AsyncMock(side_effect=reports.__getitem__)
-    refresh = AsyncMock()
+    devices = [
+        dict(serial_num=serial, communicating=True, last_rpt_date=int(time.time()))
+        for serial in ROSTER
+    ]
+    refresh = AsyncMock(
+        side_effect=lambda: reader.battery_inventory.accept(
+            [dict(type="ENCHARGE", devices=devices)]
+        )
+    )
     for start, latency, count in ((100, 0.5, 1), (105, 0.25, 1), (130, 0.1, 2)):
         _advance_meter_timestamp(reports)
         monkeypatch.setattr(
             "custom_components.enphase_ev.api_client.local_power.time",
             Mock(monotonic=lambda: start + latency, time=time.time),
         )
-        await reader.sample(
+        sample = await reader.sample(
             read, BATTERY_SITE, started=start, refresh_inventory=refresh
         )
+        assert sample.gateway_batteries.energy_kwh == 2.55
+        assert sample.gateway_batteries.reserved_kwh == 2
         assert refresh.await_count == count
         assert sum(c.args == (AGGREGATE,) for c in read.await_args_list) == count
 

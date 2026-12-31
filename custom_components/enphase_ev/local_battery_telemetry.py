@@ -28,19 +28,29 @@ class BatteryReading:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredEnergy:
+    available_kwh: float | None
+    reserved_kwh: float | None
+    received_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class GatewayBatteries:
     members: dict[str, BatteryReading] = field(repr=False)
     energy_kwh: float | None
     energy_received_at: datetime
+    reserved_kwh: float | None = None
 
     @property
     def latest_serial(self) -> str:
         return max(self.members, key=lambda serial: self.members[serial].reported_at)
 
 
-def available_kwh(aggregate: dict[str, Any]) -> float | None:
+def stored_energy_kwh(
+    aggregate: dict[str, Any], key: str = "ENC_agg_avail_energy"
+) -> float | None:
     """Only accept stored energy within the reported site capacity."""
-    wh = aggregate.get("ENC_agg_avail_energy")
+    wh = aggregate.get(key)
     capacity = aggregate.get("Max_energy")
     if (
         valid_meter_number(wh)
@@ -101,8 +111,7 @@ class BatteryInventory:
     def sample(
         self,
         devices: dict[str, BatteryPower],
-        energy: float | None,
-        received_at: datetime,
+        energy: StoredEnergy,
     ) -> GatewayBatteries | None:
         """Join a validated power roster to reports by serial, never position."""
         if not self._reports or devices.keys() != self._roster:
@@ -117,4 +126,6 @@ class BatteryInventory:
                 led,
                 device.milliwatts / 1000,
             )
-        return GatewayBatteries(members, energy, received_at)
+        return GatewayBatteries(
+            members, energy.available_kwh, energy.received_at, energy.reserved_kwh
+        )

@@ -3,6 +3,8 @@
 import pytest
 
 from custom_components.enphase_ev.battery_grid_helpers import (
+    accepted_grid_command,
+    outage_evidence,
     grid_relay_candidates,
     local_grid_relay,
     normalize_grid_mode_status_value,
@@ -59,3 +61,34 @@ def test_relay_wrapper_traversal_preserves_candidate_order_and_unknown_values():
 def test_reject_invalid_local_relay(payload):
     with pytest.raises(ValueError):
         local_grid_relay(payload)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {},
+        {"request_id": " "},
+        {"request_id": "x", "success": False},
+        {"request_id": "x", "errors": ["denied"]},
+    ],
+)
+def test_grid_command_rejection(invalid):
+    assert not accepted_grid_command(invalid)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {},
+        {"data": None},
+        {"data": {"error": "invalid", "is_grid_outage": True}},
+        {"is_grid_outage": -1},
+        {"is_grid_outage": 2},
+        {"is_grid_outage": "false"},
+    ],
+)
+def test_invalid_outage_evidence(invalid):
+    assert outage_evidence(invalid) is None
+    assert outage_evidence({"data": {"is_grid_outage": False}}) is False

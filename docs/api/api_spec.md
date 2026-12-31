@@ -4128,7 +4128,7 @@ Example response (anonymized):
   "has_battery": true
 }
 ```
-`is_grid_outage=true` identifies an outage-driven off-grid state. When `show_grid_connect=true`, the Enphase UI is offering a reconnect action, which indicates the site is currently off grid even when `is_grid_outage=false`. This endpoint is useful fallback context; prefer the live-stream `meters.gridRelay` value when available.
+`is_grid_outage=true` reports an outage-driven off-grid state. `show_grid_connect=true` describes availability of the reconnect action and can also appear with closed mains. Prefer a fresh relay observation. With local gateway access enabled, Grid Mode shows Unknown when the reconnect flag alone suggests Off Grid.
 
 ### 2.12.6 Grid Toggle Request Sequence
 Both directions use a confirmation + OTP gate before the relay command is sent.

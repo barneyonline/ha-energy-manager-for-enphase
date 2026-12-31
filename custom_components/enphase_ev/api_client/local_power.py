@@ -16,7 +16,8 @@ from ..local_battery_telemetry import (
     BATTERY_CACHE_SECONDS,
     BatteryInventory,
     BatteryPower,
-    available_kwh,
+    StoredEnergy,
+    stored_energy_kwh,
 )
 from ..local_meters import GatewayMeter, discover_meters
 from ..power_validation import valid_meter_number
@@ -77,8 +78,7 @@ class PowerInventory:
 @dataclass(frozen=True, slots=True)
 class _CachedCharge:
     percent: int
-    energy_kwh: float | None
-    received_at: datetime
+    energy: StoredEnergy
     expires_at: float
     roster: frozenset[str] = field(repr=False)
 
@@ -138,8 +138,11 @@ class PowerReader:
                     raise ValueError
                 self.charge = _CachedCharge(
                     round(soc),
-                    available_kwh(aggregate),
-                    datetime.now(UTC),
+                    StoredEnergy(
+                        stored_energy_kwh(aggregate),
+                        stored_energy_kwh(aggregate, "ENC_agg_backup_energy"),
+                        datetime.now(UTC),
+                    ),
                     now + BATTERY_CACHE_SECONDS,
                     batteries,
                 )
@@ -193,7 +196,8 @@ class PowerReader:
             ):
                 await refresh_inventory()
             telemetry = self.battery_inventory.sample(
-                power_by_serial, self.charge.energy_kwh, self.charge.received_at
+                power_by_serial,
+                self.charge.energy,
             )
         self.meter_samples = tuple(
             m.with_reading(rows[m.eid], stamp) for m in self.meters.values()
