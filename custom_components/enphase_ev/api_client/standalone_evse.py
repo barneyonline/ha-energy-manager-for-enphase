@@ -21,6 +21,7 @@ from ..api_models import (
     LiveStatusObservation,
     PhaseMeasurements,
 )
+from ..cloud_retry import live_status_retry_delay
 from ..const import BASE_URL
 from ..power_validation import EXTREME_SITE_POWER_W
 from .errors import Unauthorized
@@ -286,6 +287,9 @@ async def _standalone_events(
         ValueError,
         OverflowError,
     ) as err:
+        # Let LiveStatusRuntime enforce provider delays after transport cleanup.
+        if live_status_retry_delay(err) is not None:
+            raise
         # Do not log authorizer credentials or signed WebSocket parameters.
         _LOGGER.debug("Standalone EVSE Live Power ended with %s", type(err).__name__)
     finally:

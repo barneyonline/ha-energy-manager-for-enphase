@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Funkcje urządzeń",
             "data": {
+              "evse_auto_live_power": "Uruchom Live Power na początku i na końcu ładowania samochodu elektrycznego",
               "schedule_sync_enabled": "Włącz obsługę harmonogramu",
               "battery_schedules_enabled": "Włącz harmonogram baterii",
               "directional_battery_energy_enabled": "Włącz pomiar energii akumulatora według kierunku",

@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Funkce zařízení",
             "data": {
+              "evse_auto_live_power": "Spustit Live Power při zahájení nebo ukončení nabíjení elektromobilu",
               "schedule_sync_enabled": "Povolit podporu plánovače",
               "battery_schedules_enabled": "Povolit Plánovač baterie",
               "directional_battery_energy_enabled": "Povolit energii baterie podle směru",

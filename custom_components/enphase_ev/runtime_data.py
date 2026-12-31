@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.util import dt as dt_util
 
 from .api_client.standalone_evse import (
     EVSE_LIVE_FRESHNESS_S,
@@ -41,6 +43,9 @@ class EnphaseRuntimeData:
     coordinator: EnphaseCoordinator
     live_status: LiveStatusRuntime = field(
         default_factory=LiveStatusRuntime, init=False
+    )
+    _charging_reports: dict[str, tuple[bool, datetime]] = field(
+        default_factory=dict, init=False
     )
     activity_publisher: ActivityPublisher | None = None
     firmware_catalog: FirmwareCatalogManager | None = None
@@ -194,7 +199,48 @@ class EnphaseRuntimeData:
             frozenset({"grid_w"}) if self.standalone_live_serial() else required
         )
 
-    def start_live_power(self, hass: HomeAssistant) -> bool:
+    def observe_evse_charging(
+        self,
+        reports: dict[str, tuple[bool, datetime]] | None,
+        *,
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> None:
+        """Consume confirmed changes once, including while a session is active."""
+        previous = self._charging_reports
+        self._charging_reports = {}
+        if not reports:
+            return
+        coord = self.coordinator
+        now = dt_util.utcnow()
+        cutoff = now - timedelta(seconds=coord.evse_runtime.status_stale_window_s())
+        changed = False
+        for serial, (charging, observed) in reports.items():
+            if not cutoff < observed <= now:
+                continue
+            prior = previous.get(serial)
+            if prior is not None and observed <= prior[1]:
+                self._charging_reports[serial] = prior
+                continue
+            self._charging_reports[serial] = (charging, observed)
+            if prior is not None and prior[1] > cutoff and prior[0] != charging:
+                changed = True
+        if (
+            changed
+            and not self.live_status.live_power_active
+            and not self.live_status.auto_live_power_backoff
+            and coord.runtime_active
+            and coord.cloud_incident.phase == "ok"
+            and not coord.cloud_retry_delay
+            and not coord._auth_block_active()
+        ):
+            self.start_live_power(coord.hass, charger_data=charger_data)
+
+    def start_live_power(
+        self,
+        hass: HomeAssistant,
+        *,
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> bool:
         """Start the entry's stream for the selected gateway or charger."""
         coordinator = self.coordinator
         source, serial = self.live_power_route()
@@ -217,12 +263,18 @@ class EnphaseRuntimeData:
             stream = partial(
                 stream,
                 charger_serials=chargers,
-                meter_requests=self._live_charger_meter_requests(chargers),
+                meter_requests=self._live_charger_meter_requests(
+                    chargers, charger_data
+                ),
                 receive_charger=self.live_status.receive_live_charger,
             )
         return self.live_status.start_live_power(hass, stream, serial)
 
-    def _live_charger_meter_requests(self, serials: tuple[str, ...]) -> frozenset[str]:
+    def _live_charger_meter_requests(
+        self,
+        serials: tuple[str, ...],
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> frozenset[str]:
         """Request MeterValues on the regional path used by the homeowner app."""
         coordinator = self.coordinator
         country = (
@@ -241,7 +293,8 @@ class EnphaseRuntimeData:
             "NEW ZEALAND",
         }:
             return frozenset()
-        data = coordinator.data or {}
+        # Automatic starts run before HA publishes the accepted coordinator rows.
+        data = charger_data if charger_data is not None else coordinator.data or {}
         return frozenset(
             serial
             for serial in serials

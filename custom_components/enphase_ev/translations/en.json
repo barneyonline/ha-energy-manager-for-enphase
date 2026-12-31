@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Device Features",
             "data": {
+              "evse_auto_live_power": "Start Live Power when EV charging starts or stops",
               "schedule_sync_enabled": "Enable EV Charger Scheduler",
               "battery_schedules_enabled": "Enable Battery Scheduler",
               "directional_battery_energy_enabled": "Enable Directional Battery Energy",

@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Įrenginio funkcijos",
             "data": {
+              "evse_auto_live_power": "Paleisti Live Power pradėjus ir baigus įkrauti elektromobilį",
               "schedule_sync_enabled": "Įgalinti planuoklio palaikymą",
               "battery_schedules_enabled": "Įjungti baterijos planuoklį",
               "directional_battery_energy_enabled": "Įjungti baterijos energijos srautus pagal kryptį",

@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Функции на устройствата",
             "data": {
+              "evse_auto_live_power": "Стартиране на Live Power при начало или край на зареждането на електромобила",
               "schedule_sync_enabled": "Активирайте поддръжката на Scheduler",
               "battery_schedules_enabled": "Активирайте програмата за планиране на батерията",
               "directional_battery_energy_enabled": "Включване на енергията на батерията по посоки",

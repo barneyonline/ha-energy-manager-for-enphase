@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Recursos do dispositivo",
             "data": {
+              "evse_auto_live_power": "Iniciar o Live Power no início e no fim da recarga do veículo elétrico",
               "schedule_sync_enabled": "Habilitar suporte ao agendador",
               "battery_schedules_enabled": "Ativar agendador da bateria",
               "directional_battery_energy_enabled": "Ativar energia da bateria por direção",

@@ -871,6 +871,7 @@
           "device_features": {
             "name": "Λειτουργίες συσκευών",
             "data": {
+              "evse_auto_live_power": "Εκκίνηση του Live Power στην έναρξη και τη λήξη της φόρτισης του ηλεκτρικού οχήματος",
               "schedule_sync_enabled": "Ενεργοποιήστε την Υποστήριξη Προγραμματιστή",
               "battery_schedules_enabled": "Ενεργοποιήστε τον προγραμματισμό μπαταρίας",
               "directional_battery_energy_enabled": "Ενεργοποίηση ενέργειας μπαταρίας ανά κατεύθυνση",
