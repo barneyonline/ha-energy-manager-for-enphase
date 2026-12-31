@@ -32,7 +32,7 @@ class BackupMonitor:
         self._publish = publish
         self._expiry: asyncio.TimerHandle | None = None
         self.serial: str | None = None
-        self.history: deque[BackupInterval] = deque(maxlen=64)
+        self.history: tuple[BackupInterval, ...] = ()
         self.reset()
 
     def reset(self) -> None:
@@ -55,7 +55,7 @@ class BackupMonitor:
     def select(self, serial: str | None) -> None:
         if self.serial != serial:
             self.reset()
-            self.history.clear()
+            self.history = ()
             self.serial = serial
 
     def command(self, serial: str, mode: str, at: datetime) -> None:
@@ -103,7 +103,9 @@ class BackupMonitor:
                 self.closed = now
                 return
             if self.closed and self.closed > self.start and now > self.closed:
-                self.history.append(BackupInterval(self.start, self.closed, self.cause))
+                # Publish a new bounded snapshot only on confirmed reconnection.
+                interval = BackupInterval(self.start, self.closed, self.cause)
+                self.history = (*self.history[-63:], interval)
             self.reset()
             return
 

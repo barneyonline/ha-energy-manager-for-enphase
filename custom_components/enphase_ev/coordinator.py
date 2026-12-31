@@ -184,7 +184,7 @@ from .const import (
     SAVINGS_OPERATION_MODE_SUBTYPE,
     DEFAULT_SESSION_HISTORY_INTERVAL_MIN,
 )
-from .battery_runtime import BatteryRuntime
+from .battery_runtime import BackupHistoryIndex, BatteryRuntime
 from .coordinator_diagnostics import (
     CoordinatorDiagnostics,
     affects_service_status,
@@ -8445,6 +8445,11 @@ class EnphaseCoordinator(
         if not isinstance(payload, dict):
             return None
         return dict(payload)
+
+    @property
+    def battery_backup_history_index(self) -> BackupHistoryIndex:
+        """Return the immutable calendar view of verified backup history."""
+        return self.battery_runtime.backup_history_index
 
     @property
     def battery_backup_history_events(self) -> list[dict[str, object]]:
