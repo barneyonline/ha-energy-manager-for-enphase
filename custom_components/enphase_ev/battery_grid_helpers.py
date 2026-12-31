@@ -26,7 +26,7 @@ def normalize_grid_mode_status_value(value: object) -> str | None:
     return None
 
 
-def local_grid_relay(payload: object) -> tuple[str, str]:
+def local_grid_relay(payload: object) -> tuple[str, str, dict[str, int]]:
     """Convert a known operational contact into its grid mode and relay token."""
     state = (
         payload.get("mains_oper_state")
@@ -38,7 +38,13 @@ def local_grid_relay(payload: object) -> tuple[str, str]:
     token = f"OPER_RELAY_{state.upper()}"
     mode = normalize_grid_mode_status_value(token)
     assert mode is not None
-    return mode, token
+    assert isinstance(payload, dict)
+    states = {
+        key: value
+        for key in ("der1_state", "der2_state", "der3_state")
+        if type(value := payload.get(key)) is int and value in (0, 1)
+    }
+    return mode, token, states
 
 
 def grid_relay_candidates(payload: object) -> list[object]:

@@ -21,7 +21,7 @@ from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
 from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
 from .local_battery_telemetry import INVENTORY
-from . import local_inverters
+from . import local_controller, local_inverters
 from .local_meters import GatewayMeter, MeterFault
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
@@ -38,7 +38,7 @@ _INVENTORY_TIMEOUT = 1.0
 
 type _InverterResource = Literal["inverter_power", "inverter_inventory"]
 type _OptionalResource = Literal[
-    "power", "grid", "reserve", "inventory"
+    "power", "grid", "reserve", "inventory", "contacts"
 ] | _InverterResource
 
 if TYPE_CHECKING:
@@ -88,11 +88,13 @@ class LocalGateway:
     def __init__(self, fingerprint: str | None) -> None:
         self._fingerprint = fingerprint
         self._inverter_task: asyncio.Task[None] | None = None
+        self._controller_cache: local_controller.Controller | None = None
         self._grid_task: asyncio.Task[None] | None = None
         self._access_retry: dict[_OptionalResource, float] = {
             "power": 0.0,
             "inventory": 0.0,
             "grid": 0.0,
+            "contacts": 0.0,
             "inverter_power": 0.0,
             "inverter_inventory": 0.0,
             "reserve": 0.0,
@@ -299,6 +301,7 @@ class LocalGateway:
             self._inverter_task = None
             assert self._display is not None
             self._display.set_local_inverters(None)
+        self._controller_cache = None
         if self._grid_task is not None:
             self.retire_observation(self._grid_task)
             self._grid_task = None
@@ -675,6 +678,7 @@ class LocalGateway:
                 == (scope.serial, False)
             )
 
+        next_diagnostics = 0.0
         while current():
             delay = self._access_delay("grid")
             if delay > 0:
@@ -703,7 +707,81 @@ class LocalGateway:
                     return
             else:
                 display.set_local_relay(reading)
-            await display.wait_for_local_poll(started)
+                if display.controller_requested and started >= next_diagnostics:
+                    next_diagnostics = started + local_controller.POLL_SECONDS
+                    await self._controller_diagnostics(
+                        client, owner, authorize, display
+                    )
+            # Ending Live Power must not postpone the next controller read.
+            await display.wait_for_local_poll(
+                started,
+                deadline=(
+                    next_diagnostics if next_diagnostics > started else float("inf")
+                ),
+            )
+
+    async def _read_inventory(
+        self,
+        client: EnphaseEVClient,
+        owner: surface.OwnerCredential,
+        authorize: Callable[[], None],
+        timeout: float,
+    ) -> tuple[object, local_controller.Controller | None]:
+        """Read one authorized inventory snapshot within the caller's budget."""
+        async with (
+            asyncio.timeout(timeout),
+            self._optional_reader(
+                client, owner, authorize, resource="inventory"
+            ) as read,
+        ):
+            report = await read(INVENTORY)
+        return report, local_controller.controller(report)
+
+    async def _controller_diagnostics(
+        self,
+        client: EnphaseEVClient,
+        owner: surface.OwnerCredential,
+        authorize: Callable[[], None],
+        display: LiveStatusRuntime,
+    ) -> None:
+        """Reuse recent battery inventory, with a bounded independent fallback."""
+        cached = self._controller_cache
+        reading = None
+        contacts: dict[str, dict[str, object]] = {}
+        if cached is not None and cached.reusable():
+            reading = cached
+        elif self._access_delay("inventory") <= 0:
+            try:
+                _, reading = await self._read_inventory(
+                    client, owner, authorize, _INVENTORY_TIMEOUT
+                )
+            except (OSError, aiohttp.ClientError, ValueError):
+                pass
+        if (
+            reading is not None
+            and reading.connected
+            and display.contacts_requested
+            and self._access_delay("contacts") <= 0
+        ):
+            try:
+                async with (
+                    asyncio.timeout(2),
+                    self._optional_reader(
+                        client, owner, authorize, resource="contacts"
+                    ) as read,
+                ):
+                    states = await read(local_controller.CONTACTS)
+                    settings = await read(local_controller.SETTINGS)
+            except (OSError, aiohttp.ClientError, ValueError):
+                pass
+            else:
+                contacts = local_controller.contacts(states, settings)
+        try:
+            authorize()
+        except ValueError:
+            display.clear_local_relay()
+            return
+        display.set_controller(reading, contacts)
 
     async def _monitor_power(
         self,
@@ -763,13 +841,9 @@ class LocalGateway:
                 if remaining <= 0 or self._access_delay("inventory") > 0:
                     return
                 try:
-                    async with (
-                        asyncio.timeout(min(_INVENTORY_TIMEOUT, remaining)),
-                        self._optional_reader(
-                            client, owner, authorize, resource="inventory"
-                        ) as read_inventory,
-                    ):
-                        report = await read_inventory(INVENTORY)
+                    report, self._controller_cache = await self._read_inventory(
+                        client, owner, authorize, min(_INVENTORY_TIMEOUT, remaining)
+                    )
                     reader.battery_inventory.accept(report)
                 except (OSError, aiohttp.ClientError, ValueError):
                     return

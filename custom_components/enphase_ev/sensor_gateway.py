@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
@@ -12,20 +12,35 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import EnphaseCoordinator
-from .device_types import is_dry_contact_type_key, member_is_retired
-from .labels import friendly_status_text, status_label
+from .device_types import (
+    is_dry_contact_type_key,
+    member_is_retired,
+    controller_identity_source,
+    is_controller_channel,
+)
+from .labels import friendly_status_text, relay_position_label, status_label
+from .battery_runtime_dry_contact import (
+    merge_mirrored_load,
+    gateway_member_is_dry_contact,
+)
+from .local_controller import Controller, match_terminals
 from .local_meters import (
     GATEWAY_STATUS_KEYS,
     GatewayMeter,
     merge_meter,
     normalize_gateway_status,
 )
+from .parsing_helpers import envoy_serial_claims
 from .runtime_helpers import coerce_optional_text as _gateway_clean_text
 from .scalar_helpers import coerce_optional_bool as _gateway_optional_bool
 from .availability import deadline
 from .sensor_base import EnphaseSiteSensorEntity as _SiteBaseEntity, ReportDiagnostic
 from .sensor_common import _title_case_status
-from .sensor_snapshot_helpers import parse_gateway_timestamp as _gateway_parse_timestamp
+from .sensor_snapshot_helpers import (
+    GATEWAY_LAST_REPORT_KEYS,
+    controller_last_reported as _controller_last_reported,
+    parse_gateway_timestamp as _gateway_parse_timestamp,
+)
 
 _gateway_normalize_status = normalize_gateway_status
 
@@ -38,11 +53,7 @@ _GATEWAY_MODEL_KEYS: tuple[str, ...] = ("model", "channel_type", "sku_id")
 _GATEWAY_FIRMWARE_KEYS: tuple[str, ...] = ("envoy_sw_version", "sw_version")
 
 
-_GATEWAY_LAST_REPORT_KEYS: tuple[str, ...] = (
-    "last_report",
-    "last_reported",
-    "lastReportedAt",
-)
+_GATEWAY_LAST_REPORT_KEYS = GATEWAY_LAST_REPORT_KEYS
 
 
 _GATEWAY_IP_KEYS: tuple[str, ...] = ("ip", "ip_address", "ip-address")
@@ -62,12 +73,7 @@ def _gateway_ip_member_kind(member: dict[str, object]) -> str | None:
         if not channel_type:
             continue
         normalized = "".join(ch if ch.isalnum() else "_" for ch in channel_type.lower())
-        if (
-            normalized in ("enpower", "system_controller", "systemcontroller")
-            or "enpower" in normalized
-            or "system_controller" in normalized
-            or normalized.startswith("systemcontroller")
-        ):
+        if is_controller_channel(normalized):
             return "controller"
         if "production" in normalized or normalized in ("prod", "pv", "solar"):
             return "production"
@@ -771,51 +777,50 @@ def _gateway_meter_last_reported(member: dict[str, object] | None) -> datetime |
     return None
 
 
-def _gateway_system_controller_member(
+def _controller_inventory(
     coord: EnphaseCoordinator,
-) -> dict[str, object] | None:
+) -> tuple[dict[str, object] | None, bool]:
+    """Preserve cloud selection but reject additional physical controller claims."""
     bucket = coord.inventory_view.type_bucket("envoy") or {}
     members = bucket.get("devices")
     if not isinstance(members, list):
-        return None
+        return None, False
+    selected = None
+    alternate = None
+    count = 0
     for member in members:
         if not isinstance(member, dict):
             continue
-        channel_type = (_gateway_clean_text(member.get("channel_type")) or "").lower()
-        if channel_type in ("enpower", "system_controller", "systemcontroller"):
-            return dict(member)
-        name = (_gateway_clean_text(member.get("name")) or "").lower()
-        if "system controller" in name:
-            return dict(member)
-    return None
+        source = controller_identity_source(member)
+        if source is None:
+            continue
+        count += 1
+        if source == "primary":
+            if selected is None:
+                selected = dict(member)
+        else:
+            alternate = dict(member)
+    return selected or alternate, count == 1
+
+
+def _gateway_system_controller_member(
+    coord: EnphaseCoordinator,
+) -> dict[str, object] | None:
+    return _controller_inventory(coord)[0]
 
 
 def _is_dry_contact_type_key(type_key: object) -> bool:
     return is_dry_contact_type_key(type_key)
 
 
-def _gateway_member_is_dry_contact(member: object) -> bool:
-    if not isinstance(member, dict):
-        return False
-    candidates = (
-        member.get("channel_type"),
-        member.get("channelType"),
-        member.get("meter_type"),
-        member.get("device_type"),
-        member.get("device-type"),
-        member.get("name"),
-    )
-    for candidate in candidates:
-        if _is_dry_contact_type_key(candidate):
-            return True
-    return False
+_gateway_member_is_dry_contact = gateway_member_is_dry_contact
 
 
 def _gateway_dry_contact_members(
     coord: EnphaseCoordinator,
 ) -> list[dict[str, object]]:
     members_out: list[dict[str, object]] = []
-    seen_keys: set[str] = set()
+    seen_keys: dict[str, list[dict[str, object]]] = {}
 
     def _identity(member: dict[str, object]) -> str | None:
         device_uid = _gateway_clean_text(
@@ -949,9 +954,12 @@ def _gateway_dry_contact_members(
                 else f"idx:{len(members_out)}"
             )
         )
-        if key in seen_keys:
-            return
-        seen_keys.add(key)
+        # The two cloud inventories can mirror a load with different detail.
+        # Preserve contradictory assignments for the local uniqueness check.
+        for existing in seen_keys.setdefault(key, []):
+            if merge_mirrored_load(existing, member):
+                return
+        seen_keys[key].append(member)
         members_out.append(member)
 
     envoy_bucket = coord.inventory_view.type_bucket("envoy") or {}
@@ -995,7 +1003,44 @@ def _gateway_dry_contact_members(
     return members_out
 
 
-class EnphaseSystemControllerInventorySensor(_SiteBaseEntity):
+class _ControllerDiagnostic(_SiteBaseEntity):
+    _contacts = False
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (runtime := self._coord.live_status_runtime) is not None:
+            self.async_on_remove(
+                runtime.subscribe_controller(
+                    self.async_write_ha_state, contacts=self._contacts
+                )
+            )
+
+    def _controller_snapshot(
+        self,
+    ) -> tuple[dict[str, object] | None, Controller | None]:
+        member, unique = _controller_inventory(self._coord)
+        runtime = self._coord.live_status_runtime
+        if (
+            member is None
+            or not unique
+            or runtime is None
+            or runtime.local_relay is None
+        ):
+            return member, None
+        reading = runtime.local_controller
+        if (
+            reading is None
+            or envoy_serial_claims(member) != {reading.serial}
+            or not reading.fresh()
+        ):
+            return member, None
+        last = _controller_last_reported(member)
+        if last is not None and last.timestamp() > reading.reported:
+            return member, None
+        return member, reading
+
+
+class EnphaseSystemControllerInventorySensor(_ControllerDiagnostic):
     _attr_translation_key = "system_controller_inventory"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = False
@@ -1017,13 +1062,36 @@ class EnphaseSystemControllerInventorySensor(_SiteBaseEntity):
         )
 
     def _member(self) -> dict[str, object] | None:
-        return _gateway_system_controller_member(self._coord)
+        member, reading = self._controller_snapshot()
+        if member is None or reading is None:
+            return member
+        runtime = self._coord.live_status_runtime
+        assert runtime is not None and runtime.local_relay is not None
+        relay = runtime.local_relay
+        member.update(
+            source="local_gateway",
+            connected=reading.connected,
+            last_report=reading.reported,
+            grid_mode=relay.mode,
+            mains_oper_state="closed" if relay.mode == "on_grid" else "open",
+            **relay.der_states,
+            **reading.details,
+        )
+        if not reading.connected:
+            member["statusText"] = "Offline"
+        elif "envoy.global.ok" in reading.flags and set(reading.flags) <= {
+            "envoy.global.ok",
+            "prop.done",
+        }:
+            member["statusText"] = "Normal"
+        member["device_status"] = list(reading.flags)
+        return member
 
     @property
     def available(self) -> bool:
         if not super().available:
             return False
-        return self._member() is not None
+        return _gateway_system_controller_member(self._coord) is not None
 
     @property
     def native_value(self) -> Any:
@@ -1036,7 +1104,7 @@ class EnphaseSystemControllerInventorySensor(_SiteBaseEntity):
         member = self._member()
         if not isinstance(member, dict):
             return {}
-        last_reported = _gateway_meter_last_reported(member)
+        last_reported = _controller_last_reported(member)
         terminal_values = _gateway_terminal_values(member)
         terminal_descriptions = _gateway_terminal_descriptions(member)
         attrs: dict[str, object] = {
@@ -1056,6 +1124,8 @@ class EnphaseSystemControllerInventorySensor(_SiteBaseEntity):
                 last_reported.isoformat() if last_reported is not None else None
             ),
         }
+        if member.get("source") == "local_gateway":
+            attrs["device_status"] = member.get("device_status")
         attrs.update(terminal_values)
         if terminal_descriptions:
             attrs["terminal_descriptions"] = terminal_descriptions
@@ -1081,7 +1151,14 @@ class EnphaseSystemControllerInventorySensor(_SiteBaseEntity):
         return attrs
 
 
-class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
+@dataclass(slots=True)
+class _ContactSnapshot:
+    members: list[dict[str, object]]
+    local: dict[int, dict[str, object]] = field(default_factory=dict)
+
+
+class EnphaseDryContactsInventorySensor(_ControllerDiagnostic):
+    _contacts = True
     _attr_translation_key = "dry_contacts"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = False
@@ -1105,6 +1182,37 @@ class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
     def _members(self) -> list[dict[str, object]]:
         return _gateway_dry_contact_members(self._coord)
 
+    def _snapshot(self) -> _ContactSnapshot:
+        members = self._members()
+        snapshot = _ContactSnapshot(members)
+        runtime = self._coord.live_status_runtime
+        if (
+            runtime is None
+            or not runtime.local_contacts
+            or self._controller_snapshot()[1] is None
+        ):
+            return snapshot
+        settings = (
+            self._coord.dry_contact_settings_entries()
+            if self._coord.dry_contact_settings_supported is True
+            else []
+        )
+        for index, key in enumerate(match_terminals(members, settings), start=1):
+            if key and (details := runtime.local_contacts.get(key)):
+                snapshot.local[index] = dict(details)
+        return snapshot
+
+    def _display_status(
+        self, member: dict[str, object], local: dict[str, object] | None
+    ) -> str | None:
+        hass = getattr(self, "hass", None) or self._coord.hass
+        status = _gateway_clean_text(member.get("statusText")) or _gateway_clean_text(
+            member.get("status")
+        )
+        if local and (not status or status.lower() in ("open", "closed")):
+            return relay_position_label(str(local["relay_state"]), hass=hass)
+        return _gateway_meter_status_text(member, hass)
+
     @property
     def available(self) -> bool:
         if not super().available:
@@ -1113,11 +1221,12 @@ class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
 
     @property
     def native_value(self) -> Any:
+        return self._status(self._snapshot())
+
+    def _status(self, snapshot: _ContactSnapshot) -> str | None:
         status_values: dict[str, str] = {}
-        for member in self._members():
-            status_text = _gateway_meter_status_text(
-                member, getattr(self, "hass", None) or self._coord.hass
-            )
+        for index, member in enumerate(snapshot.members, start=1):
+            status_text = self._display_status(member, snapshot.local.get(index))
             if status_text:
                 normalized = status_text.casefold()
                 if normalized not in status_values:
@@ -1131,7 +1240,8 @@ class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> Any:
-        members = self._members()
+        snapshot = self._snapshot()
+        members = snapshot.members
         if not members:
             return {}
         settings_matches, unmatched_settings = self._coord.dry_contact_settings_matches(
@@ -1206,9 +1316,7 @@ class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
                 "index": index,
                 "name": _gateway_clean_text(member.get("name"))
                 or f"Dry Contact {index}",
-                "status_text": _gateway_meter_status_text(
-                    member, getattr(self, "hass", None) or self._coord.hass
-                ),
+                "status_text": self._display_status(member, snapshot.local.get(index)),
                 "status_raw": status_raw,
                 "connected": _gateway_optional_bool(member.get("connected")),
                 "channel_type": _gateway_clean_text(
@@ -1253,12 +1361,17 @@ class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
                         dict(window) if isinstance(window, dict) else window
                         for window in schedule_windows
                     ]
+            if local := snapshot.local.get(index):
+                contact.update(local)
+                contact["source"] = "local_gateway"
+                if "mode" in local:
+                    contact["control_mode"] = local["mode"]
             contacts.append(contact)
 
         attrs: dict[str, object] = {
             "name": "Dry Contacts",
             "member_count": len(members),
-            "status_text": self.native_value,
+            "status_text": self._status(snapshot),
             "last_reported_utc": (
                 latest_reported.isoformat() if latest_reported is not None else None
             ),
@@ -1346,6 +1459,12 @@ class EnphaseDryContactsInventorySensor(_SiteBaseEntity):
                     },
                 )
             )
+            if contacts[0].get("source") == "local_gateway":
+                attrs.update(
+                    source="local_gateway", relay_state=contacts[0]["relay_state"]
+                )
+                if "control_mode" in contacts[0]:
+                    attrs["control_mode"] = contacts[0]["control_mode"]
         return attrs
 
 

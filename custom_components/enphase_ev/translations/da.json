@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Planlagt",
           "green_charging": "Grøn",
           "smart_charging": "Smart",
+          "relay_closed": "Lukket",
+          "relay_open": "Åben",
           "online": "Online",
           "offline": "Offline",
           "degraded": "Nedsat",

@@ -204,6 +204,11 @@ def status_label(value: object, *, hass: Any | None = None) -> str | None:
     return None
 
 
+def relay_position_label(position: str, *, hass: Any | None = None) -> str:
+    """Localize a validated physical dry-contact position."""
+    return _shared_label(f"relay_{position}", position.capitalize(), hass=hass)
+
+
 def friendly_status_text(value: object) -> str | None:
     text = _display_raw_value(value)
     if text is None:

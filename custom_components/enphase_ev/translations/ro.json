@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Programat",
           "green_charging": "Verde",
           "smart_charging": "Inteligent",
+          "relay_closed": "Închis",
+          "relay_open": "Deschis",
           "online": "Online",
           "offline": "Offline",
           "degraded": "Degradat",

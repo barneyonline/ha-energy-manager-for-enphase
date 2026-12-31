@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Planlagt",
           "green_charging": "Grønn",
           "smart_charging": "Smart",
+          "relay_closed": "Lukket",
+          "relay_open": "Åpen",
           "online": "På nett",
           "offline": "Frakoblet",
           "degraded": "Redusert",

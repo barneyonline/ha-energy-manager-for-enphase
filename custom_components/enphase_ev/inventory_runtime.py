@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
 
+from .sensor_snapshot_helpers import controller_last_reported
 from .array_capacity import async_refresh_array_capacity
 from .api import OptionalEndpointUnavailable, runtime_read_scope
 from .api_client.common import narrow_read_scope
@@ -26,10 +27,15 @@ from .api_client.errors import EnlightenReadSuperseded
 from .cloud_retry import retry_after_delay, transient_read_error
 from .const import DEFAULT_FAST_POLL_INTERVAL, DOMAIN, OPT_LOCAL_GATEWAY_ENABLED
 from .device_types import (
+    controller_identity_source,
     member_is_retired as device_member_is_retired,
     normalize_type_key,
     sanitize_member,
     type_display_label,
+)
+from .battery_runtime_dry_contact import (
+    gateway_member_is_dry_contact,
+    load_identity_key,
 )
 from .log_redaction import redact_site_id, redact_text
 from .inventory_payload_helpers import hems_devices_groups
@@ -1185,6 +1191,7 @@ class InventoryRuntime:
 
         grouped: dict[str, dict[str, object]] = {}
         seen_per_type: dict[str, set[str]] = {}
+        controllers: dict[str, tuple[int, datetime | None]] = {}
         gateway_identities: dict[str, tuple[str | None, ...]] = {}
         ordered_keys: list[str] = []
 
@@ -1236,6 +1243,7 @@ class InventoryRuntime:
                 identity_parts.append(f"serial:{serial}")
             if identity_parts:
                 identity_parts.insert(0, f"source:{source_type}")
+                identity_parts.append(load_identity_key(member))
                 return "|".join(identity_parts)
 
             fingerprint_parts: list[str] = []
@@ -1311,7 +1319,10 @@ class InventoryRuntime:
                 if not sanitized:
                     continue
                 sanitized_member = sanitized
-                if type_key == "dry_contact":
+                if type_key == "dry_contact" or (
+                    type_key == "envoy"
+                    and gateway_member_is_dry_contact(sanitized_member)
+                ):
                     dedupe_key = _dry_contact_member_dedupe_key(
                         raw_type, sanitized_member, member_index
                     )
@@ -1328,6 +1339,30 @@ class InventoryRuntime:
                         dedupe_key = f"name:{name.strip()}"
                     else:
                         dedupe_key = f"idx:{len(members)}:{type_key}"
+                if (
+                    type_key == "envoy"
+                    and controller_identity_source(member) is not None
+                ):
+                    claims = envoy_serial_claims(member)
+                    if len(claims) != 1:
+                        # Unidentified or contradictory rows must remain visible
+                        # to the sensor's uniqueness check even beside a clean row.
+                        members.append(sanitized_member)
+                        continue
+                    (controller_serial,) = claims
+                    # Mirrored controller reports may arrive in either order.
+                    reported = controller_last_reported(sanitized_member)
+                    if controller_serial in controllers:
+                        index, previous = controllers[controller_serial]
+                        if reported is not None and (
+                            previous is None or reported > previous
+                        ):
+                            members[index] = sanitized_member
+                            controllers[controller_serial] = (index, reported)
+                        continue
+                    controllers[controller_serial] = (len(members), reported)
+                    members.append(sanitized_member)
+                    continue
                 if dedupe_key in seen_keys:
                     continue
                 seen_keys.add(dedupe_key)

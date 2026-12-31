@@ -2190,6 +2190,8 @@
           "scheduled_charging": "По график",
           "green_charging": "Зелено",
           "smart_charging": "Умно",
+          "relay_closed": "Затворен",
+          "relay_open": "Отворен",
           "online": "Онлайн",
           "offline": "Офлайн",
           "degraded": "Влошен",

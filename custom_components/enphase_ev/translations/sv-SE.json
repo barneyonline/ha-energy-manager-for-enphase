@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Schemalagd",
           "green_charging": "Grön",
           "smart_charging": "Smart",
+          "relay_closed": "Sluten",
+          "relay_open": "Öppen",
           "online": "Online",
           "offline": "Offline",
           "degraded": "Nedsatt",

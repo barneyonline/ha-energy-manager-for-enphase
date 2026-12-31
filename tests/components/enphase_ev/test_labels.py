@@ -25,6 +25,8 @@ async def test_async_prime_label_translations_uses_hass_language(monkeypatch) ->
 
 def test_label_helpers_cover_translation_fallbacks_and_unknowns(monkeypatch) -> None:
     fr_cache = {
+        "component.enphase_ev.entity.sensor.shared_labels.state.relay_open": "Ouvert",
+        "component.enphase_ev.entity.sensor.shared_labels.state.relay_closed": "Fermé",
         "component.enphase_ev.entity.sensor.shared_labels.state.self_consumption": "Autoconsommation",
     }
     en_cache = {
@@ -49,6 +51,8 @@ def test_label_helpers_cover_translation_fallbacks_and_unknowns(monkeypatch) -> 
         == "Autoconsommation"
     )
     assert labels.battery_grid_mode_label("ImportOnly", hass=hass) == "Import Only"
+    assert labels.relay_position_label("open", hass=hass) == "Ouvert"
+    assert labels.relay_position_label("closed", hass=hass) == "Fermé"
     assert labels.status_label("not_reporting", hass=hass) == "Not Reporting"
 
     assert labels.battery_profile_label("_", hass=hass) is None

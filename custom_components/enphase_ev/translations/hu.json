@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Ütemezett",
           "green_charging": "Zöld",
           "smart_charging": "Intelligens",
+          "relay_closed": "Zárva",
+          "relay_open": "Nyitva",
           "online": "Online",
           "offline": "Offline",
           "degraded": "Csökkentett",
