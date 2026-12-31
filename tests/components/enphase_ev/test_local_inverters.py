@@ -146,11 +146,45 @@ async def test_local_inverter_entities(
         parse_energy,
     )
 
-    counters = parse_energy({sn: panel_device(sn, stamp) for sn in roster}, roster)
+    devices = {sn: panel_device(sn, stamp - 30) for sn in roster}
+    devices["A"]["channels"][0]["lastReading"].update(
+        acVoltageINmV=237816,
+        dcVoltageINmV=21650,
+        dcCurrentINmA=61,
+        acFrequencyINmHz=49983,
+        channelTemp=19,
+    )
+    telemetry = dict(
+        ac_voltage=228,
+        temperature=22,
+        ac_current=1,
+        signal_strength=4,
+        sampled_at=dict(ac_voltage=stamp - 60, temperature=stamp),
+        parameter_ids=dict(ac_voltage=1, temperature=2),
+    )
+    original_data["A"]["telemetry"] = telemetry
+    counters = parse_energy(devices, roster)
     display.set_local_inverters(
         replace(sample, energy=PanelObservation(counters, {}), zone=UTC)
     )
     details = hass.states.get(array.entity_id).attributes["panel_energy"]
+    assert details["panels"]["A"]["temperature_c"] == 19
+    attrs = hass.states.get(individual.entity_id).attributes
+    assert attrs["temperature_c"] == 22
+    assert attrs["ac_voltage_v"] == 237.816
+    assert attrs["dc_voltage_v"] == 21.65
+    assert attrs["dc_current_a"] == 0.061
+    assert attrs["ac_frequency_hz"] == 49.983
+    assert attrs["signal_strength"] == 4 and attrs["ac_current_a"] == 1
+    assert attrs["parameter_ids"] == {"temperature": 2}
+    assert attrs["sampled_at"]["ac_voltage"] == counters["A"].sampled.isoformat()
+    assert attrs["sampled_at"]["temperature"] == stamp
+    assert "temperature" not in attrs["local_electrical_fields"]
+    assert telemetry["sampled_at"]["ac_voltage"] == stamp - 60
+    assert telemetry["parameter_ids"]["ac_voltage"] == 1
+    telemetry["sampled_at"]["temperature"] = stamp + 60
+    assert individual.extra_state_attributes["temperature_c"] == 19
+    assert "parameter_ids" not in individual.extra_state_attributes
     assert details["today_wh"] == 1000
     assert details["yesterday_wh"] == 2400
     assert details["previous_7_days_wh"] == 16800
@@ -168,6 +202,9 @@ async def test_local_inverter_entities(
         assert state.state == "unknown"
         assert state.attributes["panel_energy"]["today_wh"] > 0
     display.set_local_inverters(sample)
+    assert individual.extra_state_attributes["ac_voltage_v"] == 228
+    assert "local_electrical_fields" not in individual.extra_state_attributes
+    del original_data["A"]["telemetry"]
     assert "panel_energy" not in hass.states.get(array.entity_id).attributes
     original = {
         "serial_number": "A",

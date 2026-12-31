@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from math import isclose
 from statistics import median
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -20,6 +21,55 @@ PATH = "/ivp/pdm/device_data"
 # A panel normally reports every five minutes. Allow two missed reports.
 MAX_AGE = timedelta(minutes=16)
 LOW_YIELD_RATIO = 0.9
+
+
+@dataclass(frozen=True, slots=True)
+class ElectricalField:
+    """PDM scaling and sanity bounds for one panel measurement."""
+
+    raw_name: str
+    attribute: str
+    deviation: str
+    divisor: int
+    minimum: int
+    maximum: int
+
+
+ELECTRICAL_FIELDS = {
+    "ac_voltage": ElectricalField(
+        "acVoltageINmV", "ac_voltage_v", "ac_voltage_deviation_v", 1000, 80000, 400000
+    ),
+    "dc_voltage": ElectricalField(
+        "dcVoltageINmV", "dc_voltage_v", "dc_voltage_deviation_v", 1000, 0, 150000
+    ),
+    "dc_current": ElectricalField(
+        "dcCurrentINmA", "dc_current_a", "dc_current_deviation_pct", 1000, 0, 50000
+    ),
+    "ac_frequency": ElectricalField(
+        "acFrequencyINmHz",
+        "ac_frequency_hz",
+        "ac_frequency_deviation_hz",
+        1000,
+        40000,
+        70000,
+    ),
+    "temperature": ElectricalField(
+        "channelTemp", "temperature_c", "temperature_deviation_c", 1, -60, 150
+    ),
+}
+
+
+def _electrical(reading: dict[str, Any]) -> Mapping[str, float]:
+    values = {}
+    for field in ELECTRICAL_FIELDS.values():
+        value = reading.get(field.raw_name)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and field.minimum <= value <= field.maximum
+        ):
+            values[field.attribute] = value / field.divisor
+    return MappingProxyType(values)
 
 
 def _current(stamp: datetime, now: datetime, zone: tzinfo) -> bool:
@@ -41,6 +91,7 @@ class PanelEnergy:
     watts: float
     peak: float
     peak_at: datetime
+    electrical: Mapping[str, float]
 
     def verified_at(
         self, report: PanelReport, now: datetime, zone: tzinfo
@@ -56,6 +107,7 @@ class PanelEnergy:
 
     def attributes(self) -> dict[str, Any]:
         return {
+            **self.electrical,
             "today_wh": self.today,
             "yesterday_wh": self.yesterday,
             "previous_7_days_wh": self.week,
@@ -107,6 +159,7 @@ def _parse_panel(device: dict[str, Any]) -> PanelEnergy:
         watts=current,
         peak=current,
         peak_at=sampled,
+        electrical=_electrical(channel["lastReading"]),
     )
 
 
@@ -310,3 +363,37 @@ def add_yield_comparisons(
                 and row.yesterday <= LOW_YIELD_RATIO * yesterday
                 and row.week - row.yesterday <= LOW_YIELD_RATIO * earlier
             )
+
+
+def add_electrical_comparisons(
+    rows: Mapping[str, PanelEnergy], panels: dict[str, Any]
+) -> None:
+    """Describe coherent daylight readings without inferring equipment faults."""
+    stamps = [row.sampled for row in rows.values()]
+    watts = [row.watts for row in rows.values()]
+    if (
+        len(rows) < 3
+        or max(stamps) - min(stamps) > timedelta(minutes=6)
+        or min(watts) < 10
+        or median(watts) < 50
+    ):
+        return
+    for key, field in ELECTRICAL_FIELDS.items():
+        name = field.attribute
+        if any(name not in row.electrical for row in rows.values()):
+            continue
+        reference = median(row.electrical[name] for row in rows.values())
+        if key == "dc_current" and reference < 0.5:
+            continue
+        for serial, row in rows.items():
+            value = row.electrical[name]
+            panel = panels[serial]
+            if key == "dc_current":
+                panel[field.deviation] = round(100 * (value / reference - 1), 2)
+                if panel.get("persistent_low_yield"):
+                    threshold = 0.8 * reference
+                    panel["low_dc_current"] = value < threshold or isclose(
+                        value, threshold
+                    )
+            else:
+                panel[field.deviation] = round(value - reference, 3)
