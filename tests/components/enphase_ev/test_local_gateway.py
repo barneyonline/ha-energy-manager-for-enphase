@@ -4422,7 +4422,8 @@ async def test_shared_scheduler_monitor(
     monitor = iq_gateway_power_monitor
     gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
     clock = _MonitorClock(display)
-    monotonic = Mock(return_value=time.monotonic())
+    # Whole seconds keep exact deadline subtraction independent of host uptime.
+    monotonic = Mock(return_value=int(time.monotonic()) + 1)
     monkeypatch.setattr(
         "custom_components.enphase_ev.local_gateway.time",
         Mock(wraps=time, monotonic=monotonic),
