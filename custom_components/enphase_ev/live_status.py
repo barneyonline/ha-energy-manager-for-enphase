@@ -30,6 +30,7 @@ from .cloud_retry import live_status_retry_delay
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
+    from .local_inverters import LocalInverters
 
 LIVE_STATUS_FRESHNESS_S = 5
 _LOCAL_POWER_INTERVAL_S = 30
@@ -82,6 +83,8 @@ class LiveStatusRuntime:
         )
         self._local_power: LiveStatusFrame | None = None
         self.local_relay: LocalRelay | None = None
+        self.local_inverters: LocalInverters | None = None
+        self._inverter_listeners: set[Callable[[], None]] = set()
         self._relay_received_at = 0.0
         self._relay_expiry: asyncio.TimerHandle | None = None
         self._local_gateway: str | None = None
@@ -225,6 +228,20 @@ class LiveStatusRuntime:
             self.local_relay = None
             if publish:
                 self._publish_relay_change()
+
+    def subscribe_local_inverters(
+        self, listener: Callable[[], None]
+    ) -> Callable[[], None]:
+        self._inverter_listeners.add(listener)
+        return lambda: self._inverter_listeners.discard(listener)
+
+    def set_local_inverters(self, sample: LocalInverters | None) -> None:
+        """Preserve diagnostics until the poll confirms a complete failure."""
+        self.local_inverters = (
+            replace(sample, previous=self.local_inverters) if sample else None
+        )
+        for listener in tuple(self._inverter_listeners):
+            listener()
 
     def subscribe_local_energy(
         self, listener: Callable[[LiveStatusFrame | None, int], None]
@@ -550,12 +567,15 @@ class LiveStatusRuntime:
         """Discard readings from a gateway that is no longer selected."""
         if (
             self.local_relay
+            or self.local_inverters
             or self._local_gateway
             or self._sample_gateway
             or self._session_gateway
             or self._capture_gateway
         ):
             serial = read_gateway()
+            if self.local_inverters and self.local_inverters.gateway != serial:
+                self.set_local_inverters(None)
             if self._sample_gateway is not None and self._sample_gateway != serial:
                 self._clear_sample()
             self._invalidate_overlays(serial, "gateway_changed")

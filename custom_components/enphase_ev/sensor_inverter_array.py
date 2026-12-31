@@ -39,7 +39,7 @@ class EnphaseInverterArraySensor(InverterSensor):
     """A complete sum of inverter production for one named array."""
 
     _unrecorded_attributes = InverterSensor._unrecorded_attributes.union(
-        {"last_verified_utc"}
+        {"last_verified_utc", "sampled_at_utc"}
     )
 
     def __init__(
@@ -73,7 +73,7 @@ class EnphaseInverterArraySensor(InverterSensor):
     def _power_reading(self) -> InverterPower | None:
         if not self._power:
             return None
-        return self._coord.inverter_power(self._members())
+        return self._member_power(self._members())
 
     def _freshness_schedule(self) -> tuple[datetime | None, object]:
         if self._power:
@@ -127,7 +127,9 @@ class EnphaseInverterArraySensor(InverterSensor):
             "array_name": self._array_name,
             "inverter_count": len(members),
         }
-        if not self._power:
+        if self._power:
+            attrs.update(self._local_power_attributes(self._power_reading()))
+        else:
             verified = inverter_verified_at(*self._observations(members))
             attrs["last_verified_utc"] = (
                 verified.isoformat() if verified is not None else None

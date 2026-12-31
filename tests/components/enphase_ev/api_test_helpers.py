@@ -162,3 +162,22 @@ def login_wall_response() -> FakeResponse:
         json_body=ValueError("invalid-json"),
         text_body="<html><form action='/login/login'><input type='password'></form></html>",
     )
+
+
+def inverter_power_row(serial, stamp, watts=82):
+    return dict(serialNumber=serial, lastReportWatts=watts, lastReportDate=stamp)
+
+
+def inverter_report_row(serial, stamp, online=True):
+    return dict(
+        serial_num=serial,
+        last_rpt_date=str(stamp),
+        provisioned=True,
+        communicating=online,
+        operating=False,
+        device_status=["envoy.global.ok"],
+    )
+
+
+def inverter_inventory(*members):
+    return [dict(type="ACB", devices=[]), dict(type="PCU", devices=list(members))]
