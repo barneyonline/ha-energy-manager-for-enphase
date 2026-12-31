@@ -2111,6 +2111,34 @@ entity creation. Switching a feature off removes its registered entities, includ
 previously disabled entries, without waiting for cloud inventory. Switching it on
 allows discovery again. Total capacity and connectivity sensors are unaffected.
 
+#### Local microinverter monitoring
+
+With local gateway access enabled and one verified gateway, a separate
+60-second task reads `/api/v1/production/inverters` and
+`/inventory.json?deleted=1` through the pinned owner session. It checks
+the gateway identity and active serial set around each request. Inventory
+can take up to 30 seconds without consuming the site power polling budget.
+A failed document or endpoint-specific HTTP 403 withdraws its own readings.
+Authentication and shared retry delays follow the other local monitors.
+
+`lastReportWatts` is a panel measurement at `lastReportDate`. All members
+of an array must have usable local measurements before local power can
+replace the cloud value. The oldest member bounds its freshness. A newer
+cloud power timestamp takes precedence. Individual sensor discovery still
+requires the existing power option. Local power attributes identify
+`source: local_gateway` and the oldest contributing `sampled_at_utc`.
+
+Provisioned PCU rows supply explicit `communicating` flags and separate
+`last_rpt_date` timestamps. Neither watts nor the `operating` flag proves
+connectivity. Incomplete inventories, unrecognized online status flags and
+cloud warnings or errors retain cloud reporting. Overnight readings keep
+the existing cloud policy, including the sunrise grace for offline panels.
+Last Reported keeps the newest observed time per panel across partial read
+failures within the same gateway and roster. A power timestamp can advance
+that diagnostic without confirming communication or refreshing status flags.
+Local samples are for display only. No local inverter lifetime counter
+feeds the energy sensors because observed counters tracked daily production.
+
 `sensor_inverter_array.py` discovers per-array production sensors from authoritative
 inverter inventory on coordinator updates, including array-name changes with
 unchanged serials. The inventory runtime reuses one array membership index across

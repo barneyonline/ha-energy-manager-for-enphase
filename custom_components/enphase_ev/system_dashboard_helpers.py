@@ -16,6 +16,21 @@ SYSTEM_DASHBOARD_TYPE_KEY_MAP: dict[str, str] = {
 }
 
 
+def format_inverter_status_summary(summary_counts: dict[str, int]) -> str:
+    normal = int(summary_counts.get("normal", 0))
+    warning = int(summary_counts.get("warning", 0))
+    error = int(summary_counts.get("error", 0))
+    not_reporting = int(summary_counts.get("not_reporting", 0))
+    summary = (
+        f"Normal {normal} | Warning {warning} | "
+        f"Error {error} | Not Reporting {not_reporting}"
+    )
+    unknown = int(summary_counts.get("unknown", 0))
+    if unknown > 0:
+        summary = f"{summary} | Unknown {unknown}"
+    return summary
+
+
 def _format_inverter_model_summary(model_counts: dict[str, int]) -> str | None:
     clean: dict[str, int] = {}
     for model, count in (model_counts or {}).items():

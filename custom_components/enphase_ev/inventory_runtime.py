@@ -24,7 +24,7 @@ from .api import OptionalEndpointUnavailable, runtime_read_scope
 from .api_client.common import narrow_read_scope
 from .api_client.errors import EnlightenReadSuperseded
 from .cloud_retry import retry_after_delay, transient_read_error
-from .const import DEFAULT_FAST_POLL_INTERVAL, DOMAIN
+from .const import DEFAULT_FAST_POLL_INTERVAL, DOMAIN, OPT_LOCAL_GATEWAY_ENABLED
 from .device_types import (
     member_is_retired as device_member_is_retired,
     normalize_type_key,
@@ -79,6 +79,7 @@ from .state_models import (
 from .system_dashboard_helpers import (
     _format_inverter_model_summary,
     build_system_dashboard_summaries,
+    format_inverter_status_summary,
     system_dashboard_battery_detail_subset,
     system_dashboard_detail_records,
     system_dashboard_meter_kind,
@@ -277,6 +278,8 @@ class InventoryRuntime:
         self._timestamped_power_serials: set[str] = set()
         self._inverter_inventory_received_utc: datetime | None = None
         self._expired_inverter_power: dict[str, datetime] = {}
+        self._roster_source: object = None
+        self._inverter_roster: frozenset[str] = frozenset()
         self._inverter_array_source: object = None
         self._inverter_array_names: dict[str, str] = {}
         self._inverter_array_members: Mapping[str, tuple[str, ...]] = MappingProxyType(
@@ -2181,6 +2184,12 @@ class InventoryRuntime:
             "oldest_reporting": min(reporting_stamps, default=None),
             "all_offline_confirmed": bucket.get("all_offline_confirmed", False),
             "uses_inventory_status": bucket.get("uses_inventory_status", False),
+            # Aggregate status codes may disagree with an individual inventory fault.
+            "has_device_fault": any(
+                self._normalize_inverter_status(member.get(key)) in ("warning", "error")
+                for member in safe_members
+                for key in ("status", "statusText", "reporting_status")
+            ),
             "inventory_status_only": all(
                 member.get("status_from_inventory") for member in safe_members
             ),
@@ -3220,20 +3229,7 @@ class InventoryRuntime:
 
     _format_inverter_model_summary = staticmethod(_format_inverter_model_summary)
 
-    @staticmethod
-    def _format_inverter_status_summary(summary_counts: dict[str, int]) -> str:
-        normal = int(summary_counts.get("normal", 0))
-        warning = int(summary_counts.get("warning", 0))
-        error = int(summary_counts.get("error", 0))
-        not_reporting = int(summary_counts.get("not_reporting", 0))
-        summary = (
-            f"Normal {normal} | Warning {warning} | "
-            f"Error {error} | Not Reporting {not_reporting}"
-        )
-        unknown = int(summary_counts.get("unknown", 0))
-        if unknown > 0:
-            summary = f"{summary} | Unknown {unknown}"
-        return summary
+    _format_inverter_status_summary = staticmethod(format_inverter_status_summary)
 
     @staticmethod
     def _normalize_inverter_status(value: object) -> str:
@@ -4964,6 +4960,16 @@ class InventoryRuntime:
         serials.extend(str(sn) for sn in data.keys())
         return [sn for sn in dict.fromkeys(serials) if sn]
 
+    def inverter_roster(self) -> frozenset[str]:
+        """Share the same set across all sensor reads until inventory replacement."""
+        data = self._coordinator_backed_attr("_inverter_data")
+        if data is not self._roster_source:
+            roster = frozenset(self.iter_inverter_serials())
+            if roster != self._inverter_roster:
+                self._inverter_roster = roster
+            self._roster_source = data
+        return self._inverter_roster
+
     def inverter_array_members(self) -> Mapping[str, tuple[str, ...]]:
         """Group normalized inverter rows once per change in array assignment."""
         data = self._coordinator_backed_attr("_inverter_data")
@@ -4989,9 +4995,16 @@ class InventoryRuntime:
         return self._inverter_array_members
 
     def should_discover_inverter_telemetry(self, serial: str) -> bool:
-        """Discover enabled sensors even when the first daily report is empty."""
+        """Local power discovery needs only the configured cloud roster."""
+        row = self.inverter_data(serial)
         return bool(
-            (self.inverter_data(serial) or {}).get("telemetry")
+            (row or {}).get("telemetry")
+            or (
+                getattr(self.coordinator.config_entry, "options", {}).get(
+                    OPT_LOCAL_GATEWAY_ENABLED
+                )
+                and row is not None
+            )
             or (self.empty_power_report and serial in self.empty_power_report.serials)
         )
 
