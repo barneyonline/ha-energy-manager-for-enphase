@@ -78,6 +78,12 @@ from .grid_profile_runtime import GridProfileRuntime
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .live_status import LiveStatusRuntime
 from .local_health import feed_for
+from .local_scheduler_status import (
+    current_scheduler,
+    scheduler_for,
+    grid_profile_attributes,
+)
+from .local_export_activity import export_activity_attributes
 from .directional_battery_energy import has_directional_battery_entities
 from .energy import EnergyManager
 from .directional_battery_power import (
@@ -3434,6 +3440,9 @@ class EnphaseExportLimitSensor(_SiteBaseEntity):
             runtime.async_add_listener(self.async_write_ha_state, include_readback=True)
         )
 
+        if feed := scheduler_for(self._coord):
+            self.async_on_remove(feed.subscribe(self.async_write_ha_state))
+
     @property
     def available(self) -> bool:
         runtime = self._coord.export_limit_runtime
@@ -3449,7 +3458,10 @@ class EnphaseExportLimitSensor(_SiteBaseEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        return cast(ExportLimitRuntime, self._coord.export_limit_runtime).attributes()
+        attrs = cast(ExportLimitRuntime, self._coord.export_limit_runtime).attributes()
+        if sample := current_scheduler(self._coord):
+            attrs.update(export_activity_attributes(sample.pel_active))
+        return attrs
 
 
 class _GridProfileSensor(_SiteBaseEntity):
@@ -3468,6 +3480,11 @@ class _GridProfileSensor(_SiteBaseEntity):
 
 
 class EnphaseCurrentGridProfileSensor(_GridProfileSensor):
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if feed := scheduler_for(self._coord):
+            self.async_on_remove(feed.subscribe(self.async_write_ha_state))
+
     _unrecorded_attributes = _GridProfileSensor._unrecorded_attributes | {
         "last_read_utc"
     }
@@ -3486,7 +3503,13 @@ class EnphaseCurrentGridProfileSensor(_GridProfileSensor):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         runtime = cast(GridProfileRuntime, self._coord.grid_profile_runtime)
-        return runtime.current_profile_attributes()
+        attrs = runtime.current_profile_attributes()
+        attrs.update(
+            grid_profile_attributes(
+                self._coord, runtime.current_profile_display(), attrs.get("profile_id")
+            )
+        )
+        return attrs
 
 
 class EnphaseSiteLastErrorCodeSensor(_SiteBaseEntity):

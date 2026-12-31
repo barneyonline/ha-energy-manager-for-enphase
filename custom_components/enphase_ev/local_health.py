@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from homeassistant.util import dt as dt_util
 
 from .const import OPT_LOCAL_GATEWAY_ENABLED
+from .local_equipment_health import EquipmentHealth
 
 if TYPE_CHECKING:
     from .coordinator import EnphaseCoordinator
@@ -124,6 +125,8 @@ class HealthFeed:
     """Withdraw expired readings even when a poll stalls or is cancelled."""
 
     def __init__(self) -> None:
+        self.equipment_listeners: set[Callable[[], None]] = set()
+        self.equipment = EquipmentHealth(self.publish_equipment)
         self.sample: GatewayHealth | None = None
         self.listeners: set[Callable[[], None]] = set()
         self._expiry: asyncio.TimerHandle | None = None
@@ -138,6 +141,13 @@ class HealthFeed:
         listeners.add(listener)
         return lambda: listeners.discard(listener)
 
+    def publish_equipment(self) -> None:
+        notify_listeners(self.equipment_listeners)
+
+    def subscribe_equipment(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self.equipment_listeners.add(listener)
+        return lambda: self.equipment_listeners.discard(listener)
+
     def publish_firmware(self, value: GatewayFirmware | None, ttl: float = 0) -> None:
         """Keep the verified serial and version independent of JSON availability."""
         if self._firmware_expiry is not None:
@@ -151,7 +161,7 @@ class HealthFeed:
             value = None
         if self.firmware != value:
             self.firmware = value
-            self._notify(self.firmware_listeners)
+            notify_listeners(self.firmware_listeners)
 
     def publish(self, sample: GatewayHealth | None) -> None:
         if self._expiry is not None:
@@ -164,27 +174,35 @@ class HealthFeed:
             self._expiry = asyncio.get_running_loop().call_later(
                 2 * POLL_SECONDS, self.publish, None
             )
-        self._notify(self.listeners)
-
-    @staticmethod
-    def _notify(listeners: set[Callable[[], None]]) -> None:
-        for listener in tuple(listeners):
-            try:
-                listener()
-            except ValueError:
-                _LOGGER.warning("A gateway entity rejected its health update")
+        notify_listeners(self.listeners)
 
 
-def feed_for(coord: EnphaseCoordinator) -> HealthFeed | None:
+def notify_listeners(
+    listeners: set[Callable[[], None]], source: str = "health"
+) -> None:
+    """Keep a rejected entity update from interrupting the shared gateway feed."""
+    for listener in tuple(listeners):
+        try:
+            listener()
+        except ValueError:
+            _LOGGER.warning("A gateway entity rejected its %s update", source)
+
+
+def local_feed[T](coord: EnphaseCoordinator, name: str, expected: type[T]) -> T | None:
+    """Expose only active, correctly typed feeds for opted-in entries."""
     entry = getattr(coord, "config_entry", None)
-    feed = getattr(getattr(coord, "live_status_runtime", None), "gateway_health", None)
+    feed = getattr(getattr(coord, "live_status_runtime", None), name, None)
     if (
-        isinstance(feed, HealthFeed)
+        isinstance(feed, expected)
         and entry
         and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
     ):
         return feed
     return None
+
+
+def feed_for(coord: EnphaseCoordinator) -> HealthFeed | None:
+    return local_feed(coord, "gateway_health", HealthFeed)
 
 
 def current_health(coord: EnphaseCoordinator) -> GatewayHealth | None:

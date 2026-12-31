@@ -27,6 +27,7 @@ from .api_models import (
     LiveStatusObservation,
 )
 from .local_health import HealthFeed
+from .local_scheduler_status import SchedulerFeed
 from .local_backup import BackupMonitor
 from .live_status_observer import FrameObserver, observe_frames
 from .battery_grid_helpers import (
@@ -100,6 +101,7 @@ class LiveStatusRuntime:
         self._energy_listeners: set[Callable[[LiveStatusFrame | None, int], None]] = (
             set()
         )
+        self.meter_observations: tuple[GatewayMeter, ...] = ()
         self.local_meters: tuple[GatewayMeter, ...] = ()
         self._meter_listeners: set[Callable[[], None]] = set()
         self._local_power: LiveStatusFrame | None = None
@@ -110,6 +112,7 @@ class LiveStatusRuntime:
         self.local_contacts: Mapping[str, Mapping[str, object]] = MappingProxyType({})
         self._controller_listeners: dict[Callable[[], None], bool] = {}
         self.gateway_health = HealthFeed()
+        self.scheduler_status = SchedulerFeed()
         self.local_inverters: LocalInverters | None = None
         self._inverter_listeners: set[Callable[[], None]] = set()
         self._relay_received_at = 0.0
@@ -411,11 +414,28 @@ class LiveStatusRuntime:
         """Switch the complete set of site sensors together."""
         frame_changed = frame is not self._local_power
         if not frame_changed and (
-            frame is not None or not (meters or self.local_meters)
+            frame is not None or not (meters or self.meter_observations)
         ):
             return
-        self.local_meters = meters
+
+        def evidence(
+            samples: tuple[GatewayMeter, ...],
+        ) -> set[tuple[str, int, str, tuple[str, ...]]]:
+            return {(m.kind, m.eid, m.status, m.flags) for m in samples}
+
+        visibility_changed = evidence(self.meter_observations) != evidence(meters)
+        self.meter_observations = meters
+        # Only the faulting meters may override cloud meter state on a failed frame.
+        self.local_meters = (
+            meters if frame is not None else tuple(m for m in meters if not m.healthy)
+        )
         self._local_power = frame
+        if self._local_gateway:
+            self.gateway_health.equipment.meters(
+                self._local_gateway, meters, visibility_changed=visibility_changed
+            )
+        elif visibility_changed:
+            self.gateway_health.publish_equipment()
         if self.backup.active:
             self.backup.sample(self._local_gateway, frame, self.local_power_interval)
             if publish:
@@ -729,6 +749,8 @@ class LiveStatusRuntime:
         self.backup.sync_identity(read_gateway)
         if (
             self.local_relay
+            or self.gateway_health.equipment.gateway
+            or self.scheduler_status.sample
             or self.gateway_health.firmware
             or self.gateway_health.sample
             or self.local_inverters
@@ -738,6 +760,13 @@ class LiveStatusRuntime:
             or self._capture_gateway
         ):
             serial = read_gateway()
+            if self.gateway_health.equipment.gateway != serial:
+                self.gateway_health.equipment.clear()
+            if (
+                self.scheduler_status.sample
+                and self.scheduler_status.sample.serial != serial
+            ):
+                self.scheduler_status.clear()
             if (
                 self.gateway_health.sample
                 and self.gateway_health.sample.serial != serial

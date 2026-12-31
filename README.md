@@ -122,6 +122,24 @@ use the locally verified installed version. Available releases, installed
 version history and update progress retain their cloud sources. Missing or expired
 local readings fall back to the existing cloud data.
 
+Check `local_equipment` on **Connectivity** for recent observations of
+microinverters, batteries, the system controller and enabled meters. Each
+group shows the number observed, a warning count, up to 12 warnings and
+the 12 most recent recoveries among devices with fresh readings.
+Device positions refer to serial-number order within the current group.
+The count includes only fresh observations. A stale reading from one
+device leaves other devices' warnings visible. Recovery times reflect
+when Home Assistant saw the change. Panel observations require daylight.
+The IQ Gateway diagnostics download includes the same summary.
+
+The existing **Grid Profile** sensor can show the local profile name,
+whether the name matches the cloud profile, and the scheduler's disconnect
+state. The name comparison cannot verify a profile revision. **Export Limit**
+shows `local_pel_active` when the gateway reports power export limiting
+activity. A configured limit can be idle. This flag cannot tell you how
+much solar production was lost or why. Both sensors share a 30-second
+local check. Their existing settings and confirmation rules still apply.
+
 The IQ Gateway **Connectivity** sensor includes **Data Update Pending**
 (`data_update_pending`). It shows whether Enphase reports a pending site data
 update, even when the gateway is connected and live power readings are available.
