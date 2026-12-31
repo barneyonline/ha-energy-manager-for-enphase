@@ -337,6 +337,10 @@ during Live Power. Panels report at different times, often several minutes
 apart. Array power adds the latest reading from each member and may differ
 from the site production meter. Individual power sensors remain optional.
 Microinverter and array lifetime energy continue to use Enlighten.
+The [`panel_energy` attribute](docs/architecture.md#panel-energy-and-yield)
+on power sensors shows daily energy, observed peaks and same-array comparisons
+during daylight. The low-yield flag requires seven complete days with export
+limiting confirmed off.
 
 Sites with a generator or a legacy AC Battery use fallback sources when
 household power is required.

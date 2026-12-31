@@ -30,7 +30,7 @@ from .cloud_incident import inverter_report_deadline
 from .const import DOMAIN, CLOUD_TELEMETRY_STALE_AFTER_S
 from .entity import callback
 from .coordinator import EnphaseCoordinator
-from .local_inverters import LocalInverters, display_sample
+from .local_inverters import LocalInverters, PanelDisplay, display_sample
 from .inverter_power import InverterPower, production_entity_id
 from .inverter_telemetry_cooldown import inverter_telemetry_status_attributes
 from .runtime_helpers import (
@@ -146,11 +146,40 @@ class InverterSensor(_LocalInverterSensor):
     def _power_reading(self) -> InverterPower | None:
         """Return the measurement that bounds freshness, if any."""
 
+    @abstractmethod
+    def _members(self) -> tuple[str, ...]:
+        """Return the members contributing to this sensor's yield comparison."""
+
+    def _panel_display(self) -> PanelDisplay:
+        sample = display_sample(self._coord)
+        return (
+            sample.panel_display(self._members()) if sample else PanelDisplay(None, {})
+        )
+
+    def _power_available(self, *, has_telemetry: bool = False) -> bool:
+        return bool(
+            (
+                self._coord.last_update_success
+                or self._coord.last_success_utc is not None
+            )
+            and (
+                has_telemetry
+                or self._power_reading() is not None
+                or self._panel_display().attributes
+            )
+        )
+
     def _freshness_deadline(self) -> datetime | None:
         return self._freshness_schedule()[0]
 
     def _freshness_schedule(self) -> tuple[datetime | None, object]:
-        if reading := self._power_reading():
+        reading = self._power_reading()
+        panel_deadline = self._panel_display().deadline
+        if panel_deadline and (
+            not reading or reading.watts is None or panel_deadline < reading.deadline
+        ):
+            return panel_deadline, panel_deadline
+        if reading:
             return reading.deadline, reading.expiry_key
         return None, None
 
@@ -160,7 +189,7 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
 
     _attr_has_entity_name = True
     _unrecorded_attributes = frozenset(
-        {"sampled_at", "parameter_ids", "sampled_at_utc"}
+        {"sampled_at", "parameter_ids", "sampled_at_utc", "panel_energy"}
     )
     _attr_translation_key = "inverter_telemetry"
     _attr_device_class = SensorDeviceClass.POWER
@@ -186,6 +215,12 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
         payload = self._coord.inverter_data(self._sn)
         return payload if isinstance(payload, dict) else {}
 
+    def _members(self) -> tuple[str, ...]:
+        name = self._snapshot().get("array_name")
+        if isinstance(name, str):
+            return self._coord.inverter_array_members().get(name.strip(), (self._sn,))
+        return (self._sn,)
+
     def _telemetry(self) -> dict[str, object]:
         telemetry = self._snapshot().get("telemetry")
         return dict(telemetry) if isinstance(telemetry, dict) else {}
@@ -195,13 +230,7 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
 
     @property
     def available(self) -> bool:
-        return bool(
-            (
-                self._coord.last_update_success
-                or self._coord.last_success_utc is not None
-            )
-            and (self._telemetry() or self._power_reading())
-        )
+        return self._power_available(has_telemetry=bool(self._telemetry()))
 
     @property
     def native_value(self) -> float | None:
@@ -239,6 +268,11 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
             attrs["sampled_at"] = {
                 **dict(cast(dict[str, object], attrs.get("sampled_at", {}))),
                 "power": local["sampled_at_utc"],
+            }
+        if details := self._panel_display().attributes:
+            attrs["panel_energy"] = {
+                "source": details["source"],
+                **details["panels"][self._sn],
             }
         if snapshot.get("fw1") is not None:
             attrs["firmware_primary"] = snapshot["fw1"]

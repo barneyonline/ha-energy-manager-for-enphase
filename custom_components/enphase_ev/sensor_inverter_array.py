@@ -39,7 +39,7 @@ class EnphaseInverterArraySensor(InverterSensor):
     """A complete sum of inverter production for one named array."""
 
     _unrecorded_attributes = InverterSensor._unrecorded_attributes.union(
-        {"last_verified_utc", "sampled_at_utc"}
+        {"last_verified_utc", "sampled_at_utc", "panel_energy"}
     )
 
     def __init__(
@@ -86,11 +86,7 @@ class EnphaseInverterArraySensor(InverterSensor):
         if self._power:
             return bool(
                 inventory_type_available(self._coord, "microinverter")
-                and (
-                    self._coord.last_update_success
-                    or self._coord.last_success_utc is not None
-                )
-                and self._power_reading() is not None
+                and self._power_available()
             )
         return bool(super().available and self.native_value is not None)
 
@@ -129,6 +125,11 @@ class EnphaseInverterArraySensor(InverterSensor):
         }
         if self._power:
             attrs.update(self._local_power_attributes(self._power_reading()))
+            if details := self._panel_display().attributes:
+                attrs["panel_energy"] = {
+                    **details,
+                    "panels": {sn: dict(row) for sn, row in details["panels"].items()},
+                }
         else:
             verified = inverter_verified_at(*self._observations(members))
             attrs["last_verified_utc"] = (
