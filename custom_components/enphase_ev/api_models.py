@@ -94,6 +94,12 @@ class LiveStatusPowerMatch:
     enabled: bool
     active_microinverters: int
     total_microinverters: int
+    gateway_timestamp: float | None = field(default=None, compare=False)
+
+    @staticmethod
+    def gateway_deadline(timestamp: float, interval: int) -> float:
+        """Allow two polling intervals from the gateway's report time."""
+        return timestamp + 2 * interval
 
     def as_dict(self) -> dict[str, bool | int]:
         return {

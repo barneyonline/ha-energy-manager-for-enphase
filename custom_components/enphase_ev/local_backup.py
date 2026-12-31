@@ -171,24 +171,25 @@ class BackupMonitor:
             "backup_load_w": round(frame.home_w, 1),
             "backup_battery_discharge_w": round(max(0.0, frame.battery_w), 1),
         }
+        energy = batteries.energy
         if (
-            batteries.energy_kwh is None
-            or batteries.energy_received_at < self.start
-            or (frame.received_at - batteries.energy_received_at).total_seconds() > 60
+            energy.available_kwh is None
+            or energy.received_at < self.start
+            or (frame.received_at - energy.received_at).total_seconds() > 60
         ):
             return
-        self.power["backup_available_energy_kwh"] = batteries.energy_kwh
-        if batteries.reserved_kwh is not None:
-            self.power["backup_reserved_energy_kwh"] = batteries.reserved_kwh
+        self.power["backup_available_energy_kwh"] = energy.available_kwh
+        if energy.reserved_kwh is not None:
+            self.power["backup_reserved_energy_kwh"] = energy.reserved_kwh
         mean = sum(w for _, w in self._samples) / len(self._samples)
         if (
             stamp - self._samples[0][0] >= 30
             and mean >= 50
             and frame.battery_w >= 50
-            and batteries.energy_kwh > 0
+            and energy.available_kwh > 0
         ):
             self.power["estimated_backup_minutes"] = int(
-                batteries.energy_kwh * 60000 / mean
+                energy.available_kwh * 60000 / mean
             )
 
     def attributes(self, reading: LocalRelay) -> dict[str, object]:

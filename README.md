@@ -282,8 +282,26 @@ charge and power follow the power polling interval. Battery reports can
 arrive several minutes apart, so the last report time may stay unchanged
 across polls. Local readings show `source: local_gateway`. If the gateway
 report is missing, stale or older than Enlighten, the sensor falls back
-to the cloud. Available power, battery health and cycle counts continue
-to use Enlighten.
+to the cloud. Available power, individual battery health and cycle counts
+continue to use Enlighten.
+
+With **Local gateway access**, check these existing attributes on supported
+IQ Battery systems.
+
+- Each battery's **Status** can show temperature and maximum cell temperature
+  in °C, DC switch state, grid and operating modes, administrative state
+  and rated power in watts.
+- **Battery Overall Status** adds a `local_gateway` section with total
+  rated watts, aggregate state of health (%), permission to charge from
+  the grid and the forced discharge flag. These flags describe the gateway
+  scheduler. Actual power flow is shown on **Battery Power**.
+- **Battery Overall Charge** shows PowerMatch status and the number of
+  running and total battery microinverters in `power_match`. When the local
+  reading is missing, `power_match_source` identifies a fresh MQTT fallback.
+
+The ratings describe installed equipment. Use **Battery Available Power**
+for Enlighten’s available kW. Neither the ratings nor the number of running
+microinverters establishes a dynamic charge or discharge limit.
 
 The existing **Production Meter** and **Consumption Meter** diagnostics on
 IQ Gateway also use Local Gateway Access. Enable these optional entities

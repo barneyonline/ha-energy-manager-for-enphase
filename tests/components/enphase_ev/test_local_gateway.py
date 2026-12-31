@@ -746,6 +746,8 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "contacts",
         "reserve",
         "inventory",
+        "battery_status",
+        "battery_flags",
         "inverter_power",
         "inverter_inventory",
     }
@@ -3437,12 +3439,7 @@ async def test_window_invalid_storage_envelope_allows_release(
     assert session.post.call_args.kwargs["json"] == {"acb_debug_mode": -1}
 
 
-@pytest.mark.parametrize("status", [200, 403, 404, "slow", "cooldown"])
-async def test_local_battery_inventory_is_optional(
-    iq_gateway_power_monitor, http, status
-):
-    """The pinned reader isolates inventory denial from battery power."""
-    monitor = iq_gateway_power_monitor
+def _enphase_battery_responses(monitor, status=200):
     monitor.coord.iter_battery_serials = lambda: ["a"]
     monitor.display.configure_fields(
         frozenset({"solar_w", "battery_w", "battery_charge_pct"})
@@ -3465,9 +3462,16 @@ async def test_local_battery_inventory_is_optional(
         inventory.__aenter__.side_effect = stall
     if status == "cooldown":
         monitor.gateway._access_retry["inventory"] = time.monotonic() + 60
-    http.side_effect = [
+    return [
         response(
-            json.dumps(dict(agg_soc=28, ENC_agg_avail_energy=1400, Max_energy=5000))
+            json.dumps(
+                dict(
+                    agg_soc=28,
+                    ENC_agg_avail_energy=1400,
+                    Max_energy=5000,
+                    ENC_agg_soh=98,
+                )
+            )
         ),
         response(
             json.dumps(
@@ -3475,17 +3479,87 @@ async def test_local_battery_inventory_is_optional(
             )
         ),
         response(monitor.fresh),
-        inventory,
+        *([] if status == "cooldown" else [inventory]),
+    ]
+
+
+async def test_enphase_battery_denied_ratings_invalid_scheduler_and_live_cooldown(
+    iq_gateway_power_monitor, http
+):
+    monitor = iq_gateway_power_monitor
+    monitor.gateway._access_retry["mqtt"] = time.monotonic() + 60
+    http.side_effect = [
+        *_enphase_battery_responses(monitor),
+        response("{}", status=403),
+        response("invalid"),
     ]
     assert await monitor.advance() == 30
-    assert http.call_args_list[-1].args[0].endswith("/ivp/ensemble/inventory") is (
-        status != "cooldown"
-    )
     assert monitor.display.snapshot.battery_w == -358
     sample = monitor.display.snapshot.gateway_batteries
+    assert sample.diagnostics() == {"state_of_health_pct": 98}
+    assert monitor.display.snapshot.power_match is None
+    assert monitor.gateway._access_delay("battery_status") > 0
+    assert monitor.gateway._access_delay("power") <= 0
+    assert http.call_args_list[-1].args[0].endswith("/ivp/sc/sched")
+
+
+@pytest.mark.parametrize("status", [200, 403, 404, "slow", "cooldown"])
+async def test_local_battery_inventory_is_optional(
+    iq_gateway_power_monitor, http, status
+):
+    """The pinned reader isolates inventory denial from battery power."""
+    monitor = iq_gateway_power_monitor
+    replies = _enphase_battery_responses(monitor, status)
+    if status == 200:
+        rating = {"device_type": 13, "encharge_rated_power": 3840}
+        replies.append(
+            response(json.dumps({"inventory": {"serial_nums": {"a": rating}}}))
+        )
+        flags = {
+            "Num_of_enc": 1,
+            "Force Discharge": False,
+            "Charge From Grid Allowed": True,
+        }
+        replies.append(response(json.dumps(flags)))
+    http.side_effect = [
+        *replies,
+        response(
+            json.dumps(
+                {
+                    "meters": {
+                        "last_update": int(time.time()),
+                        "IQPM status": {
+                            "issupported": True,
+                            "status": True,
+                            "running_PCU_count": 1,
+                            "total_PCU_count": 6,
+                        },
+                    }
+                }
+            )
+        ),
+    ]
+    assert await monitor.advance() == 30
+    assert any(
+        call.args[0].endswith("/ivp/ensemble/inventory") for call in http.call_args_list
+    ) is (status != "cooldown")
+    assert monitor.display.snapshot.battery_w == -358
+    sample = monitor.display.snapshot.gateway_batteries
+    assert monitor.display.snapshot.power_match.active_microinverters == 1
     if status == 200:
         assert sample.members["a"].charge_pct == 28
-        assert sample.energy_kwh == 1.4
+        assert sample.energy.available_kwh == 1.4
+        assert sample.diagnostics() == {
+            "rated_power_w": 3840,
+            "force_discharge": False,
+            "charge_from_grid_allowed": True,
+            "state_of_health_pct": 98,
+        }
+        assert [c.args[0].split(".local")[-1] for c in http.call_args_list[-3:]] == [
+            "/ivp/ensemble/status",
+            "/ivp/sc/sched",
+            "/ivp/livedata/status",
+        ]
     else:
         assert sample is None
     assert (monitor.gateway._access_delay("inventory") > 0) is (

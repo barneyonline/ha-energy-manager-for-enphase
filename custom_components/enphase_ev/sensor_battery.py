@@ -16,7 +16,11 @@ from homeassistant.helpers.entity import EntityCategory
 
 from .api_models import LiveStatusFrame
 from .availability import battery_deadline, deadline, expired, family_deadline
-from .local_battery_telemetry import BatteryReading, GatewayBatteries
+from .local_battery_telemetry import (
+    BatteryDiagnostics,
+    BatteryReading,
+    GatewayBatteries,
+)
 from .const import DOMAIN
 from .coordinator import EnphaseCoordinator
 from .sensor_base import EnphaseSiteSensorEntity
@@ -373,6 +377,7 @@ class BatteryDisplayStatus:
     value: str
     led: int | None
     local_report: datetime | None = None
+    diagnostics: BatteryDiagnostics = BatteryDiagnostics()
 
 
 def battery_display_status(
@@ -389,7 +394,9 @@ def battery_display_status(
         value = BATTERY_LED_STATUS_STATE_MAP[member.led]
         if member.led != 7 and member.watts:
             value = "charging" if member.watts < 0 else "discharging"
-        return BatteryDisplayStatus(value, member.led, member.reported_at)
+        return BatteryDisplayStatus(
+            value, member.led, member.reported_at, member.diagnostics
+        )
     value = (
         BATTERY_LED_STATUS_STATE_MAP.get(led, "unknown")
         if led is not None
@@ -436,6 +443,7 @@ class EnphaseBatteryStorageStatusSensor(_EnphaseBatteryStorageBaseSensor):
             attrs.update(
                 source="local_gateway", sampled_at_utc=status.local_report.isoformat()
             )
+            attrs.update(status.diagnostics.attributes())
         return attrs
 
 
