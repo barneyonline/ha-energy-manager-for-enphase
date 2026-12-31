@@ -21,7 +21,7 @@ from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
 from .api_client.local_power import AGGREGATE, PowerInventory, PowerReader
 from .local_battery_telemetry import INVENTORY
-from . import local_controller, local_inverters
+from . import local_controller, local_health, local_inverters
 from .local_meters import GatewayMeter, MeterFault
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
@@ -32,13 +32,14 @@ _LOGGER = logging.getLogger(__name__)
 _OWNER_RENEWAL_COOLDOWN_SECONDS = 300
 _OBSERVATION_INTERVAL_SECONDS = 60
 _OPTIONAL_READ_TIMEOUT = 4.0
-_INVERTER_INVENTORY_TIMEOUT = 30.0
+# home.json can take more than 20 seconds when the cloud link is down.
+_READ_TIMEOUTS = {"inverter_inventory": 30.0, "health": 24.0}
 _PUBLICATION_ALLOWANCE = 0.25
 _INVENTORY_TIMEOUT = 1.0
 
 type _InverterResource = Literal["inverter_power", "inverter_inventory"]
 type _OptionalResource = Literal[
-    "power", "grid", "reserve", "inventory", "contacts"
+    "power", "grid", "reserve", "inventory", "contacts", "health", "mqtt"
 ] | _InverterResource
 
 if TYPE_CHECKING:
@@ -87,6 +88,9 @@ class LocalGateway:
 
     def __init__(self, fingerprint: str | None) -> None:
         self._fingerprint = fingerprint
+        self._health_task: asyncio.Task[None] | None = None
+        self._firmware: str | None = None
+        self._firmware_until = 0.0
         self._inverter_task: asyncio.Task[None] | None = None
         self._controller_cache: local_controller.Controller | None = None
         self._grid_task: asyncio.Task[None] | None = None
@@ -95,6 +99,8 @@ class LocalGateway:
             "inventory": 0.0,
             "grid": 0.0,
             "contacts": 0.0,
+            "health": 0.0,
+            "mqtt": 0.0,
             "inverter_power": 0.0,
             "inverter_inventory": 0.0,
             "reserve": 0.0,
@@ -296,6 +302,14 @@ class LocalGateway:
         task.cancel()
 
     def clear(self, *, preserve_schedule: bool = False) -> None:
+        self._firmware = None
+        if self._display is not None:
+            self._display.gateway_health.publish_firmware(None)
+        if self._health_task is not None:
+            self.retire_observation(self._health_task)
+            self._health_task = None
+            assert self._display is not None
+            self._display.gateway_health.publish(None)
         if self._inverter_task is not None:
             self.retire_observation(self._inverter_task)
             self._inverter_task = None
@@ -434,6 +448,26 @@ class LocalGateway:
                         eager_start=False,
                     )
                     self._power_task.add_done_callback(self._power_done)
+                if display.gateway_health.firmware_listeners:
+                    display.gateway_health.publish_firmware(
+                        (
+                            local_health.GatewayFirmware(scope.serial, self._firmware)
+                            if self._firmware
+                            else None
+                        ),
+                        self._firmware_until - time.monotonic(),
+                    )
+                if display.gateway_health.listeners and (
+                    self._health_task is None or self._health_task.done()
+                ):
+                    self._health_task = coordinator.hass.async_create_background_task(
+                        self._monitor_health(
+                            coordinator, scope, display.gateway_health
+                        ),
+                        "enphase_local_gateway_health",
+                        eager_start=False,
+                    )
+                    self._health_task.add_done_callback(self._health_done)
                 if self._inverter_roster(coordinator, scope) and (
                     self._inverter_task is None or self._inverter_task.done()
                 ):
@@ -490,11 +524,7 @@ class LocalGateway:
             assert self._fingerprint
             pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
             async with (
-                asyncio.timeout(
-                    _INVERTER_INVENTORY_TIMEOUT
-                    if resource == "inverter_inventory"
-                    else _OPTIONAL_READ_TIMEOUT
-                ),
+                asyncio.timeout(_READ_TIMEOUTS.get(resource, _OPTIONAL_READ_TIMEOUT)),
                 client.gateway_session(guarded=True) as session,
             ):
                 gateway = surface.PinnedGateway(session, pin, check)
@@ -553,6 +583,54 @@ class LocalGateway:
             and owner.serial == scope.serial
             and time.monotonic() >= self._device_after
         )
+
+    def _health_done(self, task: asyncio.Task[None]) -> None:
+        if self._health_task is task:
+            assert self._display is not None
+            self._display.gateway_health.publish(None)
+
+    async def _monitor_health(
+        self,
+        coord: EnphaseCoordinator,
+        scope: GatewayScope,
+        feed: local_health.HealthFeed,
+    ) -> None:
+        """Run slow home.json reads outside the meter, relay and command deadlines."""
+
+        def current() -> bool:
+            return (
+                bool(feed.listeners)
+                and self._monitor_current(coord, scope)
+                and local_health.matches_gateway(coord, scope.serial)
+            )
+
+        while current():
+            started = time.monotonic()
+            owner = self._owner
+
+            def authorize() -> None:
+                if not current() or not self._monitor_authorized(scope, owner):
+                    raise ValueError
+
+            async def fetch(resource: _OptionalResource, path: str) -> object:
+                if self._access_delay(resource) > 0:
+                    return None
+                try:
+                    async with self._optional_reader(
+                        coord.client, owner, authorize, resource=resource
+                    ) as read:
+                        return await read(path)
+                except (OSError, aiohttp.ClientError, ValueError):
+                    return None
+
+            home = await fetch("health", local_health.HOME)
+            live = await fetch("mqtt", local_health.LIVE)
+            if not current() or not self._monitor_authorized(scope, owner):
+                return
+            feed.publish(local_health.parse_health(scope.serial, home, live))
+            await asyncio.sleep(
+                max(0, started + local_health.POLL_SECONDS - time.monotonic())
+            )
 
     def _inverters_done(self, task: asyncio.Task[None]) -> None:
         if self._inverter_task is task:
@@ -917,7 +995,8 @@ class LocalGateway:
 
         async with client.gateway_session(guarded=True) as session:
             gateway = surface.PinnedGateway(session, pin, self._device_response)
-            await gateway.verify_device(serial)
+            firmware = await gateway.verify_device(serial)
+            firmware_until = time.monotonic() + 300
             if time.monotonic() < self._device_after:
                 raise ValueError
             retry = True
@@ -936,6 +1015,8 @@ class LocalGateway:
                     retry = False
                 else:
                     require_current()
+                    self._firmware = firmware
+                    self._firmware_until = firmware_until
                     return actual
 
     async def _ensure_token(

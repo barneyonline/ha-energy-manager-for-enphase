@@ -597,6 +597,29 @@ reading and restore the existing MQTT and cloud selection. A relay access
 denial has its own cooldown. Outage context, grid commands and confirmation
 continue to use their existing sources.
 
+### Local gateway health
+
+After a successful pinned comparison, enabled gateway diagnostics share a
+30-second reader independent of power, relay and control requests. It reads
+`/home.json` (24-second budget) and `/ivp/livedata/status` (four seconds)
+with independent permission cooldowns. The reader requires a single verified
+gateway and expires samples after 60 seconds. It uses the installed firmware
+from the existing serial check in `/info.xml` for up to five minutes between
+verifications. No extra catalogue, owner token or cloud refresh is requested.
+
+Connectivity keeps the cloud device counts. A negative `network.web_comm`
+degrades an otherwise online site. If that online observation expires or
+there is no known cloud state, the local web link supplies the status. If that link is missing too,
+current MQTT attributes remain visible with an unknown connection state.
+`local_reachable` indicates a successful local diagnostic read. Failed
+reads withdraw the corresponding fields. The gateway upload time can
+advance Last Reported, but local polling alone cannot. Report age is
+measured at sample time. The primary carrier is matched by interface
+name. Only numeric signal readings and recognized connection states are
+copied. Network addresses, Wi-Fi names and task IDs from these documents
+are discarded. MQTT counters and task IDs cannot confirm control requests.
+Equipment health and alarms retain their existing inventory and event sources.
+
 ### Local System Controller and Dry Contacts
 
 The relay reader checks enabled controller diagnostics every 30 seconds,
@@ -834,12 +857,12 @@ It matches the local serial against the verified cloud inventory before
 asking Enlighten for an owner token using `GET /entrez-auth-token` with
 `serial_num`. Only the fixed cloud origin receives the session cookie.
 The local gateway receives only the serial-bound bearer credential on
-pinned settings, power, grid relay and reserve requests. Redirects and
+pinned settings, telemetry and control requests. Redirects and
 environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
 The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
-one hour of expiry. Settings access denial or an HTTP 401 on a power, grid
-relay or reserve read invalidates it.
+one hour of expiry. Settings access denial or an HTTP 401 on an optional
+read invalidates it.
 An HTTP 403 pauses only the affected optional reader for at least five minutes,
 respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
@@ -875,7 +898,7 @@ gateway identifiers, certificate fingerprints, cookies and tokens.
 
 Local gateway access uses a separate per-entry store for the observation
 failure count, next comparison, owner issuance cooldown, device deadline and
-separate access cooldowns for power, grid relay and battery reserve reads.
+separate access cooldowns for optional reads, including gateway health and MQTT.
 These delays survive reloads, including after denied access. No credentials,
 device identifiers, raw errors or HTTP response bodies are saved there.
 

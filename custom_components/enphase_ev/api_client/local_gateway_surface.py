@@ -160,7 +160,7 @@ class PinnedGateway:
     async def verify_device(
         self,
         serial: str,
-    ) -> None:
+    ) -> str | None:
         async with self.session.get(
             f"{_GATEWAY}/info.xml",
             ssl=self.pin,
@@ -176,6 +176,17 @@ class PinnedGateway:
             root = ElementTree.fromstring(body)
             if [sn.text for sn in root.findall("./device/sn")] != [serial]:
                 raise ValueError
+
+            versions = root.findall("./device/software")
+            if len(versions) == 1 and (
+                version := re.fullmatch(
+                    r"D?(\d{1,4}\.\d{1,4}\.\d{1,8})",
+                    (versions[0].text or "").strip(),
+                    re.ASCII,
+                )
+            ):
+                return version[1]
+            return None
 
     async def read_json(
         self, path: str, token: str, before_headers: Callable[[], None]
