@@ -339,7 +339,11 @@ from the site production meter. Individual power sensors remain optional.
 Microinverter and array lifetime energy continue to use Enlighten.
 The [`panel_energy` attribute](docs/architecture.md#panel-energy-and-yield)
 on power sensors shows daily energy, observed peaks and same-array comparisons
-during daylight. The low-yield flag requires seven complete days with export
+during daylight. It also shows AC and DC voltage, DC current, AC frequency
+and microinverter temperature. When the array is producing enough power,
+you can compare each reading with the array median. Individual power sensors
+use the same local readings in their existing telemetry attributes.
+The low-yield flag requires seven complete days with export
 limiting confirmed off.
 
 Sites with a generator or a legacy AC Battery use fallback sources when

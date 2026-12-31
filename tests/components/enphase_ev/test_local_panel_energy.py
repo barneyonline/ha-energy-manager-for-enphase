@@ -236,3 +236,90 @@ def test_qualification_across_completed_days(monkeypatch):
     observe(False, None)
     observe()
     assert not history.weekly_peaks(now.date())
+
+
+def test_electrical_comparisons(monkeypatch):
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    roster = frozenset("ABC")
+    reports = {sn: PanelReport(True, now) for sn in roster}
+    raw = {sn: panel_device(sn, int(now.timestamp())) for sn in roster}
+    for device in raw.values():
+        device["channels"][0]["lastReading"].update(
+            acVoltageINmV=238100,
+            dcVoltageINmV=32100,
+            dcCurrentINmA=3000,
+            acFrequencyINmHz=50000,
+            channelTemp=35,
+        )
+    channel = raw["A"]["channels"][0]
+    channel["wattHours"].update(yesterday=900, week=6300)
+    reading = channel["lastReading"]
+    reading.update(
+        acVoltageINmV=237816,
+        dcVoltageINmV=31000,
+        dcCurrentINmA=2100,
+        acFrequencyINmHz=49983,
+        channelTemp=45,
+    )
+
+    def display(peaks=None):
+        rows = parse_energy(raw, roster)
+        sample = LocalInverters(
+            {},
+            reports,
+            now,
+            "gateway",
+            roster,
+            energy=PanelObservation(rows, peaks or {}),
+            zone=UTC,
+        )
+        return sample.panel_display(tuple("ABC")).attributes["panels"]
+
+    a = display()["A"]
+    assert a["temperature_deviation_c"] == 10
+    assert a["ac_voltage_deviation_v"] == -0.284
+    assert a["dc_voltage_deviation_v"] == -1.1
+    assert a["ac_frequency_deviation_hz"] == -0.017
+    assert a["dc_current_deviation_pct"] == -30
+    assert "low_dc_current" not in a
+    peaks = dict(A=200, B=300, C=300)
+    assert display(peaks)["A"]["low_dc_current"] is True
+    reading["dcCurrentINmA"] = 2900
+    assert display(peaks)["A"]["low_dc_current"] is False
+    for sn in ("B", "C"):
+        raw[sn]["channels"][0]["lastReading"]["dcCurrentINmA"] = 2800
+    reading["dcCurrentINmA"] = 2240
+    boundary = display(peaks)["A"]
+    assert boundary["dc_current_deviation_pct"] == -20
+    assert boundary["low_dc_current"] is True
+    reading["dcCurrentINmA"] = 2241
+    assert display(peaks)["A"]["low_dc_current"] is False
+    reading.update(
+        acVoltageINmV=True,
+        dcVoltageINmV=-1,
+        dcCurrentINmA=0,
+        acFrequencyINmHz=float("nan"),
+        channelTemp=-12,
+    )
+    panels = display()
+    assert panels["A"]["temperature_c"] == -12
+    assert panels["A"]["dc_current_a"] == 0
+    assert "dc_voltage_v" not in panels["A"]
+    assert "ac_voltage_v" not in panels["A"]
+    assert "ac_frequency_hz" not in panels["A"]
+    assert "ac_voltage_deviation_v" not in panels["B"]
+    for device in raw.values():
+        device["channels"][0]["lastReading"]["dcCurrentINmA"] = 100
+    assert "dc_current_deviation_pct" not in display()["A"]
+    channel["watts"]["now"] = 0
+    assert "temperature_deviation_c" not in display()["A"]
+    for device in raw.values():
+        device["channels"][0]["watts"]["now"] = 20
+    assert "temperature_deviation_c" not in display()["A"]
+    for device in raw.values():
+        device["channels"][0]["watts"]["now"] = 90
+    reading["endDate"] -= 361
+    assert "temperature_deviation_c" not in display()["A"]
+    reading["endDate"] -= 600
+    assert "temperature_c" not in display()["A"]

@@ -18,6 +18,9 @@ from homeassistant.core import Event
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 
+from homeassistant.util import dt as dt_util
+
+from .local_panel_energy import ELECTRICAL_FIELDS
 from .availability import (
     expired,
     inverter_connectivity,
@@ -184,6 +187,34 @@ class InverterSensor(_LocalInverterSensor):
         return None, None
 
 
+def _apply_panel_readings(attrs: dict[str, Any], panel: dict[str, Any]) -> None:
+    """Select each field independently while preserving cloud-only metadata."""
+    sampled = attrs.get("sampled_at", {})
+    ids = attrs.get("parameter_ids", {})
+    selected = []
+    for key, field in ELECTRICAL_FIELDS.items():
+        name = field.attribute
+        if name not in panel:
+            continue
+        stamp = panel["sampled_at_utc"]
+        cloud = _gateway_parse_timestamp(sampled.get(key))
+        if (
+            name in attrs
+            and cloud
+            and datetime.fromisoformat(stamp) < cloud <= dt_util.utcnow()
+        ):
+            continue
+        attrs[name] = panel[name]
+        sampled[key] = stamp
+        ids.pop(key, None)
+        selected.append(key)
+    if selected:
+        attrs["local_electrical_fields"] = selected
+        attrs["sampled_at"] = sampled
+        if not ids:
+            attrs.pop("parameter_ids", None)
+
+
 class EnphaseInverterTelemetrySensor(InverterSensor):
     """Optional live parameter telemetry for one microinverter."""
 
@@ -243,12 +274,8 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
         telemetry = self._telemetry()
         attrs: dict[str, object] = {}
         attribute_names = {
-            "ac_voltage": "ac_voltage_v",
-            "dc_voltage": "dc_voltage_v",
+            **{key: field.attribute for key, field in ELECTRICAL_FIELDS.items()},
             "ac_current": "ac_current_a",
-            "dc_current": "dc_current_a",
-            "ac_frequency": "ac_frequency_hz",
-            "temperature": "temperature_c",
             "signal_strength": "signal_strength",
             "firmware": "firmware",
         }
@@ -270,9 +297,11 @@ class EnphaseInverterTelemetrySensor(InverterSensor):
                 "power": local["sampled_at_utc"],
             }
         if details := self._panel_display().attributes:
+            panel = details["panels"][self._sn]
+            _apply_panel_readings(attrs, panel)
             attrs["panel_energy"] = {
                 "source": details["source"],
-                **details["panels"][self._sn],
+                **panel,
             }
         if snapshot.get("fw1") is not None:
             attrs["firmware_primary"] = snapshot["fw1"]

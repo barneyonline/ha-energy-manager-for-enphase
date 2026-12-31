@@ -17,6 +17,7 @@ from .inverter_power import InverterPower, cloud_power_timestamp
 from .local_panel_energy import (
     PanelObservation,
     MAX_AGE,
+    add_electrical_comparisons,
     add_yield_comparisons,
     report_time,
 )
@@ -227,6 +228,7 @@ class LocalInverters:
                 previous_7_days_wh=math.fsum(row.week for row in rows.values()),
             )
             add_yield_comparisons(rows, panels, self.energy.weekly_peaks)
+            add_electrical_comparisons(rows, panels)
         display = PanelDisplay(until if rows else None, result)
         self._panel_cache[members] = display
         return display

@@ -2278,6 +2278,27 @@ more panels with a positive weekly median show
 `previous_7_days_deviation_pct`, relative to their own median for the seven
 completed days. This keeps different orientations separate.
 
+The same panel record includes valid `ac_voltage_v`, `dc_voltage_v`,
+`dc_current_a`, `ac_frequency_hz` and `temperature_c` values from the
+channel's `lastReading`. The gateway reports millivolts, milliamps,
+millihertz and degrees Celsius. Each value is checked independently.
+On an individual power sensor, `local_electrical_fields` lists the local
+keys in `sampled_at`. A newer timestamped cloud reading takes precedence
+for that top-level field. Missing or stale local values leave existing
+cloud telemetry intact. AC current and signal strength remain cloud-only.
+The nested panel record always describes the gateway sample.
+
+For complete arrays with at least three members, samples within six
+minutes of each other, at least 10 W per panel and median power of at
+least 50 W, each complete metric gets a signed difference from the array
+median. These are `ac_voltage_deviation_v`, `dc_voltage_deviation_v`,
+`ac_frequency_deviation_hz` and `temperature_deviation_c`. DC current
+uses `dc_current_deviation_pct` when the median is at least 0.5 A.
+Shade and export limiting can affect these comparisons. The additional
+`low_dc_current` flag appears only for panels with confirmed persistent
+low yield and is true at least 20% below median current. These comparisons
+do not change device status or trigger alarms.
+
 The optional `persistent_low_yield` flag requires seven completed site days
 with export limiting confirmed off and all members observed producing each
 day. Monitoring starts with the next full day. Restarting the monitor,
