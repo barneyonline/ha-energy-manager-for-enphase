@@ -667,3 +667,68 @@ async def test_native_current_rechecks_before_dispatch(coordinator_factory, chan
         await DefaultChargeLevelNumber(coord, serial).async_set_native_value(10)
         sent.assert_called_once_with(serial, 10)
     coord.control_updates.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phases", "gateway", "maximum", "default", "session"),
+    [
+        (1, True, 48, None, 32),
+        (1, True, 48, 40, 32),
+        (3, False, 16, 11, 6),
+        (3, False, 16, 6, 16),
+        (1, True, 16, 16, 10),
+    ],
+)
+async def test_session_current_skips_empty_alias(
+    coordinator_factory, phases, gateway, maximum, default, session
+):
+    """An empty session field must not hide a valid alternate setpoint."""
+    coord = _native_current_coordinator(coordinator_factory)
+    coord._has_successful_refresh = True  # noqa: SLF001
+    coord.last_set_amps[RANDOM_SERIAL] = 9
+    coord.client.status = AsyncMock(
+        return_value={
+            "evChargerData": [
+                {
+                    "sn": RANDOM_SERIAL,
+                    "connectors": [{}],
+                    "charging": True,
+                    "pluggedIn": True,
+                    "session_d": {"chargeLevel": "", "chargingLevel": str(session)},
+                }
+            ]
+        }
+    )
+    coord.client.charger_auth_settings = AsyncMock(return_value=[])
+    coord.client.green_charging_settings = AsyncMock(return_value=[])
+    coord.summary.prepare_refresh = MagicMock(return_value=False)
+    coord.summary.async_fetch = AsyncMock(
+        return_value=[
+            {
+                "serialNumber": RANDOM_SERIAL,
+                "phaseCount": phases,
+                "gatewayConnectivityDetails": [{"connected": True}] if gateway else [],
+                "chargeLevelDetails": {"min": "6", "max": str(maximum)},
+            }
+        ]
+    )
+    coord.energy._async_refresh_site_energy = AsyncMock()  # noqa: SLF001
+    coord.client.charger_config = AsyncMock(
+        return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": default}]
+    )
+    coord.client.set_default_charge_level = AsyncMock()
+    await coord.async_refresh()
+    assert coord.last_update_success
+    row = coord.data[RANDOM_SERIAL]
+    assert row["session_charge_level"] == session
+    row["charge_mode_pref"] = "MANUAL_CHARGING"
+    sensor = EnphaseChargingLevelSensor(coord, RANDOM_SERIAL)
+    assert sensor.native_value == session
+    assert ChargingAmpsNumber(coord, RANDOM_SERIAL).native_value == default
+    assert DefaultChargeLevelNumber(coord, RANDOM_SERIAL).native_value == default
+    row["charge_mode_pref"] = "SMART_CHARGING"
+    assert sensor.native_value is None
+    row.update(charge_mode_pref="MANUAL_CHARGING", charging=False, plugged=True)
+    assert sensor.native_value == default
+    coord.client.set_default_charge_level.assert_not_awaited()
