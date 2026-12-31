@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Plānots",
           "green_charging": "Zaļš",
           "smart_charging": "Vieds",
+          "relay_closed": "Aizvērts",
+          "relay_open": "Atvērts",
           "online": "Tiešsaistē",
           "offline": "Bezsaistē",
           "degraded": "Pazemināts",

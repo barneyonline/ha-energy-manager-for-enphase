@@ -250,6 +250,20 @@ power factors show as unknown. Channel values can differ from site totals
 during load changes. If local readings fail or expire, the entities return
 to cloud status and local measurements disappear.
 
+The optional **System Controller** and **Dry Contacts** diagnostics also
+use Local gateway access. The integration checks enabled diagnostics
+every 30 seconds, reusing recent battery inventory where available.
+System Controller reports connectivity, device status flags, the last
+device report, grid mode, mains relay position and available DER relay
+codes. Unknown status flags leave the Enlighten health label in place.
+
+For assigned loads, open **Dry Contacts** and inspect `contacts`. A unique
+terminal match adds `source: local_gateway`, `relay_state` and available
+settings such as control mode, priority, grid actions and override flags.
+An open relay alone cannot tell you whether a load is powered. Unassigned
+terminals do not create entities. Missing, stale or ambiguous readings
+fall back to Enlighten. Both diagnostics are read-only.
+
 With **Local gateway access** enabled, IQ Microinverters can also use local
 readings for individual and array power, Active Microinverters, Connectivity
 Status and Last Reported. The integration checks once a minute, including

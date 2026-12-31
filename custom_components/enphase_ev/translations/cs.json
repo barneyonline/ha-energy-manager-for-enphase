@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Naplánováno",
           "green_charging": "Zelené",
           "smart_charging": "Chytré",
+          "relay_closed": "Sepnuto",
+          "relay_open": "Rozepnuto",
           "online": "Online",
           "offline": "Offline",
           "degraded": "Omezený",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import math
 
@@ -111,3 +112,22 @@ def restore_power_w(state: object) -> int | None:
         return int(round(value)) if math.isfinite(value) else None
     except (TypeError, ValueError, HomeAssistantError):
         return None
+
+
+GATEWAY_LAST_REPORT_KEYS: tuple[str, ...] = (
+    "last_report",
+    "last_reported",
+    "lastReportedAt",
+)
+
+
+def controller_last_reported(member: Mapping[str, object]) -> datetime | None:
+    """Use the newest valid controller timestamp across inventory aliases."""
+    return max(
+        (
+            stamp
+            for key in (*GATEWAY_LAST_REPORT_KEYS, "last_reported_at", "last-report")
+            if (stamp := parse_gateway_timestamp(member.get(key))) is not None
+        ),
+        default=None,
+    )

@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Ajastettu",
           "green_charging": "Vihreä",
           "smart_charging": "Älykäs",
+          "relay_closed": "Kiinni",
+          "relay_open": "Auki",
           "online": "Verkossa",
           "offline": "Offline",
           "degraded": "Heikentynyt",

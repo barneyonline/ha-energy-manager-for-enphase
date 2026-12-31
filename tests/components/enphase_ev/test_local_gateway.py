@@ -741,6 +741,7 @@ async def test_reload_respects_retry_after(hass, http, origin):
         "next",
         "power",
         "grid",
+        "contacts",
         "reserve",
         "inventory",
         "inverter_power",
@@ -1991,7 +1992,7 @@ class _MonitorClock:
         await self.resume.wait()
         self.resume.clear()
 
-    async def wait_for_poll(self, started):
+    async def wait_for_poll(self, started, *, deadline=None):
         await self.sleep(self.display.local_power_interval)
 
     async def advance(self):
@@ -3572,3 +3573,92 @@ async def test_meter_fault_withdraws_power_and_recovers(iq_gateway_power_monitor
     assert not display.has_local_power
     await _assert_iq_gateway_recovery(monitor, http)
     assert display.local_meters[0].healthy
+
+
+@pytest.mark.parametrize("failure", [403, 401, 500])
+async def test_gateway_controller_diagnostics(
+    iq_gateway_power_monitor, http, monkeypatch, failure
+):
+    """Optional diagnostic failures preserve the independent relay when authorized."""
+    from custom_components.enphase_ev import local_controller
+    from custom_components.enphase_ev.local_battery_telemetry import INVENTORY
+
+    monitor = iq_gateway_power_monitor
+    gateway, display, coord = monitor.gateway, monitor.display, monitor.coord
+    clock = _MonitorClock(display)
+    monkeypatch.setattr(display, "wait_for_local_poll", clock.wait_for_poll)
+    coord.battery_has_enpower = True
+    gateway._next = 0
+    display.subscribe_controller(Mock(), contacts=True)
+    report = [
+        dict(
+            type="ENPOWER",
+            devices=[
+                dict(
+                    serial_num="SC-1",
+                    last_rpt_date=int(time.time()),
+                    communicating=True,
+                    device_status=["envoy.global.ok"],
+                )
+            ],
+        )
+    ]
+    http.side_effect = [
+        response(INFO),
+        response(json.dumps(BODY)),
+        response('{"mains_oper_state":"closed"}'),
+        response(json.dumps(report)),
+        response('{"dry_contacts":[{"id":"NC1","status":"open"}]}'),
+        response('{"dry_contacts":[{"id":"NC1","type":"LOAD"}]}'),
+    ]
+    gateway.observe(coord, CLOUD, Mock())
+    await gateway._task
+    assert await asyncio.wait_for(clock.intervals.get(), 2) == 30
+    assert [call.args[0] for call in http.call_args_list[-3:]] == [
+        "https://envoy.local" + path
+        for path in (INVENTORY, local_controller.CONTACTS, local_controller.SETTINGS)
+    ]
+    assert display.local_contacts["NC1"]["relay_state"] == "open"
+    assert display.local_controller.connected
+    http.side_effect = [response('{"mains_oper_state":"open"}')]
+    assert await clock.advance() == 30
+    assert display.local_relay.mode == "off_grid"
+    gateway._controller_cache = display.local_controller
+    http.side_effect = [response(status=failure)]
+
+    async def poll():
+        def authorize():
+            if not gateway._owner.usable:
+                raise ValueError
+
+        await gateway._controller_diagnostics(
+            coord.client, gateway._owner, authorize, display
+        )
+
+    await poll()
+    assert not display.local_contacts
+    if failure == 401:
+        assert display.local_relay is None
+        return
+    assert display.local_controller.connected
+    assert display.local_relay.mode == "off_grid"
+    if failure == 403:
+        assert gateway._access_delay("contacts") > 0
+        await poll()
+    gateway._controller_cache = replace(
+        display.local_controller,
+        received_mono=time.monotonic() - 20,
+        reported=int(time.time()) - 100,
+    )
+    http.side_effect = [response(json.dumps(report)), response(status=500)]
+    await poll()
+    assert display.local_controller.fresh()
+    assert not display.local_contacts
+    gateway._controller_cache = None
+    http.side_effect = [response(status=500)]
+    await poll()
+    assert display.local_controller is None
+    assert display.local_relay.mode == "off_grid"
+    gateway._access_retry["inventory"] = time.monotonic() + 30
+    await poll()
+    assert display.local_controller is None

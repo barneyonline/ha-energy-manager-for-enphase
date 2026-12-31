@@ -597,6 +597,24 @@ reading and restore the existing MQTT and cloud selection. A relay access
 denial has its own cooldown. Outage context, grid commands and confirmation
 continue to use their existing sources.
 
+### Local System Controller and Dry Contacts
+
+The relay reader checks enabled controller diagnostics every 30 seconds,
+including during Live Power. It reuses recent `ENPOWER` data from battery
+inventory or reads `/ivp/ensemble/inventory` with a one-second budget.
+One controller must match the Enlighten serial. Reports 90 seconds old
+or older, more than five seconds ahead or older than the cloud report are ignored.
+The local overlay expires after 60 seconds at most and clears with the relay.
+The three DER codes are raw indicators. They do not identify phase wiring.
+
+When Dry Contacts is enabled and the controller is communicating, the reader
+also gets `/ivp/ensemble/dry_contacts` and `/ivp/ss/dry_contact_settings`
+within a shared two-second budget. Only assigned terminals with a unique
+NC1, NC2, NO1 or NO2 match can supplement a cloud load. A terminal's open
+or closed position can replace a position label. Health labels remain
+separate. The two override flags are presented independently. No contact
+reading or setting participates in grid commands or battery control.
+
 ### Local instantaneous power
 
 Local gateway access uses the same single-gateway identity, pinned certificate

@@ -2190,6 +2190,8 @@
           "scheduled_charging": "Planifié",
           "green_charging": "Vert",
           "smart_charging": "Intelligent",
+          "relay_closed": "Fermé",
+          "relay_open": "Ouvert",
           "online": "En ligne",
           "offline": "Hors ligne",
           "degraded": "Dégradé",

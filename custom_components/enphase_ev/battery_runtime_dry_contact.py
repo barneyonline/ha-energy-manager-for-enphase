@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+
+from .device_types import DRY_CONTACT_RELAY_KEYS, is_dry_contact_type_key
+from .runtime_helpers import coerce_optional_text
 
 CoerceBool = Callable[[object], bool | None]
 CoerceInt = Callable[[object], int | None]
@@ -19,7 +22,103 @@ class DryContactSettingsParseResult:
     supported: bool
 
 
+TERMINALS = tuple(key.upper() for key in sorted(DRY_CONTACT_RELAY_KEYS))
+_CHANNEL_KEYS = ("channel_type", "channelType", "meter_type", "type")
+_CONTACT_KEYS = ("contact_id", "contactId", "id")
+DEVICE_UID_KEYS = ("device_uid", "device-uid", "deviceUid", "iqer_uid", "iqer-uid")
+SERIAL_KEYS = ("serial_number", "serial", "serialNumber", "deviceSerial", "device_sn")
+# Inventory and settings have different historical display-name priorities.
+_INVENTORY_NAMES = (
+    "configured_name",
+    "display_name",
+    "name",
+    "displayName",
+    "configuredName",
+    "label",
+)
+CONTACT_NAME_KEYS = (
+    "configured_name",
+    "configuredName",
+    "display_name",
+    "displayName",
+    "name",
+    "label",
+)
+TERMINAL_ALIASES = (
+    CONTACT_NAME_KEYS,  # Enlighten dryContactLoads uses name for the physical ID.
+    ("terminal",),
+    _CHANNEL_KEYS,
+    _CONTACT_KEYS,
+)
+
+
+type LoadIdentity = tuple[frozenset[str], ...]
+
+
+def alias_values(
+    member: Mapping[str, object], aliases: tuple[str, ...]
+) -> frozenset[str]:
+    return frozenset(
+        text.casefold()
+        for key in aliases
+        if (text := coerce_optional_text(member.get(key)))
+    )
+
+
+def _load_identity(member: Mapping[str, object]) -> LoadIdentity:
+    """Collapse mirrored aliases without discarding contradictory assignments."""
+    return tuple(
+        alias_values(member, aliases)
+        for aliases in (
+            *TERMINAL_ALIASES,
+            ("load_name",),
+            ("uid",),
+            DEVICE_UID_KEYS,
+            SERIAL_KEYS,
+        )
+    )
+
+
+def load_identity_key(member: Mapping[str, object]) -> str:
+    return repr([sorted(group) for group in _load_identity(member)])
+
+
+def merge_mirrored_load(existing: dict[str, object], member: dict[str, object]) -> bool:
+    """Fill missing fields on compatible copies without hiding a disputed assignment."""
+    if any(
+        left and right and left != right
+        for left, right in zip(
+            _load_identity(existing), _load_identity(member), strict=True
+        )
+    ):
+        return False
+    for key, value in member.items():
+        if coerce_optional_text(existing.get(key)) is None:
+            existing[key] = value
+    return True
+
+
+def ambiguous_device_identity(row: dict[str, object]) -> bool:
+    """Refuse conflicting device identifiers before choosing an alias."""
+    return any(
+        len(alias_values(row, aliases)) > 1
+        for aliases in (DEVICE_UID_KEYS, SERIAL_KEYS, _CONTACT_KEYS, _CHANNEL_KEYS[:2])
+    )
+
+
+def terminal_claims(row: dict[str, object]) -> set[str]:
+    return {
+        value.strip().upper()
+        for aliases in TERMINAL_ALIASES
+        for name in aliases
+        if isinstance((value := row.get(name)), str)
+        and value.strip().upper() in TERMINALS
+    }
+
+
 DRY_CONTACT_ENTRY_KEYS = (
+    "terminal",
+    "load_name",
     "serial_number",
     "serial",
     "serialNumber",
@@ -53,11 +152,11 @@ DRY_CONTACT_ENTRY_KEYS = (
 
 
 def _first_present(source: dict[str, object], *keys: str) -> object:
-    """Return the first present, non-None value for a known set of aliases."""
+    """Skip null and blank aliases while retaining false and zero values."""
 
     for key in keys:
         value = source.get(key)
-        if value is not None:
+        if value is not None and (not isinstance(value, str) or value.strip()):
             return value
     return None
 
@@ -152,32 +251,16 @@ def dry_contact_identity_candidates(
 
     _add(
         "serial_number",
-        _first_present(value, "serial_number", "serial", "serialNumber"),
+        _first_present(value, *SERIAL_KEYS),
     )
-    _add(
-        "device_uid",
-        _first_present(
-            value, "device_uid", "device-uid", "deviceUid", "iqer_uid", "iqer-uid"
-        ),
-    )
+    _add("device_uid", _first_present(value, *DEVICE_UID_KEYS))
     _add("uid", value.get("uid"))
-    _add("contact_id", _first_present(value, "contact_id", "contactId", "id"))
+    _add("contact_id", _first_present(value, *_CONTACT_KEYS))
     _add(
         "channel_type",
-        _first_present(value, "channel_type", "channelType", "meter_type", "type"),
+        _first_present(value, *_CHANNEL_KEYS),
     )
-    _add(
-        "name",
-        _first_present(
-            value,
-            "configured_name",
-            "display_name",
-            "name",
-            "displayName",
-            "configuredName",
-            "label",
-        ),
-    )
+    _add("name", _first_present(value, *_INVENTORY_NAMES))
     return candidates
 
 
@@ -236,17 +319,34 @@ def dry_contact_match_conflicts(
     return False
 
 
+def gateway_member_is_dry_contact(member: object) -> bool:
+    if not isinstance(member, dict):
+        return False
+    candidates = (
+        member.get("channel_type"),
+        member.get("channelType"),
+        member.get("meter_type"),
+        member.get("device_type"),
+        member.get("device-type"),
+        member.get("name"),
+    )
+    for candidate in candidates:
+        if is_dry_contact_type_key(candidate):
+            return True
+    return False
+
+
 def dry_contact_member_is_dry_contact(member: object, coerce_text: CoerceText) -> bool:
     """Return whether an inventory member appears to be a dry-contact relay."""
 
     if not isinstance(member, dict):
         return False
-    for key in ("channel_type", "channelType", "meter_type", "type", "name"):
+    for key in (*_CHANNEL_KEYS, "name"):
         value = coerce_text(member.get(key))
         if value is None:
             continue
         compact = value.casefold().replace("-", "").replace("_", "").replace(" ", "")
-        if compact in {"nc1", "nc2", "no1", "no2"}:
+        if compact in DRY_CONTACT_RELAY_KEYS:
             return True
         if "drycontact" in compact:
             return True
@@ -401,31 +501,30 @@ def _normalize_dry_contact_settings_entry(
     normalized: dict[str, object] = {}
 
     text_fields: tuple[tuple[str, tuple[str, ...]], ...] = (
-        ("serial_number", ("serial_number", "serial", "serialNumber", "deviceSerial")),
-        (
-            "device_uid",
-            ("device_uid", "device-uid", "deviceUid", "iqer_uid", "iqer-uid"),
-        ),
+        ("serial_number", SERIAL_KEYS),
+        ("device_uid", DEVICE_UID_KEYS),
         ("uid", ("uid",)),
-        ("contact_id", ("contact_id", "contactId", "id")),
-        ("channel_type", ("channel_type", "channelType", "meter_type", "type")),
-        (
-            "configured_name",
-            (
-                "configured_name",
-                "configuredName",
-                "display_name",
-                "displayName",
-                "name",
-                "label",
-            ),
-        ),
+        ("contact_id", _CONTACT_KEYS),
+        ("channel_type", _CHANNEL_KEYS),
+        ("configured_name", CONTACT_NAME_KEYS),
+        ("load_name", ("load_name",)),
         ("control_mode", ("control_mode", "controlMode", "mode", "operatingMode")),
     )
     for target_key, source_keys in text_fields:
         value = coerce_text(_first_present(entry, *source_keys))
         if value is not None:
             normalized[target_key] = value
+
+    # Normalization chooses a single cloud alias. Keep additional physical
+    # claims so the local reader can reject conflicting wiring.
+    if ambiguous_device_identity(entry):
+        normalized["ambiguous_device"] = True
+    names = alias_values(entry, CONTACT_NAME_KEYS)
+    if names - alias_values(normalized, CONTACT_NAME_KEYS):
+        normalized["name_claims"] = tuple(sorted(names))
+    physical = terminal_claims(entry)
+    if physical - terminal_claims(normalized):
+        normalized["terminal_claims"] = tuple(sorted(physical))
 
     bool_fields: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
@@ -547,8 +646,12 @@ def _dry_contact_settings_signature(
         normalized.get("device_uid"),
         normalized.get("uid"),
         normalized.get("contact_id"),
+        normalized.get("terminal_claims"),
+        normalized.get("name_claims"),
+        normalized.get("ambiguous_device"),
         normalized.get("channel_type"),
         normalized.get("configured_name"),
+        normalized.get("load_name"),
         normalized.get("override_supported"),
         normalized.get("override_active"),
         normalized.get("control_mode"),

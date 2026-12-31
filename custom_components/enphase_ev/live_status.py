@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from types import MappingProxyType
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,7 @@ from .cloud_retry import live_status_retry_delay
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
+    from .local_controller import Controller
     from .local_meters import GatewayMeter
     from .local_inverters import LocalInverters
 
@@ -66,11 +68,14 @@ class LocalRelay:
     mode: str
     grid_relay: str
     received_at: datetime
+    der_states: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
     @classmethod
     def from_payload(cls, serial: str, payload: object) -> LocalRelay:
-        mode, token = local_grid_relay(payload)
-        return cls(serial, mode, token, datetime.now(timezone.utc))
+        mode, token, states = local_grid_relay(payload)
+        return cls(
+            serial, mode, token, datetime.now(timezone.utc), MappingProxyType(states)
+        )
 
 
 class LiveStatusRuntime:
@@ -86,6 +91,10 @@ class LiveStatusRuntime:
         self._meter_listeners: set[Callable[[], None]] = set()
         self._local_power: LiveStatusFrame | None = None
         self.local_relay: LocalRelay | None = None
+        self._controller_expiry: asyncio.TimerHandle | None = None
+        self.local_controller: Controller | None = None
+        self.local_contacts: Mapping[str, Mapping[str, object]] = MappingProxyType({})
+        self._controller_listeners: dict[Callable[[], None], bool] = {}
         self.local_inverters: LocalInverters | None = None
         self._inverter_listeners: set[Callable[[], None]] = set()
         self._relay_received_at = 0.0
@@ -170,12 +179,16 @@ class LiveStatusRuntime:
             else _LOCAL_POWER_INTERVAL_S
         )
 
-    async def wait_for_local_poll(self, started: float) -> None:
+    async def wait_for_local_poll(
+        self, started: float, *, deadline: float = float("inf")
+    ) -> None:
         """Recalculate the next deadline when Live Power starts or stops."""
         while True:
             self._local_interval_changed.clear()
             try:
-                async with asyncio.timeout_at(started + self.local_power_interval):
+                async with asyncio.timeout_at(
+                    min(deadline, started + self.local_power_interval)
+                ):
                     await self._local_interval_changed.wait()
             except TimeoutError:
                 return
@@ -211,6 +224,51 @@ class LiveStatusRuntime:
             self._relay_received_at, self.clear_local_relay
         )
 
+    @property
+    def controller_requested(self) -> bool:
+        return bool(self._controller_listeners)
+
+    @property
+    def contacts_requested(self) -> bool:
+        return any(self._controller_listeners.values())
+
+    def subscribe_controller(
+        self, listener: Callable[[], None], *, contacts: bool
+    ) -> Callable[[], None]:
+        """Request diagnostics only for enabled entities."""
+        self._controller_listeners[listener] = contacts
+        unsubscribe = self.subscribe_modes(listener)
+
+        def remove() -> None:
+            unsubscribe()
+            self._controller_listeners.pop(listener, None)
+
+        return remove
+
+    def set_controller(
+        self, reading: Controller | None, contacts: dict[str, dict[str, object]]
+    ) -> None:
+        self._clear_controller()
+        if reading is not None:
+            self._controller_expiry = asyncio.get_running_loop().call_later(
+                reading.expires_in(),
+                self.set_controller,
+                None,
+                {},
+            )
+        self.local_controller = reading
+        self.local_contacts = MappingProxyType(
+            {key: MappingProxyType(dict(value)) for key, value in contacts.items()}
+        )
+        self._publish_relay_change()
+
+    def _clear_controller(self) -> None:
+        if self._controller_expiry is not None:
+            self._controller_expiry.cancel()
+            self._controller_expiry = None
+        self.local_controller = None
+        self.local_contacts = MappingProxyType({})
+
     def set_local_relay(self, reading: LocalRelay) -> None:
         """Publish the validated contact independently of power availability."""
         self.local_relay = reading
@@ -229,6 +287,7 @@ class LiveStatusRuntime:
             self._relay_expiry.cancel()
             self._relay_expiry = None
             self.local_relay = None
+            self._clear_controller()
             if publish:
                 self._publish_relay_change()
 

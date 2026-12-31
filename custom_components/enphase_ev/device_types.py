@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Literal
 
 from .const import DOMAIN
+from .runtime_helpers import coerce_optional_text
 
 _TYPE_ALIAS_TOKEN_MAP: dict[str, str] = {
     # Inventory labels vary between Enlighten pages, API families, and legacy
@@ -94,7 +95,7 @@ _PREFERRED_MEMBER_KEYS: tuple[str, ...] = (
 )
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
-_DRY_CONTACT_RELAY_KEYS: frozenset[str] = frozenset({"nc1", "nc2", "no1", "no2"})
+DRY_CONTACT_RELAY_KEYS: frozenset[str] = frozenset({"nc1", "nc2", "no1", "no2"})
 
 
 def normalize_type_key(raw_type: object) -> str | None:
@@ -133,6 +134,32 @@ def type_display_label(type_key: object) -> str | None:
     return " ".join(word.capitalize() for word in words)
 
 
+def is_controller_channel(normalized: str) -> bool:
+    return (
+        "enpower" in normalized
+        or "system_controller" in normalized
+        or normalized.startswith("systemcontroller")
+    )
+
+
+def controller_identity_source(
+    member: dict[str, object],
+) -> Literal["primary", "alias"] | None:
+    """Prefer canonical fields while recognizing alternate physical controller channels."""
+    channel = (coerce_optional_text(member.get("channel_type")) or "").lower()
+    name = (coerce_optional_text(member.get("name")) or "").lower()
+    if (
+        channel in ("enpower", "system_controller", "systemcontroller")
+        or "system controller" in name
+    ):
+        return "primary"
+    for key in ("channel_type", "channelType", "meter_type"):
+        value = (coerce_optional_text(member.get(key)) or "").lower()
+        if is_controller_channel("".join(ch if ch.isalnum() else "_" for ch in value)):
+            return "alias"
+    return None
+
+
 def is_dry_contact_type_key(type_key: object) -> bool:
     if type_key is None:
         return False
@@ -154,7 +181,7 @@ def is_dry_contact_type_key(type_key: object) -> bool:
     tokens = set(normalized.split("_"))
     if "dry" in tokens and ("contact" in tokens or "contacts" in tokens):
         return True
-    return bool(tokens & _DRY_CONTACT_RELAY_KEYS)
+    return bool(tokens & DRY_CONTACT_RELAY_KEYS)
 
 
 def type_identifier(site_id: object, type_key: object) -> tuple[str, str] | None:
