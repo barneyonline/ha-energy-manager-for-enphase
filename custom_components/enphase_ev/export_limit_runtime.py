@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from weakref import WeakValueDictionary
 
 import aiohttp
-from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ServiceValidationError,
+    UnsupportedStorageVersionError,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers import issue_registry as ir
 
@@ -62,6 +66,7 @@ from .control_updates import FAILURE_DISPLAY_S
 from .battery_window import window_store
 from .local_battery import LocalBattery
 from .local_reserve import LocalReserve
+from .local_recovery import MonitorCache, clear_monitor_cache, recovery_store
 from .local_gateway import (
     GatewayConflict,
     GatewayStatus,
@@ -104,6 +109,7 @@ async def async_clear_export_limit_entry_access(
 ) -> None:
     """Remove the cached display and remembered submit denial."""
     hass.data.pop(f"{_STORAGE_PREFIX}.{entry_id}.submit_denied", None)
+    await clear_monitor_cache(hass, entry_id)
     await window_store(hass, entry_id).async_remove()
     await Store[dict[str, float]](
         hass, 1, f"{_STORAGE_PREFIX}.{entry_id}.gateway"
@@ -293,6 +299,12 @@ def parse_settings(
     )
 
 
+def monitoring_only(coord: object) -> bool:
+    """Expose the read-only mode consistently on site and gateway diagnostics."""
+    runtime = getattr(coord, "export_limit_runtime", None)
+    return isinstance(runtime, ExportLimitRuntime) and runtime.monitor_only
+
+
 class ExportLimitRuntime:
     """Own all write gates and one durable pending request per config entry."""
 
@@ -391,6 +403,27 @@ class ExportLimitRuntime:
         )
 
     @property
+    def monitor_only(self) -> bool:
+        return bool(self._local and self._local.monitor_only)
+
+    async def restore_monitor(self) -> bool:
+        """Use no cloud session or command state to establish local telemetry."""
+        if not self._local or not self._is_active():
+            return False
+        async with self._lock:
+            try:
+                await self._load()
+            except (
+                OSError,
+                UnsupportedStorageVersionError,
+                NotImplementedError,
+                ServiceValidationError,
+            ):
+                # Preserve the core refresh failure and HA's setup retry.
+                return False
+            return await self._local.restore_monitor(self.coordinator)
+
+    @property
     def controls_enabled(self) -> bool:
         entry = self.coordinator.config_entry
         return bool(
@@ -402,6 +435,7 @@ class ExportLimitRuntime:
         """Disable the selector on stale readback or a rejected session."""
         return (
             self.controls_enabled
+            and not self.monitor_only
             and not self._readback_stale
             and not self._submit_denied()
             and (
@@ -507,6 +541,7 @@ class ExportLimitRuntime:
                 self.cloud_sync_status,
                 self._local_attributes(),
                 self.write_access_available,
+                self.monitor_only,
                 self.request_status,
                 self.rejection_visible,
                 self._readback_stale,
@@ -1043,6 +1078,11 @@ class ExportLimitRuntime:
                     translation_key="export_limit_unavailable",
                 ) from err
         if self._local and (not self._loaded or self._local.deadline_restore_failed):
+            self._local.cache = MonitorCache(
+                recovery_store(
+                    self.coordinator.hass, self.coordinator.config_entry.entry_id
+                )
+            )
             await self._local.restore_deadlines(
                 AcknowledgedStore(
                     self.coordinator.hass, 1, self._gateway_key, private=True
@@ -1385,13 +1425,20 @@ class ExportLimitRuntime:
             self._readback_timer.cancel()
             self._readback_timer = None
 
-    def _expire_readback(self) -> None:
+    def _expire_readback(self, *, keep_monitor: bool = False) -> None:
         self._clear_readback_expiry()
-        if self._local:
+        if self._local and not keep_monitor:
             # A pending pairing must not outlive the inventory that authorised it.
             self._local.clear(preserve_schedule=True)
         self.snapshot = None
         self._publish()
+
+    def _expire_display(self) -> None:
+        """Expire cloud evidence independently of the pinned monitoring session."""
+        # A foreground read may have succeeded during a longer polling cooldown.
+        if self._local:
+            self._local.detach_cloud()
+        self._expire_readback(keep_monitor=self.monitor_only)
 
     def _defer_readback(self) -> None:
         """Expire the last confirmed reading even if polling is deferred longer."""
@@ -1401,7 +1448,7 @@ class ExportLimitRuntime:
             or self._stopped
             or loop.time() >= self._readback_deadline
         ):
-            self._expire_readback()
+            self._expire_display()
             return
         self._readback_stale = True
         self._schedule_readback_expiry()
@@ -1410,7 +1457,7 @@ class ExportLimitRuntime:
     def _schedule_readback_expiry(self) -> None:
         if self._readback_timer is None:
             self._readback_timer = self.coordinator.hass.loop.call_at(
-                self._readback_deadline, self._expire_readback
+                self._readback_deadline, self._expire_display
             )
 
     def _set_read_error(self, stage: str, err: BaseException) -> int | None:
@@ -1423,8 +1470,12 @@ class ExportLimitRuntime:
         self._next_retry = None
         return status
 
-    def _handle_read_error(
-        self, stage: str, err: Exception, *, background: bool
+    @staticmethod
+    def _can_keep_monitor(err: Exception) -> bool:
+        return transient_read_error(err) or isinstance(err, ActivationReadDeferred)
+
+    async def _handle_read_error(
+        self, stage: str, err: Exception, *, background: bool, conflict: bool = False
     ) -> None:
         """Apply one display policy to both independent readback requests."""
         _LOGGER.debug(
@@ -1439,14 +1490,18 @@ class ExportLimitRuntime:
         self._schedule_read_retry(provider_delay, background=background)
         # The settings service can return 404 while the gateway still exists.
         # Never extend this display grace to a missing gateway identity.
-        if background and (
-            transient_read_error(err)
-            or isinstance(err, ActivationReadDeferred)
-            or (stage == "settings" and status == 404)
-        ):
+        display_grace = background and stage == "settings" and status == 404
+        retain_cache = not conflict and self._can_keep_monitor(err)
+        if self._local and (retain_cache or display_grace):
+            self._local.detach_cloud(preserve_receipt=self._confirmed_local is not None)
+        if display_grace or ((background or self.monitor_only) and retain_cache):
             self._defer_readback()
         else:
             self._expire_readback()
+        # A missing settings record permits an already authenticated reader
+        # to continue, but cannot authorize a fresh offline boot.
+        if self._local and not retain_cache:
+            await self._local.forget_monitor()
 
     async def _read(
         self,
@@ -1479,12 +1534,14 @@ class ExportLimitRuntime:
             is not None
         )
 
-    def _identity_failure(self, reason: str, *, background: bool = False) -> None:
+    async def _identity_failure(self, reason: str, *, background: bool = False) -> None:
         """Expose an unsuccessful identity check even after a successful HTTP read."""
         self._read_error = {"stage": "gateway identity", "reason": reason}
         self._note_read_failure()
         self._schedule_read_retry(0.0, background=background)
         self._expire_readback()
+        if self._local:
+            await self._local.forget_monitor()
 
     async def _read_settings(
         self,
@@ -1498,7 +1555,7 @@ class ExportLimitRuntime:
                     await self.coordinator.client.async_get_export_limit_settings()
                 )
         except Exception as err:
-            self._handle_read_error("settings", err, background=background)
+            await self._handle_read_error("settings", err, background=background)
             raise
         # A single settings row can still belong to a replaced gateway.
         export_limit_read_stage.set("gateway identity")
@@ -1507,9 +1564,16 @@ class ExportLimitRuntime:
                 serial=payload.serial if isinstance(payload, SiteLimit) else None
             )
         except Exception as err:
-            if self.snapshot is not None and not self._matches_cached_gateway(payload):
-                self._expire_readback()
-            self._handle_read_error("gateway identity", err, background=background)
+            conflict = (
+                self.snapshot is not None and not self._matches_cached_gateway(payload)
+            ) or (
+                isinstance(payload, SiteLimit)
+                and self._local
+                and self._local.conflicts_with(self.coordinator, payload.serial)
+            )
+            await self._handle_read_error(
+                "gateway identity", err, background=background, conflict=bool(conflict)
+            )
             raise
         self._read_error = None
         self._next_retry = None
@@ -1520,7 +1584,7 @@ class ExportLimitRuntime:
             and identity is not None
             and identity != recheck.inventory_identity
         ):
-            self._identity_failure("gateway_changed")
+            await self._identity_failure("gateway_changed")
             fail("export_limit_changed")
         gateway_id, serial_digest = identity or (None, None)
         if gateway_id is not None and isinstance(payload, SiteLimit):
@@ -1535,7 +1599,7 @@ class ExportLimitRuntime:
                 serial_digest=serial_digest,
             )
         if self.snapshot is None:
-            self._identity_failure(
+            await self._identity_failure(
                 "unverified_gateway" if gateway_id is None else "settings_mismatch",
                 background=background,
             )
@@ -1554,13 +1618,18 @@ class ExportLimitRuntime:
             if time.monotonic() < self._retry_at and not self._stopped:
                 self._schedule_readback_expiry()
         if self._local and self.snapshot:
+            # Export inventory can identify a replacement before discovery
+            # catches up. Retire the old pairing before probing the new one.
+            if not isinstance(payload, SiteLimit) or self._local.conflicts_with(
+                self.coordinator, payload.serial
+            ):
+                self._local.clear(preserve_schedule=True)
+                await self._local.forget_monitor()
             if isinstance(payload, SiteLimit) and self._is_active():
                 # Detached owner renewal is optional even after a foreground refresh.
                 with enlighten_optional_read_scope():
                     self._local.observe(self.coordinator, payload, self._publish_local)
                 self._reconcile_observation()
-            else:
-                self._local.clear(preserve_schedule=True)
         snapshot, intent = self.snapshot, self.pending or self._cleared
         if snapshot is not None and intent is not None:
             # Only a target change made with an unchanged local default
@@ -1611,6 +1680,15 @@ class ExportLimitRuntime:
                 )
             return self.attributes()
 
+    async def _publish_deferred_read(self, background: bool) -> None:
+        """Resume pinned monitoring while a background cloud read has to wait."""
+        if background and self._local:
+            if self.monitor_only:
+                self._local.resume_monitor(self.coordinator)
+            else:
+                await self._local.restore_monitor(self.coordinator)
+        self._publish()
+
     async def _refresh_locked(self, *, background: bool = False) -> bool:
         """Refresh settings with the entry's intent lock held."""
         self._require_enabled()
@@ -1623,7 +1701,7 @@ class ExportLimitRuntime:
         if self._write_retry_active() or (
             background and time.monotonic() < self._retry_at
         ):
-            self._publish()
+            await self._publish_deferred_read(background)
             self._schedule()
             return False
         try:
@@ -1633,6 +1711,8 @@ class ExportLimitRuntime:
             else:
                 await self._read()
         except _READ_FAILURES as err:
+            if self._can_keep_monitor(err):
+                await self._publish_deferred_read(background)
             await self._reject_read(err)
         if self.snapshot is not None and time.monotonic() >= self._retry_at:
             self._read_failures = 0
@@ -2299,11 +2379,13 @@ class ExportLimitRuntime:
                 try:
                     identity = await self._active_gateway()
                 except _READ_FAILURES as err:
-                    self._handle_read_error("gateway identity", err, background=False)
+                    await self._handle_read_error(
+                        "gateway identity", err, background=False
+                    )
                     await self._save_display()
                     await self._reject_read(err)
                 if identity != snapshot.inventory_identity:
-                    self._identity_failure("gateway_changed")
+                    await self._identity_failure("gateway_changed")
                     await self._save_display()
                     fail("export_limit_changed")
                 acknowledged = False
@@ -2442,6 +2524,8 @@ class ExportLimitRuntime:
 
     async def async_start(self) -> None:
         self._stopped = False
+        if self._local:
+            self._local.resume_monitor(self.coordinator)
         self._sync_pending_issue()
         if self.local_battery:
             await self.local_battery.restore()

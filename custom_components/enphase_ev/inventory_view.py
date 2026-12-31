@@ -505,13 +505,33 @@ class InventoryView:
             return None, True
         return serial, serial is None
 
+    def monitor_gateway_serial(self) -> str | None:
+        """Select a single eligible gateway for offline discovery and recovery."""
+        serial = self.primary_gateway_serial()
+        return serial if serial and self.matches_monitor(serial) else None
+
+    def matches_monitor(self, serial: str) -> bool:
+        """Permit a single restored gateway for pinned telemetry only."""
+        verified, unsafe = self.verified_primary_gateway_identity(require_single=True)
+        runtime = self.inventory_runtime
+        if unsafe or runtime.gateway_inventory_ready:
+            return verified == serial
+        # A phase map can refresh before the gateway inventory request fails.
+        preferred, ambiguous = runtime.gateway_phase_map_explicit_preference()
+        phase_map = runtime.gateway_phase_map()
+        if (
+            ambiguous
+            or preferred not in (None, serial)
+            or (phase_map and set(phase_map) != {serial})
+        ):
+            return False
+        members = self._envoy_gateway_candidates(use_phase_map=False)
+        return len(members) == 1 and envoy_serial_claims(members[0]) == {serial}
+
     def supports_local_power(self, serial: str, fields: frozenset[str]) -> bool:
         """Require one verified gateway and a complete household power balance."""
         # A phase-map preference cannot prove that site totals are complete.
-        if self.verified_primary_gateway_identity(require_single=True) != (
-            serial,
-            False,
-        ):
+        if not self.matches_monitor(serial):
             return False
         if "home_w" not in fields:
             return True

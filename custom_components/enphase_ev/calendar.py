@@ -14,7 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .availability import expired, family_deadline
-from .local_health import feed_for, matches_gateway
+from .local_health import feed_for
 from .local_backup import BackupInterval
 from .const import (
     DEFAULT_VPP_EVENTS_ENABLED,
@@ -324,7 +324,9 @@ class BackupHistoryCalendarEntity(
         runtime = self._coord.live_status_runtime
         if runtime and feed_for(self._coord):
             monitor = runtime.backup
-            if monitor.serial and matches_gateway(self._coord, monitor.serial):
+            if monitor.serial and self._coord.inventory_view.matches_monitor(
+                monitor.serial
+            ):
                 return tuple(monitor.history)
         return ()
 

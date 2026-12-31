@@ -73,7 +73,7 @@ from .entity import (
     evse_resolved_charge_mode,
 )
 from .log_redaction import redact_text
-from .export_limit_runtime import ExportLimitRuntime
+from .export_limit_runtime import ExportLimitRuntime, monitoring_only
 from .grid_profile_runtime import GridProfileRuntime
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
 from .live_status import LiveStatusRuntime
@@ -145,6 +145,7 @@ from .serial_discovery import (
     active_charger_serials_for_cleanup,
     active_inverter_serials_for_cleanup,
     battery_storage_discovery,
+    monitored_inverters,
 )
 from .sensor_control_updates import (
     EnphaseChargerUpdateStatusSensor,
@@ -1132,13 +1133,14 @@ async def async_setup_entry(
             ]
             async_add_entities(entities, update_before_add=False)
             registry_setup.known_inverter_serials.update(serials)
-        telemetry_serials = [
-            sn
-            for sn in current_serials
+
+    @callback
+    def _async_sync_inverter_power(eligible: set[str]) -> None:
+        telemetry_serials = (
+            sorted(eligible - registry_setup.known_inverter_telemetry_serials)
             if microinverter_power_enabled
-            and sn not in registry_setup.known_inverter_telemetry_serials
-            and coord.inventory_view.should_discover_inverter_telemetry(sn)
-        ]
+            else []
+        )
         if telemetry_serials:
             async_add_entities(
                 [
@@ -1189,7 +1191,7 @@ async def async_setup_entry(
                 if coord.inventory_view.should_discover_inverter_telemetry(serial)
             }
             if current_inverter_serials is not None
-            else None
+            else set(monitored_inverters(coord)) or None
         )
 
         # The dedicated topology signal also covers router membership, which is
@@ -1215,6 +1217,8 @@ async def async_setup_entry(
             or current_inverter_telemetry != last_inverter_telemetry_set
         ):
             _async_sync_inverters()
+            if current_inverter_telemetry:
+                _async_sync_inverter_power(current_inverter_telemetry)
             last_inverter_serial_set = current_inverter_serials
             last_inverter_telemetry_set = current_inverter_telemetry
 
@@ -3656,6 +3660,8 @@ class EnphaseSiteServiceStatusSensor(_SiteBaseEntity):
             "endpoint_failure_details": failure_details,
         }
         health = metrics.get("endpoint_family_health")
+        if monitoring_only(self._coord):
+            attrs["local_monitoring_only"] = True
         if isinstance(health, dict) and "export_limit" in health:
             attrs["export_limit"] = health["export_limit"]
         if "hems_auth" in degraded_services:

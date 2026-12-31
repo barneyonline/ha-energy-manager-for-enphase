@@ -1036,10 +1036,12 @@ async def test_owner_request_rechecks_revision(http, stage):
 async def test_owner_renewal_decoding_failure_revokes_cached_access(http):
     gateway = LocalGateway(PIN)
     gateway._owner = parse_owner_token(owner(exp=int(time.time()) + 120), SERIAL)
+    gateway.cache = AsyncMock()
     malformed = response(b"\xff")
     http.side_effect = [response(INFO), malformed]
     with pytest.raises(UnicodeError):
         await gateway.read(SERIAL, http.client)
+    gateway.cache.forget.assert_awaited_once()
     assert not gateway._owner.token
 
 
@@ -2977,6 +2979,27 @@ async def test_window_external_change(timed_battery):
     assert control._window is None and session.post.call_count == 1
 
 
+async def test_monitor_only_rejects_manual_stop_without_changing_timer(timed_battery):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, profile, switch = timed_battery
+    await _start_charge(control, session)
+    original = control._window
+    saved = await control._store.async_load()
+    control.gateway.monitor_only = True
+    assert not switch.available and not profile.available
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_off()
+    with pytest.raises(HomeAssistantError):
+        await control.start_timed_override(BatteryOverride.CHARGE_FROM_GRID, 15, 80)
+    assert control._window is original
+    assert await control._store.async_load() == saved
+    control.gateway.monitor_only = False
+    session.get.side_effect = [_window_sample(BatteryOverride.CHARGE_FROM_GRID, 71)]
+    await control._monitor()
+    assert control._window is original and session.post.call_count == 1
+
+
 async def test_window_manual_release(timed_battery):
     control, session, _, switch = timed_battery
     await _start_charge(control, session)
@@ -3608,6 +3631,11 @@ async def test_local_inverter_monitor(
     assert display.local_inverters.reports["A"].communicating
     assert display.local_inverters.energy.rows["A"].today == 500
     assert not display.local_inverters.energy.weekly_peaks
+    gateway.detach_cloud()
+    http.side_effect = [response(power), response(status=429)]
+    assert 598 <= await clock.advance() <= 600
+    assert display.local_inverters is None
+    gateway._device_after = 0
     http.side_effect = [response(power), response(inventory), response("{}")]
     await clock.advance()
     assert display.local_inverters.panel_display(("A",)).attributes["panels"]["A"] == {
@@ -3669,6 +3697,13 @@ async def test_local_inverter_monitor(
         clock.resume.set()
         await asyncio.wait_for(task, 2)
     assert display.local_inverters is None
+    if stop == "roster":
+        coord.inventory_runtime.inverter_roster = lambda: frozenset({"A"})
+        http.side_effect = [response(inventory)]
+        gateway.resume_monitor(coord)
+        assert gateway._inverter_task is not task
+        await asyncio.wait_for(clock.intervals.get(), 2)
+        assert display.local_inverters.reports["A"].communicating
 
 
 async def test_meter_fault_withdraws_power_and_recovers(iq_gateway_power_monitor, http):
@@ -3812,6 +3847,14 @@ async def test_gateway_health_monitor(
     assert feed.firmware == (gateway._scope.serial, "8.3.6023")
     assert feed.sample.attributes["enlighten_connected"] is True
     assert feed.sample.attributes["mqtt_state"] == "connected"
+    gateway.detach_cloud()
+    http.side_effect = [response(status=429)]
+    assert 598 <= await clock.advance() <= 600
+    assert feed.sample is None
+    gateway._device_after = 0
+    http.side_effect = [response(home), response(live)]
+    await clock.advance()
+    assert feed.sample.attributes["enlighten_connected"] is True
     assert display.snapshot.solar_w == 812.3
     if stop == "clear":
         gateway.clear()
@@ -3856,3 +3899,392 @@ def test_panel_export_freshness_tracks_settings_poll(freezer):
     gateway.last_success = time.time() - 400
     gateway._success(off, off)
     assert not gateway._consume_export_evidence(SERIAL, 300)
+
+
+def _monitor_cache(hass, entry):
+    from custom_components.enphase_ev.local_recovery import MonitorCache, recovery_store
+
+    return MonitorCache(recovery_store(hass, entry.entry_id))
+
+
+def _enable_pairing(hass, entry, **options):
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            OPT_LOCAL_GATEWAY_ENABLED: True,
+            OPT_LOCAL_GATEWAY_PIN: PIN,
+            **options,
+        },
+    )
+
+
+@pytest.fixture
+def single_gateway_inventory():
+    return {
+        "envoy": {
+            "count": 1,
+            "devices": [{"name": "IQ Gateway", "serial_number": SERIAL}],
+        }
+    }
+
+
+async def test_offline_bootstrap_and_reconciliation(
+    single_gateway_inventory,
+    hass,
+    http,
+    config_entry,
+    coordinator_factory,
+    bind_loaded_enphase_entry,
+    iq_gateway_production_meter,
+    monkeypatch,
+):
+    from homeassistant.exceptions import ConfigEntryNotReady
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+    from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
+    from custom_components.enphase_ev.sensor_gateway import (
+        EnphaseGatewayConnectivityStatusSensor,
+    )
+    from custom_components.enphase_ev.local_health import parse_health
+
+    coord = coordinator_factory(serials=[])
+    coord.update_interval = None
+    assert not await coord.export_limit_runtime.restore_monitor()
+    _enable_pairing(hass, config_entry)
+    bind_loaded_enphase_entry(coord)
+    coord.config_entry = config_entry
+    coord.client = http.client
+    coord.export_limit_runtime = runtime = ExportLimitRuntime(coord)
+    gateway = runtime._local
+    display = coord.live_status_runtime
+    display.configure_fields(frozenset({"solar_w"}))
+    bucket = single_gateway_inventory
+    coord.inventory_runtime._set_type_device_buckets(bucket, ["envoy"])
+    cache = _monitor_cache(hass, config_entry)
+    assert not await cache.load(coord)
+    credential = parse_owner_token(owner(), SERIAL)
+    await cache.remember(coord, credential)
+    await cache.remember(coord, credential)
+    assert credential.token not in str(await cache.store.async_load())
+    assert await cache.load(coord) == credential
+    coord._devices_inventory_ready = False
+    coord.inventory_runtime._set_type_device_buckets(
+        bucket, ["envoy"], authoritative=False
+    )
+    assert coord.inventory_view.verified_primary_gateway_identity(
+        require_single=True
+    ) == (None, False)
+    assert coord.inventory_view.matches_monitor(SERIAL)
+    assert not coord.inventory_view.matches_monitor("other")
+    with patch.object(coord.inventory_runtime, "gateway_phase_map") as phase_map:
+        phase_map.return_value = {"other": {}}
+        assert not coord.inventory_view.matches_monitor(SERIAL)
+        phase_map.return_value[SERIAL] = {"is_primary_gateway": True}
+        assert not coord.inventory_view.matches_monitor(SERIAL)
+        phase_map.return_value = {"other": {"is_primary_gateway": True}}
+        assert not coord.inventory_view.matches_monitor(SERIAL)
+        phase_map.return_value[SERIAL] = {"is_primary_gateway": True}
+        assert not coord.inventory_view.matches_monitor(SERIAL)
+        del phase_map.return_value["other"]
+        assert coord.inventory_view.matches_monitor(SERIAL)
+    failure = ConfigEntryNotReady()
+    failure.__cause__ = UpdateFailed("network")
+    failure.__cause__.__context__ = ConnectionError()
+    monkeypatch.setattr(
+        coord, "async_config_entry_first_refresh", AsyncMock(side_effect=failure)
+    )
+    coord.last_update_success = False
+    http.side_effect = [
+        response(INFO),
+        response(json.dumps(BODY)),
+        response(json.dumps([iq_gateway_production_meter])),
+        response(
+            json.dumps([dict(eid=1, timestamp=int(time.time()), activePower=812.3)])
+        ),
+    ]
+    with patch.object(runtime._store, "async_load", side_effect=OSError):
+        with pytest.raises(ConfigEntryNotReady) as raised:
+            await coord.async_bootstrap_first_refresh()
+        assert raised.value is failure
+    ready = asyncio.Event()
+    display.subscribe("current_production_power", ready.set, Mock())
+    try:
+        await coord.async_bootstrap_first_refresh()
+        await asyncio.wait_for(ready.wait(), 2)
+        assert not coord.last_update_success
+        assert display.snapshot.solar_w == 812.3
+        assert runtime.monitor_only and not runtime.write_access_available
+        assert runtime.snapshot is None and gateway.last_reading is None
+        assert all(
+            c.args[0].startswith("https://envoy.local/") for c in http.call_args_list
+        )
+        with pytest.raises(ValueError):
+            await gateway.battery_scheduler(coord.client, Mock(), mode=1)
+        with pytest.raises(ValueError):
+            await gateway.prepare(coord.client)
+        assert not await runtime.restore_monitor()
+        await runtime._publish_deferred_read(background=True)
+        assert EnphaseSiteServiceStatusSensor(coord).extra_state_attributes[
+            "local_monitoring_only"
+        ]
+        display.gateway_health.publish(
+            parse_health(SERIAL, {"network": {"web_comm": False}}, None)
+        )
+        assert EnphaseGatewayConnectivityStatusSensor(coord).extra_state_attributes[
+            "local_monitoring_only"
+        ]
+        display.gateway_health.publish(None)
+        coord._devices_inventory_ready = True
+        coord.inventory_runtime._set_type_device_buckets(bucket, ["envoy"])
+        http.side_effect = [response(INFO), response(json.dumps(BODY))]
+        gateway._failures = 1
+        gateway._next = time.monotonic() + 60
+        gateway.observe(coord, CLOUD, Mock())
+        assert gateway._task is None
+        gateway._failures = 0
+        gateway.monitor_only = True
+        gateway.observe(coord, CLOUD, Mock())
+        await gateway._task
+        assert not runtime.monitor_only
+        assert gateway.last_reading.watts == 0
+        task = gateway._power_task
+        # A manual read can restore verification before the automatic retry.
+        runtime._expire_display()
+        assert runtime.monitor_only and gateway._power_task is task
+        assert gateway.last_reading is None and not runtime.write_access_available
+        await runtime._handle_read_error(
+            "settings",
+            aiohttp.ClientResponseError(None, (), status=404),
+            background=True,
+        )
+        assert runtime.monitor_only and gateway.last_reading is None
+        assert not await cache.load(coord)
+        await runtime._handle_read_error("settings", TimeoutError(), background=True)
+        assert runtime.monitor_only and gateway._power_task is task
+        assert gateway.last_reading is None
+        assert display.snapshot.solar_w == 812.3
+        assert credential.token not in str(gateway.diagnostics())
+        runtime._expire_display()
+        assert not task.cancelled() and gateway._owner.usable
+        await runtime._handle_read_error(
+            "settings",
+            aiohttp.ClientResponseError(None, (), status=403),
+            background=True,
+        )
+        assert not gateway._owner.usable and not display.has_local_power
+    finally:
+        runtime.stop()
+        await runtime.async_wait_for_intent_transactions()
+
+
+async def test_monitor_cache_rejects_changes(hass, http, config_entry, caplog):
+
+    coord = _gateway_coordinator(hass, http.client)
+    _set_iq_gateway_inventory(coord)
+    coord.runtime_active = True
+    coord.config_entry = config_entry
+    coord.site_id = "123"
+    coord.iter_battery_serials = lambda: []
+    cache = _monitor_cache(hass, config_entry)
+    storage = cache.store
+    credential = parse_owner_token(owner(), SERIAL)
+    await cache.remember(coord, credential)
+    assert not await cache.load(coord)
+    _enable_pairing(hass, config_entry)
+    await cache.remember(coord, credential)
+    async with cache._lock:
+        saving = asyncio.create_task(
+            cache.remember(coord, replace(credential, token="changed"))
+        )
+        await asyncio.sleep(0)
+        coord.config_entry = None
+    await saving
+    assert not await cache.load(coord)
+    coord.config_entry = config_entry
+    with patch(
+        "custom_components.enphase_ev.api_client.local_gateway_surface.time.time",
+        return_value=credential.expires - 60,
+    ):
+        assert not await cache.load(coord)
+    coord.site_id = "other"
+    assert not await cache.load(coord)
+    coord.site_id = "123"
+    coord.inventory_runtime.gateway_inventory_empty = True
+    assert not await cache.load(coord)
+    await cache.remember(coord, credential)
+    coord.inventory_runtime.gateway_inventory_empty = False
+    assert not await cache.load(coord)
+    await cache.remember(coord, credential)
+    g = LocalGateway(PIN)
+    g.cache = cache
+    with patch.object(storage, "async_load", return_value={"sealed": 42}):
+        assert not await cache.load(coord)
+    with patch.object(storage, "async_load", side_effect=NotImplementedError):
+        assert not await cache.load(coord)
+    http.side_effect = [asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        await g.restore_monitor(coord)
+    assert not g.monitor_only
+    http.side_effect = [response(b'<?xml version="1.0" encoding="x-unknown"?><envoy/>')]
+    assert not await g.restore_monitor(coord)
+    assert not g.monitor_only
+    http.side_effect = [response(INFO), response("{}")]
+    assert not await g.restore_monitor(coord)
+    coord.runtime_active = False
+    assert not await g.restore_monitor(coord)
+    coord.runtime_active = True
+    http.side_effect = [response(INFO), response(status=401)]
+    assert not await g.restore_monitor(coord)
+    assert not await cache.load(coord)
+    assert not await g.restore_monitor(coord)
+    with patch.object(storage, "async_save", side_effect=OSError):
+        await cache.remember(coord, credential)
+    assert "Could not save local monitoring cache" in caplog.text
+    await cache.remember(coord, credential)
+    assert await cache.load(coord) == credential
+    with patch.object(storage, "async_remove", side_effect=OSError):
+        await cache.forget()
+    assert "Could not remove local monitoring cache" in caplog.text
+    assert not await cache.load(coord)
+    assert not await _monitor_cache(hass, config_entry).load(coord)
+    await cache.remember(coord, credential)
+    with (
+        patch.object(storage, "async_remove", side_effect=OSError),
+        patch.object(storage, "async_save", side_effect=OSError),
+    ):
+        await cache.forget()
+    assert "Could not erase cached local credential" in caplog.text
+    assert not await _monitor_cache(hass, config_entry).load(coord)
+    await cache.remember(coord, credential)
+    assert await cache.load(coord) == credential
+    assert credential.token not in caplog.text
+
+
+async def test_owner_renewal_denied_clears_disk(denied_renewal, http):
+    g = denied_renewal
+    g.cache = AsyncMock()
+    with pytest.raises(ValueError):
+        await g.read(SERIAL, http.client)
+    g.cache.forget.assert_awaited_once()
+
+
+async def test_cloud_outage_entry_setup(
+    hass, config_entry, coordinator_factory, http, monkeypatch, single_gateway_inventory
+):
+    """Cold start with the real HA first-refresh wrapper and stored discovery."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.helpers.storage import Store
+    from custom_components.enphase_ev import async_setup_entry, async_unload_entry
+    from custom_components.enphase_ev.const import (
+        DOMAIN,
+        OPT_MICROINVERTER_POWER_ENABLED,
+    )
+    from custom_components.enphase_ev import sensor
+    from custom_components.enphase_ev.sensor_inverter_array import (
+        EnphaseInverterArraySensor,
+    )
+    from custom_components.enphase_ev.refresh_runner import RefreshRunner
+
+    _enable_pairing(hass, config_entry, **{OPT_MICROINVERTER_POWER_ENABLED: True})
+    before = coordinator_factory()
+    before.config_entry = config_entry
+    before.inventory_runtime._set_type_device_buckets(
+        single_gateway_inventory, ["envoy"]
+    )
+    before._inverter_order = ["A"]
+    before._inverter_data = {"A": dict(name="IQ7A", array_name="North")}
+    snapshot = before.discovery_snapshot.capture()
+    await Store(
+        hass, 1, f"{DOMAIN}.discovery_snapshot.{config_entry.entry_id}"
+    ).async_save(snapshot)
+    cache = _monitor_cache(hass, config_entry)
+    await cache.remember(before, parse_owner_token(owner(), SERIAL))
+    object.__setattr__(config_entry, "state", ConfigEntryState.SETUP_IN_PROGRESS)
+    monkeypatch.setattr(RefreshRunner, "async_start_startup_power", AsyncMock())
+    monkeypatch.setattr(RefreshRunner, "async_start_startup_warmup", AsyncMock())
+    monkeypatch.setattr(
+        EnphaseEVClient,
+        "status",
+        AsyncMock(side_effect=aiohttp.ClientConnectionError()),
+    )
+    monkeypatch.setattr(
+        EnphaseEVClient,
+        "async_get_export_limit_settings",
+        AsyncMock(side_effect=TimeoutError()),
+    )
+    monkeypatch.setattr(EnphaseEVClient, "gateway_session", http.client.gateway_session)
+    from itertools import chain, repeat
+
+    http.side_effect = chain(
+        [response(INFO), response(json.dumps(BODY))], repeat(TimeoutError())
+    )
+    forward = AsyncMock()
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", forward)
+    monkeypatch.setattr(
+        hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)
+    )
+    assert await async_setup_entry(hass, config_entry)
+    try:
+        coord = config_entry.runtime_data.coordinator
+        assert not coord.last_update_success
+        assert coord.export_limit_runtime.monitor_only
+        assert coord.inventory_view.primary_gateway_serial() == SERIAL
+        forward.assert_awaited_once()
+        from custom_components.enphase_ev.serial_discovery import monitored_inverters
+
+        with patch.object(
+            coord.inventory_view, "primary_gateway_serial", return_value="other"
+        ):
+            assert not monitored_inverters(coord)
+        # Site-only setup can register entities before the first export read.
+        coord.export_limit_runtime._local.monitor_only = False
+        entities = []
+        await sensor.async_setup_entry(
+            hass, config_entry, lambda rows, **kwargs: entities.extend(rows)
+        )
+        coord.export_limit_runtime._local.monitor_only = True
+        assert [
+            e._sn
+            for e in entities
+            if isinstance(e, sensor.EnphaseInverterTelemetrySensor)
+        ] == ["A"]
+        assert [
+            (e._array_name, e._power)
+            for e in entities
+            if isinstance(e, EnphaseInverterArraySensor)
+        ] == [("North", True)]
+        assert not any(
+            isinstance(e, sensor.EnphaseInverterLifetimeEnergySensor) for e in entities
+        )
+    finally:
+        await async_unload_entry(hass, config_entry)
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        TimeoutError(),
+        aiohttp.ClientResponseError(None, (), status=403),
+        aiohttp.ServerFingerprintMismatch(b"a", b"b", "test", 443),
+    ],
+)
+async def test_offline_setup_requires_recoverable_failure(
+    coordinator_factory, monkeypatch, cause
+):
+    """Only transient failures can attempt recovery, and a failed probe retries setup."""
+    from homeassistant.exceptions import ConfigEntryNotReady
+
+    coord = coordinator_factory()
+    error = ConfigEntryNotReady()
+    error.__cause__ = cause
+    monkeypatch.setattr(
+        coord, "async_config_entry_first_refresh", AsyncMock(side_effect=error)
+    )
+    restore = AsyncMock(return_value=False)
+    monkeypatch.setattr(coord.export_limit_runtime, "restore_monitor", restore)
+    with pytest.raises(ConfigEntryNotReady) as raised:
+        await coord.async_bootstrap_first_refresh()
+    assert raised.value is error
+    assert restore.await_count == int(isinstance(cause, TimeoutError))

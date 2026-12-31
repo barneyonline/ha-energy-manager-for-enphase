@@ -65,6 +65,7 @@ from .entity_cleanup import (
 )
 from .battery_schedule_actions import async_clear_schedule_entry
 from .export_limit_runtime import async_clear_export_limit_entry_access
+from .local_recovery import clear_monitor_cache
 from .grid_profile_runtime import clear_grid_profile_entry_writes
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
@@ -345,6 +346,10 @@ async def _async_update_listener_locked(
             }
             if not changed_data_keys and not changed_option_keys:
                 return
+            if previous_options.get(
+                OPT_LOCAL_GATEWAY_ENABLED
+            ) and not target_options.get(OPT_LOCAL_GATEWAY_ENABLED):
+                await clear_monitor_cache(hass, entry.entry_id)
             changed_reload_options = changed_option_keys & _RELOAD_REQUIRED_OPTION_KEYS
             # Saving Polling may materialize the new default-off checkbox.
             # Reload only when the effective averaging mode actually changes.

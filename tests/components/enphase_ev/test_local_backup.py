@@ -58,9 +58,7 @@ async def enphase_backup_site(hass, freezer):
     coord = SimpleNamespace(
         live_status_runtime=runtime,
         config_entry=SimpleNamespace(options={OPT_LOCAL_GATEWAY_ENABLED: True}),
-        inventory_view=SimpleNamespace(
-            verified_primary_gateway_identity=lambda **kw: ("A", False)
-        ),
+        inventory_view=SimpleNamespace(matches_monitor=lambda serial: serial == "A"),
         grid_mode_source="grid_outage_context",
         grid_mode="off_grid",
         grid_outage_is_grid_outage=False,

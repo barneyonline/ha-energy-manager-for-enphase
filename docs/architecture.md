@@ -669,7 +669,7 @@ reading or setting participates in grid commands or battery control.
 ### Local instantaneous power
 
 Local gateway access uses the same single-gateway identity, pinned certificate
-and in-memory owner credential as the export comparison below. A successful
+and owner credential as the export comparison below. A successful
 authenticated local settings read starts an independent read-only sampling task.
 It requires no export write permission. Sites that cannot complete that check
 continue using their existing sources. Power sampling never submits settings,
@@ -903,13 +903,43 @@ The local gateway receives only the serial-bound bearer credential on
 pinned settings, telemetry and control requests. Redirects and
 environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
-The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
+The gateway authenticates the signature. The token is renewed on the next eligible read within
 one hour of expiry. Settings access denial or an HTTP 401 on an optional
 read invalidates it.
 An HTTP 403 pauses only the affected optional reader for at least five minutes,
 respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
-A reload or changed credential revision invalidates the cached token.
+A changed credential revision stops the current readers. A reload can
+restore monitoring only through the checks below.
+
+#### Read-only monitoring during cloud outages
+
+A transient settings or inventory failure detaches verified readers from
+export control. The ten-minute display deadline still withdraws the cloud
+settings. It no longer cancels healthy local readers. The usual sample
+age limits, optional endpoint cooldowns and cloud retry schedule remain in
+effect. The `local_monitoring_only` attribute on Service Status and on
+Connectivity with local health indicates this mode. Local export writes
+and battery scheduler commands, including release, are blocked until cloud
+verification resumes. The monitor cannot settle a pending export request.
+
+Following a successful comparison, the integration caches the owner token
+in an entry-specific private store for a single supported gateway. Fernet
+protects it with a key derived from the existing session cookie, account,
+entry, site, pin, serial and battery topology. This protects the cache file
+alone. Anyone with the full Home Assistant configuration could recover
+the credential. Disabling local access or removing the entry deletes it.
+
+Cold setup can continue after a transient first refresh failure if the
+restored discovery inventory identifies the same unique gateway and fresh
+pinned identity and authenticated settings GETs succeed. No cloud success
+or export confirmation is inferred from a local read. Site-only setups can
+complete the core refresh even if optional cloud requests fail. Check
+individual endpoint health for cloud availability. Readers discover meter configuration
+again and use the existing energy checkpoints and equipment rosters.
+Sleeping panels do not erase the roster. Expired tokens, identity conflicts,
+denials and TLS errors do not qualify for fallback. Normal cloud polling
+resumes without replaying a write.
 
 #### Local recovery and diagnostics
 

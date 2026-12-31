@@ -27,6 +27,7 @@ from .api_client.local_power import (
 )
 from .local_battery_telemetry import INVENTORY, STATUS, SCHEDULER
 from . import local_controller, local_health, local_inverters, local_panel_energy
+from .local_recovery import MonitorCache
 from .local_meters import GatewayMeter, MeterFault
 from .local_reserve import ReserveReading
 from .live_status import LiveStatusRuntime, LocalRelay
@@ -102,6 +103,8 @@ class LocalGateway:
     """One pinned client per entry, scoped to a verified cloud identity."""
 
     def __init__(self, fingerprint: str | None) -> None:
+        self.cache: MonitorCache | None = None
+        self.monitor_only = False
         self._fingerprint = fingerprint
         self._health_task: asyncio.Task[None] | None = None
         self._firmware: str | None = None
@@ -153,7 +156,7 @@ class LocalGateway:
         self._store: Store[dict[str, float]] | None = None
 
     async def restore_deadlines(self, store: Store[dict[str, float]]) -> None:
-        """Only retry times survive a reload, never credentials."""
+        """Restore retry times independently of the monitoring cache."""
         try:
             saved = await store.async_load()
         except Exception:
@@ -210,6 +213,7 @@ class LocalGateway:
         if response.denied and current_owner:
             self._owner = surface.OwnerCredential()
             self._renewal = "rejected"
+            await self.forget_monitor()
         if delay := response.retry_after:
             self._device_after = max(self._device_after, time.monotonic() + delay)
             await self._save_deadlines()
@@ -371,6 +375,7 @@ class LocalGateway:
             self._write_outcome = None
             self._owner_status = None
             self._write_status = None
+        self.monitor_only = False
         self._scope = None
         self._result = {}
         self._cloud = None
@@ -407,6 +412,11 @@ class LocalGateway:
             if self._scope is not None:
                 self.clear()
             self._scope = scope
+        if self.monitor_only:
+            self.last_reading = None
+            self.monitor_only = False
+            if not self._failures:
+                self._next = 0
         if self._cloud != cloud:
             if self.last_reading is not None:
                 self._result = self._comparison(
@@ -467,60 +477,156 @@ class LocalGateway:
             if self._scope != scope or cloud is None:
                 return
             self._success(local, cloud)
-            display = coordinator.live_status_runtime
-            if display is not None:
-                self._display = display
-                if self._power_task is None or self._power_task.done():
-                    self._power_task = coordinator.hass.async_create_background_task(
-                        self._monitor_power(coordinator, scope, display),
-                        "enphase_local_power",
-                        eager_start=False,
-                    )
-                    self._power_task.add_done_callback(self._power_done)
-                if display.gateway_health.firmware_listeners:
-                    display.gateway_health.publish_firmware(
-                        (
-                            local_health.GatewayFirmware(scope.serial, self._firmware)
-                            if self._firmware
-                            else None
-                        ),
-                        self._firmware_until - time.monotonic(),
-                    )
-                if display.gateway_health.listeners and (
-                    self._health_task is None or self._health_task.done()
-                ):
-                    self._health_task = coordinator.hass.async_create_background_task(
-                        self._monitor_health(
-                            coordinator, scope, display.gateway_health
-                        ),
-                        "enphase_local_gateway_health",
-                        eager_start=False,
-                    )
-                    self._health_task.add_done_callback(self._health_done)
-                if self._inverter_roster(coordinator, scope) and (
-                    self._inverter_task is None or self._inverter_task.done()
-                ):
-                    self._inverter_task = coordinator.hass.async_create_background_task(
-                        self._monitor_inverters(coordinator, scope, display),
-                        "enphase_local_inverters",
-                        eager_start=False,
-                    )
-                    self._inverter_task.add_done_callback(self._inverters_done)
-                if coordinator.battery_has_enpower is True and (
-                    self._grid_task is None or self._grid_task.done()
-                ):
-                    self._grid_task = coordinator.hass.async_create_background_task(
-                        self._monitor_grid(coordinator, scope, display),
-                        "enphase_local_grid",
-                        eager_start=False,
-                    )
-                    self._grid_task.add_done_callback(self._grid_done)
+            self._start_monitors(coordinator, scope)
+            if (
+                self.cache
+                and self._display
+                and self._monitor_current(coordinator, scope)
+            ):
+                await self.cache.remember(coordinator, self._owner)
         if client.credential_revision == scope.revision:
             publish()
             if previous_failures != self._failures:
                 await self._save_deadlines()
         else:
             self.clear()
+
+    async def forget_monitor(self) -> None:
+        if self.cache:
+            await self.cache.forget()
+
+    def conflicts_with(self, coord: EnphaseCoordinator, serial: str) -> bool:
+        """Check the candidate even before a restored session has started."""
+        expected = (
+            self._scope.serial
+            if self._scope
+            else coord.inventory_view.primary_gateway_serial()
+        )
+        return expected is not None and expected != serial
+
+    def detach_cloud(self, *, preserve_receipt: bool = False) -> None:
+        """Withdraw command and export evidence without cancelling verified readers."""
+        if not self._owner.usable or (self._display is None and not preserve_receipt):
+            # Owner acquisition can precede a failed first settings read.
+            # Retire that scope, including any comparison still in flight.
+            self.clear(preserve_schedule=True)
+            return
+        self.monitor_only = True
+        if not preserve_receipt:
+            self.last_reading = None
+        self._cloud = None
+        self._writable = False
+        self._result = {}
+
+    async def restore_monitor(self, coord: EnphaseCoordinator) -> bool:
+        """Authenticate with the pinned device before accepting an offline boot."""
+        if (
+            not self.cache
+            or self.deadline_restore_failed
+            or not self._fingerprint
+            or self._scope
+            or time.monotonic() < self._device_after
+            or (self._failures and time.monotonic() < self._next)
+        ):
+            return False
+        revision = coord.client.credential_revision
+        owner = await self.cache.load(coord)
+        if not owner:
+            return False
+        scope = GatewayScope(owner.serial, revision)
+        self._scope = scope
+        self._owner = owner
+        self.monitor_only = True
+
+        def check() -> None:
+            if not self._monitor_matches_inventory(
+                coord, scope
+            ) or not self._monitor_authorized(scope, owner):
+                raise ValueError
+
+        try:
+            check()
+            async with self._verified_gateway(coord.client, scope.serial) as gateway:
+                await self._settings(gateway, scope.serial, check)
+                check()
+        except asyncio.CancelledError:
+            self.clear(preserve_schedule=True)
+            raise
+        except (
+            OptionalEndpointUnavailable,
+            aiohttp.ClientError,
+            OSError,
+            ValueError,
+            LookupError,  # Includes unsupported XML encodings in info.xml.
+            TypeError,
+            ParseError,
+        ):
+            self.clear(preserve_schedule=True)
+            return False
+        self._writable = False
+        self._start_monitors(coord, scope)
+        return True
+
+    def resume_monitor(self, coord: EnphaseCoordinator) -> None:
+        """Attach diagnostics and restart readers retired by inventory changes."""
+        if (
+            self.monitor_only
+            and self._display is not None
+            and self._scope
+            and self._owner.usable
+            and self._monitor_matches_inventory(coord, self._scope)
+        ):
+            self._start_monitors(coord, self._scope)
+
+    def _start_monitors(
+        self, coordinator: EnphaseCoordinator, scope: GatewayScope
+    ) -> None:
+        display = coordinator.live_status_runtime
+        if display is not None:
+            self._display = display
+            if self._power_task is None or self._power_task.done():
+                self._power_task = coordinator.hass.async_create_background_task(
+                    self._monitor_power(coordinator, scope, display),
+                    "enphase_local_power",
+                    eager_start=False,
+                )
+                self._power_task.add_done_callback(self._power_done)
+            if display.gateway_health.firmware_listeners:
+                display.gateway_health.publish_firmware(
+                    (
+                        local_health.GatewayFirmware(scope.serial, self._firmware)
+                        if self._firmware
+                        else None
+                    ),
+                    self._firmware_until - time.monotonic(),
+                )
+            if display.gateway_health.listeners and (
+                self._health_task is None or self._health_task.done()
+            ):
+                self._health_task = coordinator.hass.async_create_background_task(
+                    self._monitor_health(coordinator, scope, display.gateway_health),
+                    "enphase_local_gateway_health",
+                    eager_start=False,
+                )
+                self._health_task.add_done_callback(self._health_done)
+            if self._inverter_roster(coordinator, scope) and (
+                self._inverter_task is None or self._inverter_task.done()
+            ):
+                self._inverter_task = coordinator.hass.async_create_background_task(
+                    self._monitor_inverters(coordinator, scope, display),
+                    "enphase_local_inverters",
+                    eager_start=False,
+                )
+                self._inverter_task.add_done_callback(self._inverters_done)
+            if coordinator.battery_has_enpower is True and (
+                self._grid_task is None or self._grid_task.done()
+            ):
+                self._grid_task = coordinator.hass.async_create_background_task(
+                    self._monitor_grid(coordinator, scope, display),
+                    "enphase_local_grid",
+                    eager_start=False,
+                )
+                self._grid_task.add_done_callback(self._grid_done)
 
     def _power_done(self, task: asyncio.Task[None]) -> None:
         """Only the currently registered reader can withdraw its sample."""
@@ -603,6 +709,13 @@ class LocalGateway:
             and coordinator.client.credential_revision == scope.revision
         )
 
+    def _monitor_matches_inventory(
+        self, coord: EnphaseCoordinator, scope: GatewayScope
+    ) -> bool:
+        return self._monitor_current(
+            coord, scope
+        ) and coord.inventory_view.matches_monitor(scope.serial)
+
     def _monitor_authorized(
         self, scope: GatewayScope, owner: surface.OwnerCredential
     ) -> bool:
@@ -612,6 +725,15 @@ class LocalGateway:
             and owner.serial == scope.serial
             and time.monotonic() >= self._device_after
         )
+
+    async def _wait_for_device(self, withdraw: Callable[[], None]) -> bool:
+        """A shared device cooldown can begin halfway through a multi-read poll."""
+        delay = self._device_after - time.monotonic()
+        if delay <= 0:
+            return False
+        withdraw()
+        await asyncio.sleep(delay)
+        return True
 
     def _health_done(self, task: asyncio.Task[None]) -> None:
         if self._health_task is task:
@@ -627,10 +749,8 @@ class LocalGateway:
         """Run slow home.json reads outside the meter, relay and command deadlines."""
 
         def current() -> bool:
-            return (
-                bool(feed.listeners)
-                and self._monitor_current(coord, scope)
-                and local_health.matches_gateway(coord, scope.serial)
+            return bool(feed.listeners) and self._monitor_matches_inventory(
+                coord, scope
             )
 
         while current():
@@ -654,6 +774,8 @@ class LocalGateway:
 
             home = await fetch("health", local_health.HOME)
             live = await fetch("mqtt", local_health.LIVE)
+            if await self._wait_for_device(lambda: feed.publish(None)):
+                continue
             if not current() or not self._monitor_authorized(scope, owner):
                 return
             feed.publish(local_health.parse_health(scope.serial, home, live))
@@ -669,14 +791,9 @@ class LocalGateway:
     def _inverter_roster(
         self, coord: EnphaseCoordinator, scope: GatewayScope
     ) -> frozenset[str]:
-        if (
-            not getattr(coord, "include_inverters", False)
-            or not self._monitor_current(coord, scope)
-            or coord.inventory_view.verified_primary_gateway_identity(
-                require_single=True
-            )
-            != (scope.serial, False)
-        ):
+        if not getattr(
+            coord, "include_inverters", False
+        ) or not self._monitor_matches_inventory(coord, scope):
             return frozenset()
         return coord.inventory_view.inverter_roster()
 
@@ -769,6 +886,8 @@ class LocalGateway:
             )
             name = coord.reported_site_timezone
             zone = await dt_util.async_get_time_zone(name) if name else None
+            if await self._wait_for_device(lambda: display.set_local_inverters(None)):
+                continue
             if not current():
                 return
             received = dt_util.utcnow()
@@ -824,12 +943,8 @@ class LocalGateway:
 
         def current() -> bool:
             return (
-                self._monitor_current(coordinator, scope)
-                and coordinator.battery_has_enpower is True
-                and coordinator.inventory_view.verified_primary_gateway_identity(
-                    require_single=True
-                )
-                == (scope.serial, False)
+                coordinator.battery_has_enpower is True
+                and self._monitor_matches_inventory(coordinator, scope)
             )
 
         next_diagnostics = 0.0
@@ -1080,6 +1195,24 @@ class LocalGateway:
                     display.set_local_power(scope.serial, frame, reader.meter_samples)
             await display.wait_for_local_poll(started)
 
+    @asynccontextmanager
+    async def _verified_gateway(
+        self, client: EnphaseEVClient, serial: str
+    ) -> AsyncIterator[surface.PinnedGateway]:
+        """Check the pinned identity before sending an owner credential."""
+        assert self._fingerprint is not None
+        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
+        async with client.gateway_session(guarded=True) as session:
+            gateway = surface.PinnedGateway(session, pin, self._device_response)
+            firmware = await gateway.verify_device(serial)
+            if time.monotonic() < self._device_after:
+                raise ValueError
+            firmware_until = time.monotonic() + 300
+            yield gateway
+            # Publish firmware only after the authenticated settings check.
+            self._firmware = firmware
+            self._firmware_until = firmware_until
+
     async def read(self, serial: str, client: EnphaseEVClient) -> SiteLimit:
         """Verify the pinned gateway identity before acquiring access and reading settings."""
         if (
@@ -1091,7 +1224,6 @@ class LocalGateway:
         self._stage = "identity"
         if time.monotonic() < self._device_after:
             raise ValueError
-        pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
         revision = client.credential_revision
         scope = self._scope
         if scope is not None and scope != GatewayScope(serial, revision):
@@ -1103,12 +1235,7 @@ class LocalGateway:
                 self._owner = surface.OwnerCredential()
                 raise ValueError
 
-        async with client.gateway_session(guarded=True) as session:
-            gateway = surface.PinnedGateway(session, pin, self._device_response)
-            firmware = await gateway.verify_device(serial)
-            firmware_until = time.monotonic() + 300
-            if time.monotonic() < self._device_after:
-                raise ValueError
+        async with self._verified_gateway(client, serial) as gateway:
             retry = True
             while True:
                 require_current()
@@ -1125,8 +1252,6 @@ class LocalGateway:
                     retry = False
                 else:
                     require_current()
-                    self._firmware = firmware
-                    self._firmware_until = firmware_until
                     return actual
 
     async def _ensure_token(
@@ -1168,11 +1293,13 @@ class LocalGateway:
                 raise ValueError from None
         except OwnerAccessDenied:
             self._owner = surface.OwnerCredential()
+            await self.forget_monitor()
             self._renewal = "denied"
             raise
         except ValueError:
             # Body validation can fail before the transport returns a token.
             self._owner = surface.OwnerCredential()
+            await self.forget_monitor()
             raise
         finally:
             # Include admission and transport time, even when renewal is cancelled.
@@ -1268,7 +1395,8 @@ class LocalGateway:
         def before_headers() -> None:
             nonlocal sent
             if (
-                sent
+                self.monitor_only
+                or sent
                 or time.monotonic() < self._device_after
                 or not self._owner.usable
                 or not self._matches_scope(baseline, client)
@@ -1394,7 +1522,8 @@ class LocalGateway:
 
         def guard() -> None:
             if (
-                self._scope != scope
+                (self.monitor_only and mode is not None)
+                or self._scope != scope
                 or client.credential_revision != scope.revision
                 or self._owner is not owner
                 or not owner.usable
