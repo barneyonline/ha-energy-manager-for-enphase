@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -200,7 +200,10 @@ class EnphaseRuntimeData:
         )
 
     def observe_evse_charging(
-        self, reports: dict[str, tuple[bool, datetime]] | None
+        self,
+        reports: dict[str, tuple[bool, datetime]] | None,
+        *,
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
     ) -> None:
         """Consume confirmed changes once, including while a session is active."""
         previous = self._charging_reports
@@ -230,9 +233,14 @@ class EnphaseRuntimeData:
             and not coord.cloud_retry_delay
             and not coord._auth_block_active()
         ):
-            self.start_live_power(coord.hass)
+            self.start_live_power(coord.hass, charger_data=charger_data)
 
-    def start_live_power(self, hass: HomeAssistant) -> bool:
+    def start_live_power(
+        self,
+        hass: HomeAssistant,
+        *,
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> bool:
         """Start the entry's stream for the selected gateway or charger."""
         coordinator = self.coordinator
         source, serial = self.live_power_route()
@@ -255,12 +263,18 @@ class EnphaseRuntimeData:
             stream = partial(
                 stream,
                 charger_serials=chargers,
-                meter_requests=self._live_charger_meter_requests(chargers),
+                meter_requests=self._live_charger_meter_requests(
+                    chargers, charger_data
+                ),
                 receive_charger=self.live_status.receive_live_charger,
             )
         return self.live_status.start_live_power(hass, stream, serial)
 
-    def _live_charger_meter_requests(self, serials: tuple[str, ...]) -> frozenset[str]:
+    def _live_charger_meter_requests(
+        self,
+        serials: tuple[str, ...],
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> frozenset[str]:
         """Request MeterValues on the regional path used by the homeowner app."""
         coordinator = self.coordinator
         country = (
@@ -279,7 +293,8 @@ class EnphaseRuntimeData:
             "NEW ZEALAND",
         }:
             return frozenset()
-        data = coordinator.data or {}
+        # Automatic starts run before HA publishes the accepted coordinator rows.
+        data = charger_data if charger_data is not None else coordinator.data or {}
         return frozenset(
             serial
             for serial in serials

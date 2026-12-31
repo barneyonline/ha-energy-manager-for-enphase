@@ -5150,9 +5150,12 @@ class EnphaseCoordinator(
                 ):
                     # Failed and cancelled polls break the transition baseline.
                     runtime.observe_evse_charging(
-                        context.live_power_observations
-                        if outcome == "success"
-                        else None
+                        (
+                            context.live_power_observations
+                            if outcome == "success"
+                            else None
+                        ),
+                        charger_data=data if outcome == "success" else None,
                     )
                 self._record_refresh_pipeline_performance(context, outcome=outcome)
 

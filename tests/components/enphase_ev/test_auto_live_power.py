@@ -298,3 +298,104 @@ async def test_auto_live_power_refresh_gap(live_site, cached):
         coord.client.stream_live_power.assert_awaited_once()
     finally:
         await live_site.live_status.async_stop()
+
+
+@pytest.mark.parametrize("stage", ["authorizer", "lease"])
+@pytest.mark.parametrize(
+    ("status", "header", "seconds"), [(429, None, 120), (503, "240", 240)]
+)
+async def test_standalone_transport_backoff(
+    live_site, monkeypatch, stage, status, header, seconds
+):
+    """Carry throttling through the standalone transport and release ownership."""
+    from .test_live_status import _mqtt_response_error
+    from .test_standalone_evse_live_power import AUTH, _confirm_standalone
+
+    runtime = live_site
+    coord = runtime.coordinator
+    _confirm_standalone(coord)
+    monkeypatch.setattr(coord.inventory_view, "primary_gateway_serial", lambda: None)
+    client = coord.client
+    error = _mqtt_response_error(status, header)
+    client._json = AsyncMock(
+        side_effect=[error] if stage == "authorizer" else [{"data": AUTH}, error]
+    )
+    client.stop_live_stream = AsyncMock()
+    now = datetime.now(timezone.utc)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    runtime.observe_evse_charging({RANDOM_SERIAL: (False, now - timedelta(seconds=2))})
+    runtime.observe_evse_charging({RANDOM_SERIAL: (True, now - timedelta(seconds=1))})
+    live = runtime.live_status
+    try:
+        await live._task
+        assert client._json.await_count == (1 if stage == "authorizer" else 2)
+        assert all(
+            call.kwargs["retry_after_from_headers"]
+            for call in client._json.await_args_list
+        )
+        assert client._live_status_sessions.trial is None
+        assert not client.charger_monitoring_active
+        assert not live.live_power_active
+        client.stop_live_stream.assert_not_awaited()
+        assert started + seconds <= live._auto_retry_at <= loop.time() + seconds
+        runtime.observe_evse_charging({RANDOM_SERIAL: (False, now)})
+        assert not live.live_power_active
+        client._json.side_effect = [error]
+        assert runtime.start_live_power(coord.hass)
+        await live._task
+        assert client._json.await_count == (2 if stage == "authorizer" else 3)
+    finally:
+        await live.async_stop()
+
+
+@pytest.mark.parametrize(
+    ("country", "plugged"),
+    [("DE", True), ("AU", True), ("NZ", True), ("AU", False), ("US", True)],
+)
+async def test_gateway_meter_values(live_site, monkeypatch, country, plugged):
+    """Build the regional MeterValues request from the poll that starts the stream."""
+    from .test_live_status import _authorizer
+    from .test_live_charger_subscriptions import _lease
+
+    coord = live_site.coordinator
+    client = coord.client
+    monkeypatch.setattr(
+        type(coord), "battery_is_emea", property(lambda _: country == "DE")
+    )
+    monkeypatch.setattr(
+        type(coord), "battery_country_code", property(lambda _: country)
+    )
+    live_site.live_status.subscribe_charger(RANDOM_SERIAL, Mock())
+    del client.stream_live_power
+    client.site_livestream_authorizer = AsyncMock(
+        return_value=_authorizer(live_stream_duration=900)
+    )
+    client.start_live_stream = AsyncMock(
+        return_value=_lease([f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"])
+    )
+    client.trigger_message = AsyncMock()
+
+    async def read_frames(*args, chargers=None, **kwargs):
+        if chargers and chargers.request_readings:
+            await chargers.request_readings(set(chargers.topics.values()))
+
+    client._read_live_status_frames = AsyncMock(side_effect=read_frames)
+    try:
+        await refresh(live_site, not plugged, pluggedIn=not plugged)
+        assert coord.data[RANDOM_SERIAL]["mqtt_plugged"] is not plugged
+        await refresh(live_site, plugged, pluggedIn=plugged)
+        assert coord.data[RANDOM_SERIAL]["mqtt_plugged"] is plugged
+        await live_site.live_status._task
+        client.start_live_stream.assert_awaited_once_with(allow_reauth=False)
+        assert (
+            client._read_live_status_frames.await_args_list[0].kwargs["chargers"].topics
+        )
+        if plugged and country != "US":
+            client.trigger_message.assert_awaited_once_with(
+                RANDOM_SERIAL, "MeterValues", allow_reauth=False
+            )
+        else:
+            client.trigger_message.assert_not_awaited()
+    finally:
+        await live_site.live_status.async_stop()
