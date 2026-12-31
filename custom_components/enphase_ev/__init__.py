@@ -65,6 +65,8 @@ from .entity_cleanup import (
 )
 from .battery_schedule_actions import async_clear_schedule_entry
 from .export_limit_runtime import async_clear_export_limit_entry_access
+from .local_backup_store import clear_backup_store
+from .local_recovery import clear_monitor_cache
 from .grid_profile_runtime import clear_grid_profile_entry_writes
 from .log_redaction import redact_site_id, redact_text
 from .runtime_data import EnphaseConfigEntry, EnphaseRuntimeData, get_runtime_data
@@ -345,6 +347,10 @@ async def _async_update_listener_locked(
             }
             if not changed_data_keys and not changed_option_keys:
                 return
+            if previous_options.get(
+                OPT_LOCAL_GATEWAY_ENABLED
+            ) and not target_options.get(OPT_LOCAL_GATEWAY_ENABLED):
+                await clear_monitor_cache(hass, entry.entry_id)
             changed_reload_options = changed_option_keys & _RELOAD_REQUIRED_OPTION_KEYS
             # Saving Polling may materialize the new default-off checkbox.
             # Reload only when the effective averaging mode actually changes.
@@ -693,6 +699,13 @@ async def _async_setup_entry_impl(
     _record_phase("editor_sync_s", editor_sync_started)
 
     site_id = entry.data.get("site_id")
+    if site_id and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED):
+        await entry.runtime_data.live_status.backup.async_setup_store(
+            hass,
+            entry.entry_id,
+            str(site_id),
+            coord.inventory_view.monitor_gateway_serial,
+        )
     dev_reg = dr.async_get(hass)
     registry_started = _time.monotonic()
     _sync_registry_devices(entry, coord, dev_reg, site_id, hass=hass, cleanup=False)
@@ -934,6 +947,7 @@ async def _async_release_runtime(
         getattr(getattr(coord, "schedule_sync", None), "async_stop", None),
         prepare_handoff if preserve_for_reload else None,
         cleanup_runtime,
+        runtime_data.live_status.backup.async_close_store,
         getattr(coord, "async_close", None),
     )
     for cleanup in cleanup_steps:
@@ -984,6 +998,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: EnphaseConfigEntry) -> 
     """Clean up retained control state and Repairs on entry removal."""
     await async_clear_export_limit_entry_access(hass, entry.entry_id)
     await async_clear_schedule_entry(hass, entry.entry_id)
+    await clear_backup_store(hass, entry.entry_id)
     clear_grid_profile_entry_writes(hass, entry.entry_id)
     async_remove_entry_issues(hass, entry)
 

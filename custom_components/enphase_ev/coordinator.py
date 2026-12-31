@@ -40,6 +40,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import State, HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
     ServiceValidationError,
 )  # noqa: F401
 from homeassistant.helpers.event import async_call_later
@@ -184,7 +185,7 @@ from .const import (
     SAVINGS_OPERATION_MODE_SUBTYPE,
     DEFAULT_SESSION_HISTORY_INTERVAL_MIN,
 )
-from .battery_runtime import BatteryRuntime
+from .battery_runtime import BackupHistoryIndex, BatteryRuntime
 from .coordinator_diagnostics import (
     CoordinatorDiagnostics,
     affects_service_status,
@@ -243,6 +244,7 @@ from .evse_power import (
     evse_power_reading_key,
 )
 from .export_limit_runtime import ExportLimitRuntime
+from .cloud_retry import transient_read_error
 from .grid_profile_runtime import (
     ACTIVATION_GRID_PROFILE_CATALOG_FAMILY,
     ACTIVATION_GRID_PROFILE_FAMILY,
@@ -1989,6 +1991,18 @@ class EnphaseCoordinator(
         self._cold_start_core_pending = True
         try:
             await self.async_config_entry_first_refresh()
+        except ConfigEntryNotReady as error:
+            cause = error.__cause__
+            if isinstance(cause, UpdateFailed):
+                cause = cause.__cause__ or cause.__context__
+            if (
+                not cause
+                or not transient_read_error(cause)
+                or not await self.export_limit_runtime.restore_monitor()
+            ):
+                raise
+            # Keep the failed cloud refresh visible. Listeners schedule normal retries.
+            self.data = CoordinatorData({}, self._build_integration_snapshot({}))
         finally:
             self._minimal_setup_refresh_active = False
             self.record_setup_phase("first_refresh_s", started)
@@ -6079,8 +6093,8 @@ class EnphaseCoordinator(
                 "charging_level",
             ):
                 raw_level = sess.get(key)
-                if raw_level is not None:
-                    session_charge_level = _as_int(raw_level)
+                session_charge_level = _as_int(raw_level)
+                if session_charge_level is not None:
                     break
             raw_miles = sess.get("miles")
             session_miles = _as_float(raw_miles, precision=3)
@@ -8472,6 +8486,11 @@ class EnphaseCoordinator(
         if not isinstance(payload, dict):
             return None
         return dict(payload)
+
+    @property
+    def battery_backup_history_index(self) -> BackupHistoryIndex:
+        """Return the immutable calendar view of verified backup history."""
+        return self.battery_runtime.backup_history_index
 
     @property
     def battery_backup_history_events(self) -> list[dict[str, object]]:

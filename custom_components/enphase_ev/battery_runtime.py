@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import time
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
@@ -15,7 +16,7 @@ from datetime import datetime, time as dt_time, timedelta
 from datetime import timezone as _tz
 from functools import partial
 from http import HTTPStatus
-from itertools import count
+from itertools import accumulate, count
 from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
@@ -135,6 +136,8 @@ from .parsing_helpers import (
 )
 from .runtime_helpers import coerce_int, coerce_optional_int
 from .service_validation import raise_translated_service_validation
+from .local_backup_store import BackupInterval as LocalBackupInterval
+from .local_health import feed_for
 from .runtime_health import RuntimeHealthServices
 from .scalar_helpers import coerce_binary_bool, coerce_device_serial
 from .state_models import (
@@ -312,6 +315,42 @@ class _SettingsReserveLimits:
         )
 
 
+type BackupInterval = tuple[datetime, datetime]
+
+
+# Exact UTC ordering across repeated hours, even for offsets at datetime limits.
+_HISTORY_EPOCH = datetime(1970, 1, 1, tzinfo=_tz.utc)
+
+
+@dataclass(frozen=True, slots=True)
+class BackupHistoryIndex:
+    """Search start-ordered intervals by instant, retaining their display zones."""
+
+    intervals: tuple[BackupInterval, ...] = ()
+    _latest_ends: tuple[timedelta, ...] = dataclass_field(init=False)
+
+    def __post_init__(self) -> None:
+        # Overlapping intervals may end out of order. Only skip a prefix
+        # when every interval in it has ended, including across DST folds.
+        ends = (end - _HISTORY_EPOCH for _, end in self.intervals)
+        object.__setattr__(self, "_latest_ends", tuple(accumulate(ends, max)))
+
+    def current_or_next(self, now: datetime) -> BackupInterval | None:
+        index = bisect_right(self._latest_ends, now - _HISTORY_EPOCH)
+        return self.intervals[index] if index < len(self.intervals) else None
+
+    def between(self, start: datetime, end: datetime) -> Iterator[BackupInterval]:
+        lower = start - _HISTORY_EPOCH
+        upper = end - _HISTORY_EPOCH
+        first = bisect_right(self._latest_ends, lower)
+        for index in range(first, len(self.intervals)):
+            event_start, event_end = self.intervals[index]
+            if event_start - _HISTORY_EPOCH >= upper:
+                break
+            if event_end - _HISTORY_EPOCH > lower:
+                yield event_start, event_end
+
+
 class _InvalidBackupHistory(ValueError):
     """A complete backup history could not be verified."""
 
@@ -387,6 +426,9 @@ class BatteryRuntime:
         self._site_settings_read_sequence = count(1)
         self._site_settings_refresh_lock = asyncio.Lock()
         self._backup_history_refresh_lock = asyncio.Lock()
+        self._history_source: list[dict[str, object]] | None = None
+        self._local_history: tuple[LocalBackupInterval, ...] = ()
+        self._history_index = BackupHistoryIndex()
         self._storage_discovery = BatteryStorageDiscoverySnapshot()
         self._latest_site_settings_read = 0
         self._reserve_write_in_flight = False
@@ -4960,6 +5002,61 @@ class BatteryRuntime:
         )
         return True
 
+    def local_backup_history(self) -> tuple[LocalBackupInterval, ...]:
+        runtime = self.coordinator.live_status_runtime
+        if runtime and feed_for(self.coordinator):
+            monitor = runtime.backup
+            if monitor.serial and self.coordinator.inventory_view.matches_monitor(
+                monitor.serial
+            ):
+                return monitor.history
+        return ()
+
+    @property
+    def backup_history_index(self) -> BackupHistoryIndex:
+        """Build the calendar index once per replacement of the verified history."""
+        source = self.battery_state._battery_backup_history_events
+        local = self.local_backup_history()
+        if source is self._history_source and local is self._local_history:
+            return self._history_index
+
+        intervals: list[BackupInterval] = []
+        for item in source or ():
+            if not isinstance(item, dict):
+                continue
+            start, end = item.get("start"), item.get("end")
+            if not isinstance(start, datetime) or not isinstance(end, datetime):
+                continue
+            if start.tzinfo is None or end.tzinfo is None:
+                continue
+            if end <= start:
+                continue
+            intervals.append((start, end))
+        intervals.sort(
+            key=lambda pair: (pair[0] - _HISTORY_EPOCH, pair[1] - _HISTORY_EPOCH)
+        )
+        cloud = BackupHistoryIndex(tuple(intervals))
+        # Prefer Enlighten reports without rescanning the full cloud history for
+        # each of the gateway's up to 64 observations.
+        additions: list[BackupInterval] = []
+        for observed in local:
+            if any(cloud.between(observed.start, observed.end)):
+                continue
+            if not any(
+                start < observed.end and end > observed.start
+                for start, end in additions
+            ):
+                additions.append((observed.start, observed.end))
+        if additions:
+            intervals.extend(additions)
+            intervals.sort(key=lambda pair: pair[0] - _HISTORY_EPOCH)
+            self._history_index = BackupHistoryIndex(tuple(intervals))
+        else:
+            self._history_index = cloud
+        self._local_history = local
+        self._history_source = source
+        return self._history_index
+
     def parse_battery_backup_history_payload(
         self, payload: object
     ) -> list[dict[str, object]] | None:
@@ -6682,7 +6779,16 @@ class BatteryRuntime:
             state._battery_backup_history_payload = redacted_payload
         else:
             state._battery_backup_history_payload = {"value": redacted_payload}
-        state._battery_backup_history_events = parsed
+        # Replace indexed rows as a unit. Equal instants can still have different
+        # display zones, and both endpoints inherit the start's zone.
+        previous = state._battery_backup_history_events
+        if len(previous) != len(parsed) or any(
+            old != new
+            or cast(datetime, old["start"]).tzinfo
+            != cast(datetime, new["start"]).tzinfo
+            for old, new in zip(previous, parsed, strict=True)
+        ):
+            state._battery_backup_history_events = parsed
         state._battery_backup_history_cache_until = (
             now + BATTERY_BACKUP_HISTORY_CACHE_TTL
         )

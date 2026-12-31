@@ -164,6 +164,7 @@ class InverterSensor(_LocalInverterSensor):
             (
                 self._coord.last_update_success
                 or self._coord.last_success_utc is not None
+                or display_sample(self._coord) is not None
             )
             and (
                 has_telemetry
@@ -638,6 +639,15 @@ def _source_attributes(snapshot: dict[str, object]) -> dict[str, str]:
 class _ReportingSensor(_LocalInverterSensor):
     """Extend current reporting evidence through the night and sunrise grace."""
 
+    @property
+    def available(self) -> bool:
+        if super().available:
+            return True
+        snapshot = _microinverter_inventory_snapshot(self._coord)
+        return "local_sample" in snapshot and not expired(
+            self._reporting_deadline(snapshot)
+        )
+
     @callback
     def async_entity_id_changed(self, old_entity_id: str) -> None:
         """Keep the sun subscription and expiry timer across a rename."""
@@ -880,10 +890,10 @@ class EnphaseMicroinverterLastReportedSensor(_LocalInverterSensor, ReportDiagnos
     def available(self) -> bool:
         if not bool(getattr(self._coord, "include_inverters", True)):
             return False
-        if not super().available:
-            return False
         snapshot = self._diagnostic_snapshot()
-        return snapshot.get("latest_reported") is not None
+        return ("local_sample" in snapshot or super().available) and snapshot.get(
+            "latest_reported"
+        ) is not None
 
     @property
     def native_value(self) -> Any:

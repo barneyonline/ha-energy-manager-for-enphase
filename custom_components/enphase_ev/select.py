@@ -462,7 +462,7 @@ class SystemProfileSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc
     @property
     def available(self) -> bool:
         if local := local_battery(self._coord):
-            return bool(local.state and self.options)
+            return bool(local.commands_available and local.state and self.options)
         return self._cloud_available() and bool(self.options)
 
     def _cloud_available(self) -> bool:

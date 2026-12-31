@@ -76,6 +76,10 @@ class GatewayMeter:
     phase_count: int | None
     reported: datetime | None = None
     channels: tuple[MeterChannel, ...] = ()
+    # Channel samples replace reported, but status comes from five-minute discovery.
+    status_received: datetime = field(
+        default_factory=lambda: datetime.now(UTC), compare=False, repr=False
+    )
 
     @property
     def healthy(self) -> bool:
@@ -112,9 +116,14 @@ class GatewayMeter:
 class MeterFault(ValueError):
     """Explicit local faults prevent a power frame but remain useful diagnostics."""
 
-    def __init__(self, meters: tuple[GatewayMeter, ...]) -> None:
+    def __init__(
+        self,
+        meters: tuple[GatewayMeter, ...],
+        disabled: tuple[tuple[str, int], ...] = (),
+    ) -> None:
         super().__init__("Gateway meter fault")
         self.meters = meters
+        self.disabled = disabled
 
 
 def discover_meters(payload: Any, grid: bool) -> dict[str, GatewayMeter]:
@@ -124,8 +133,11 @@ def discover_meters(payload: Any, grid: bool) -> dict[str, GatewayMeter]:
     if grid:
         required["net-consumption"] = "consumption"
     meters: dict[str, GatewayMeter] = {}
+    disabled: list[tuple[str, int]] = []
     for row in payload:
         kind = required.get(row["measurementType"])
+        if kind and row["state"] == "disabled" and type(row.get("eid")) is int:
+            disabled.append((kind, row["eid"]))
         if kind is None or row["state"] != "enabled":
             continue
         eid = row["eid"]
@@ -152,17 +164,26 @@ def discover_meters(payload: Any, grid: bool) -> dict[str, GatewayMeter]:
             count if type(count) is int and 1 <= count <= 3 else None,
         )
     if meters.keys() != set(required.values()):
+        retired = tuple((kind, eid) for kind, eid in disabled if kind not in meters)
+        if retired or meters:
+            raise MeterFault(tuple(meters.values()), retired)
         raise ValueError
-    if faults := tuple(m for m in meters.values() if not m.healthy):
-        raise MeterFault(faults)
+    if any(not m.healthy for m in meters.values()):
+        # A healthy peer can confirm recovery even when power is unavailable.
+        raise MeterFault(tuple(meters.values()))
     return meters
+
+
+def status_token(value: str) -> str:
+    """Canonical spelling shared by exact flags and severity classification."""
+    return value.strip().lower().replace("-", "_").replace(" ", "_")
 
 
 def normalize_gateway_status(value: object) -> str:
     text = coerce_optional_text(value)
     if not text:
         return "unknown"
-    normalized = text.lower().replace("-", "_").replace(" ", "_")
+    normalized = status_token(text)
     if any(token in normalized for token in ("fault", "error", "critical")):
         return "error"
     if "warn" in normalized:

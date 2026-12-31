@@ -6358,3 +6358,22 @@ async def test_setup_failure_joins_completed_metadata_tasks(
     )
     with pytest.raises(RuntimeError, match="refresh failed"):
         await async_setup_entry(hass, config_entry)
+
+
+async def test_disabling_local_gateway_forgets_cache(hass, config_entry, monkeypatch):
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.local_recovery import recovery_store
+
+    store = recovery_store(hass, config_entry.entry_id)
+    await store.async_save({"sealed": "previous"})
+    config_entry.runtime_data = EnphaseRuntimeData(
+        coordinator=SimpleNamespace(),
+        applied_data=dict(config_entry.data),
+        applied_options={OPT_LOCAL_GATEWAY_ENABLED: True},
+    )
+    object.__setattr__(config_entry, "state", ConfigEntryState.LOADED)
+    monkeypatch.setattr(
+        hass.config_entries, "async_reload", AsyncMock(return_value=True)
+    )
+    await _async_update_listener(hass, config_entry)
+    assert not await recovery_store(hass, config_entry.entry_id).async_load()

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -412,44 +414,35 @@ def test_backup_history_calendar_device_info_fallback(coordinator_factory) -> No
     assert (DOMAIN, f"type:{coord.site_id}:encharge") in info["identifiers"]
 
 
-def test_backup_history_calendar_iter_history_events_filters_invalid_rows(
+def test_backup_history_index_filters_invalid_rows(
     coordinator_factory,
-    monkeypatch,
 ) -> None:
     coord = coordinator_factory()
     now = datetime.now(timezone.utc)
-    monkeypatch.setattr(
-        type(coord),
-        "battery_backup_history_events",
-        property(
-            lambda self: [  # noqa: ARG005
-                "bad-row",
-                {
-                    "start": "bad",
-                    "end": now + timedelta(minutes=1),
-                    "duration_seconds": 60,
-                },
-                {
-                    "start": datetime(2026, 2, 1, 10, 0),
-                    "end": now,
-                    "duration_seconds": 60,
-                },
-                {
-                    "start": now + timedelta(minutes=5),
-                    "end": now + timedelta(minutes=4),
-                    "duration_seconds": 60,
-                },
-                {
-                    "start": now + timedelta(minutes=1),
-                    "end": now + timedelta(minutes=2),
-                    "duration_seconds": 60,
-                },
-            ]
-        ),
-    )
-    entity = BackupHistoryCalendarEntity(coord)
-
-    events = entity._iter_history_events()  # noqa: SLF001
+    coord._battery_backup_history_events = [
+        "bad-row",
+        {
+            "start": "bad",
+            "end": now + timedelta(minutes=1),
+            "duration_seconds": 60,
+        },
+        {
+            "start": datetime(2026, 2, 1, 10, 0),
+            "end": now,
+            "duration_seconds": 60,
+        },
+        {
+            "start": now + timedelta(minutes=5),
+            "end": now + timedelta(minutes=4),
+            "duration_seconds": 60,
+        },
+        {
+            "start": now + timedelta(minutes=1),
+            "end": now + timedelta(minutes=2),
+            "duration_seconds": 60,
+        },
+    ]
+    events = coord.battery_backup_history_index.intervals
     assert len(events) == 1
     assert events[0][0] == now + timedelta(minutes=1)
     assert events[0][1] == now + timedelta(minutes=2)
@@ -495,6 +488,108 @@ def test_backup_history_calendar_to_calendar_event_summary_uses_entity_id(
         datetime(2026, 2, 1, 8, 1, tzinfo=timezone.utc),
     )
     assert event.summary == "calendar.backup_history"
+
+
+@pytest.mark.asyncio
+async def test_backup_history_search_across_repeated_hour(coordinator_factory):
+    coord = coordinator_factory()
+    coord._battery_timezone = "America/New_York"
+    zone = ZoneInfo(coord._battery_timezone)
+    coord.client.battery_backup_history = AsyncMock(
+        return_value={
+            "histories": [
+                {"start_time": "2026-11-01T01:40:00", "duration": 300},
+                {"start_time": "2026-11-01T01:15:00-05:00", "duration": 300},
+            ]
+        }
+    )
+    await coord._async_refresh_battery_backup_history(force=True)
+    calendar = BackupHistoryCalendarEntity(coord)
+    midnight = datetime(2026, 11, 1, tzinfo=zone)
+    cutoff = midnight.replace(hour=1, minute=30, fold=1)
+    events = await calendar.async_get_events(None, midnight, cutoff)
+    assert [event.start.astimezone(timezone.utc).hour for event in events] == [5, 6]
+    second_hour = cutoff.replace(minute=0)
+    assert await calendar.async_get_events(None, second_hour, cutoff) == events[1:]
+
+
+@pytest.mark.asyncio
+async def test_backup_history_refresh_updates_display_offset(coordinator_factory):
+    coord = coordinator_factory()
+    calendar = BackupHistoryCalendarEntity(coord)
+    fetch = coord.client.battery_backup_history = AsyncMock()
+    midnight = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    for offset in (0, 1):
+        zone = timezone(timedelta(hours=offset))
+        start = midnight.astimezone(zone)
+        fetch.return_value = {
+            "histories": [{"start_time": start.isoformat(), "duration": 60}]
+        }
+        await coord._async_refresh_battery_backup_history(force=True)
+        events = await calendar.async_get_events(
+            None, midnight, midnight + timedelta(hours=1)
+        )
+        assert events[0].start.isoformat() == start.isoformat()
+        assert (
+            coord.battery_backup_history_events[0]["start"].isoformat()
+            == start.isoformat()
+        )
+
+
+@pytest.mark.asyncio
+async def test_backup_history_reuses_intervals_across_reads_and_refreshes(
+    coordinator_factory, freezer
+):
+    coord = coordinator_factory()
+    calendar = BackupHistoryCalendarEntity(coord)
+    now = datetime.now(timezone.utc)
+    first = now - timedelta(seconds=10)
+    payload = {
+        "histories": [
+            {"start_time": first.isoformat(), "duration": 20},
+            {"start_time": now.isoformat(), "duration": 2},
+            {"start_time": now.isoformat(), "duration": 30},
+        ]
+    }
+    fetch = coord.client.battery_backup_history = AsyncMock(return_value=payload)
+    await coord._async_refresh_battery_backup_history(force=True)
+    index = coord.battery_backup_history_index
+    with pytest.raises(FrozenInstanceError):
+        index.intervals = ()
+    coord.battery_backup_history_events[0].clear()
+    assert coord.battery_backup_history_events[0]["start"] == first
+    assert calendar.event.start == first
+    freezer.tick(5)
+    assert calendar.event.start == first
+    assert coord.battery_backup_history_index is index
+    await coord._async_refresh_battery_backup_history(force=True)
+    assert fetch.await_count == 2
+    assert coord.battery_backup_history_index is index
+    assert (
+        len(
+            await calendar.async_get_events(
+                None, now + timedelta(seconds=5), now + timedelta(minutes=1)
+            )
+        )
+        == 2
+    )
+    freezer.tick(5)
+    assert calendar.event.start == now
+    assert calendar.event.end == now + timedelta(seconds=30)
+    freezer.tick(20)
+    assert calendar.event is None
+    assert (
+        len(await calendar.async_get_events(None, first, now + timedelta(minutes=1)))
+        == 3
+    )
+    freezer.move_to(now)
+    assert calendar.event.start == first
+    fetch.return_value = {"histories": [{"start_time": now.isoformat(), "duration": 5}]}
+    await coord._async_refresh_battery_backup_history(force=True)
+    assert calendar.event.end == now + timedelta(seconds=5)
+    fetch.return_value = {"histories": []}
+    await coord._async_refresh_battery_backup_history(force=True)
+    assert calendar.event is None
 
 
 def test_backup_history_calendar_event_current_next_none(coordinator_factory) -> None:

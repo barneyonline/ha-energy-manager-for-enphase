@@ -14,6 +14,7 @@ from homeassistant.helpers.translation import (
     async_get_cached_translations,
     async_get_translations,
 )
+from .local_recovery import clear_monitor_cache
 from .api import (
     AuthTokens,
     async_fetch_devices_inventory,
@@ -1775,6 +1776,12 @@ class OptionsFlowHandler(config_entries.OptionsFlow):  # type: ignore[misc]
             )
         if not options[OPT_LOCAL_GATEWAY_ENABLED]:
             options.pop(OPT_LOCAL_GATEWAY_PIN, None)
+            # An unloaded entry has no runtime update listener.
+            if (
+                self._entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+                and self._entry.state is not config_entries.ConfigEntryState.LOADED
+            ):
+                await clear_monitor_cache(self.hass, self._entry.entry_id)
         options[OPT_EXPORT_LIMIT_CONTROLS_ENABLED] = bool(
             device_data.get(
                 OPT_EXPORT_LIMIT_CONTROLS_ENABLED,

@@ -616,7 +616,11 @@ negative in-interval outage check to attribute user intent. A positive
 outage report takes precedence. Grid commands and the reconnect UI alone
 cannot confirm a transition. The calendar merges up to 64 completed local
 intervals for the current verified gateway with existing cloud history.
-Unmatched local intervals are in memory only.
+Completed observations use a private versioned Home Assistant store per
+entry, with site and gateway checks on restore. Writes are coalesced and
+flushed at unload. A missing identity leaves saved observations dormant.
+A different gateway clears them. Open intervals, power samples and command
+intent are never restored. Entry removal deletes the store.
 
 While islanded, meter timestamps must be at or after the opening, grid
 exchange within 50 W of zero and battery reports current. The estimate uses
@@ -646,7 +650,32 @@ measured at sample time. The primary carrier is matched by interface
 name. Only numeric signal readings and recognized connection states are
 copied. Network addresses, Wi-Fi names and task IDs from these documents
 are discarded. MQTT counters and task IDs cannot confirm control requests.
-Equipment health and alarms retain their existing inventory and event sources.
+Connectivity also displays a bounded `local_equipment` summary from existing
+power, controller and inverter polls. Concurrent power and controller reads
+share a single inventory request. Each reader checks authorization and keeps
+its own timeout. Only the other reader may reuse a response less than five
+seconds old with the same owner session and battery roster. The existing
+parsed controller cache retains its own freshness rules. Equipment groups require matched
+inventory. The gateway device diagnostics include the same anonymous summary.
+A missed connectivity poll cannot erase a fresh warning. Connectivity
+reschedules its own expiry on equipment changes. Meter status follows the
+discovery receipt, with 330 seconds for normal status and 60 seconds for
+faults. Other observations expire after two poll periods, with separate device
+report limits of 90 seconds for the controller, ten minutes for batteries
+and 16 minutes for daylight inverter reports. Explicit fresh normal reports
+can establish recovery. Missing data cannot. This summary leaves cloud
+alarms, task status and power validation unchanged.
+
+Grid Profile and Export Limit subscribers share a single optional
+`GET /ivp/sc/status` before the slower home read on each health cycle.
+It has a two-second budget, 40-second expiry and five-minute retry delay
+for missing or malformed data. Scheduler authorization failures and
+Retry-After responses defer only the scheduler check. A longer server delay
+takes precedence. The shared credential and device-wide cooldown are unchanged. Extract the profile display name,
+open or closed disconnect state and a single explicit PEL event flag.
+Only the cloud display's trailing numeric version is ignored for comparison.
+No profile revision, curtailment cause, lost energy or command confirmation
+can be inferred from this diagnostic snapshot.
 
 ### Local System Controller and Dry Contacts
 
@@ -669,7 +698,7 @@ reading or setting participates in grid commands or battery control.
 ### Local instantaneous power
 
 Local gateway access uses the same single-gateway identity, pinned certificate
-and in-memory owner credential as the export comparison below. A successful
+and owner credential as the export comparison below. A successful
 authenticated local settings read starts an independent read-only sampling task.
 It requires no export write permission. Sites that cannot complete that check
 continue using their existing sources. Power sampling never submits settings,
@@ -903,13 +932,44 @@ The local gateway receives only the serial-bound bearer credential on
 pinned settings, telemetry and control requests. Redirects and
 environment proxies are disabled.
 The reader checks the ES256 token format, owner role, serial and expiry.
-The gateway authenticates the signature. The token stays in memory and is renewed on the next eligible read within
-one hour of expiry. Settings access denial or an HTTP 401 on an optional
-read invalidates it.
+The gateway authenticates the signature. The token is renewed on the next eligible read within
+one hour of expiry. Settings access denial invalidates the token. An HTTP
+401 on an optional read also invalidates it, except on the scheduler status
+endpoint (`/ivp/sc/status`), which has its own access cooldown.
 An HTTP 403 pauses only the affected optional reader for at least five minutes,
 respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
-A reload or changed credential revision invalidates the cached token.
+A changed credential revision stops the current readers. A reload can
+restore monitoring only through the checks below.
+
+#### Read-only monitoring during cloud outages
+
+A transient settings or inventory failure detaches verified readers from
+export control. The ten-minute display deadline still withdraws the cloud
+settings. It no longer cancels healthy local readers. The usual sample
+age limits, optional endpoint cooldowns and cloud retry schedule remain in
+effect. The `local_monitoring_only` attribute on Service Status and on
+Connectivity with local health indicates this mode. Local export writes
+and battery scheduler commands, including release, are blocked until cloud
+verification resumes. The monitor cannot settle a pending export request.
+
+Following a successful comparison, the integration caches the owner token
+in an entry-specific private store for a single supported gateway. Fernet
+protects it with a key derived from the existing session cookie, account,
+entry, site, pin, serial and battery topology. This protects the cache file
+alone. Anyone with the full Home Assistant configuration could recover
+the credential. Disabling local access or removing the entry deletes it.
+
+Cold setup can continue after a transient first refresh failure if the
+restored discovery inventory identifies the same unique gateway and fresh
+pinned identity and authenticated settings GETs succeed. No cloud success
+or export confirmation is inferred from a local read. Site-only setups can
+complete the core refresh even if optional cloud requests fail. Check
+individual endpoint health for cloud availability. Readers discover meter configuration
+again and use the existing energy checkpoints and equipment rosters.
+Sleeping panels do not erase the roster. Expired tokens, identity conflicts,
+denials and TLS errors do not qualify for fallback. Normal cloud polling
+resumes without replaying a write.
 
 #### Local recovery and diagnostics
 
@@ -1822,7 +1882,10 @@ Request eligibility, retry delays and device measurement deadlines stay unchange
 An explicit failure ends the allowance immediately.
 
 After expiry or failure, backup queries ending by the last verified read can
-still use the saved events. A rejected response preserves the complete history
+still use the saved events. Later queries can return partial history when
+a matched local interval intersects the requested range. An uncovered range
+still fails rather than returning a misleading empty result.
+A rejected response preserves the complete history
 and records the validation reason in the endpoint's last error without storing
 the rejected payload. System history needs a complete scan to confirm an empty
 range. For chargers the version source is firmware details, while the catalogue

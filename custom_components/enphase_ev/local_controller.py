@@ -7,7 +7,14 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from dataclasses import dataclass, field
 import time
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+from .device_types import controller_identity_source
+from .parsing_helpers import envoy_serial_claims
+from .sensor_snapshot_helpers import controller_last_reported
+
+if TYPE_CHECKING:
+    from .coordinator import EnphaseCoordinator
 
 from .battery_runtime_dry_contact import (
     CONTACT_NAME_KEYS,
@@ -21,7 +28,8 @@ from .battery_runtime_dry_contact import (
 from .runtime_helpers import coerce_optional_text
 
 POLL_SECONDS = 30
-_MAX_REPORT_AGE = 90
+MAX_REPORT_AGE = 90
+REPORT_CLOCK_TOLERANCE = 5
 CONTACTS = "/ivp/ensemble/dry_contacts"
 SETTINGS = "/ivp/ss/dry_contact_settings"
 
@@ -40,10 +48,45 @@ class Controller:
         return time.monotonic() - self.received_mono < POLL_SECONDS and self.fresh()
 
     def fresh(self) -> bool:
-        return -5 <= time.time() - self.reported < _MAX_REPORT_AGE
+        return -REPORT_CLOCK_TOLERANCE <= time.time() - self.reported < MAX_REPORT_AGE
 
     def expires_in(self) -> float:
-        return min(2 * POLL_SECONDS, self.reported + _MAX_REPORT_AGE - time.time())
+        return min(2 * POLL_SECONDS, self.reported + MAX_REPORT_AGE - time.time())
+
+
+def controller_inventory(
+    coord: EnphaseCoordinator,
+) -> tuple[dict[str, object] | None, bool]:
+    """Preserve cloud selection but reject additional physical controller claims."""
+    bucket = coord.inventory_view.type_bucket("envoy") or {}
+    members = bucket.get("devices")
+    if not isinstance(members, list):
+        return None, False
+    selected = None
+    alternate = None
+    count = 0
+    for member in members:
+        if not isinstance(member, dict):
+            continue
+        source = controller_identity_source(member)
+        if source is None:
+            continue
+        count += 1
+        if source == "primary":
+            if selected is None:
+                selected = dict(member)
+        else:
+            alternate = dict(member)
+    return selected or alternate, count == 1
+
+
+def controller_report_matches(
+    member: dict[str, object], serial: str, reported: int
+) -> bool:
+    last = controller_last_reported(member)
+    return envoy_serial_claims(member) == {serial} and (
+        last is None or last.timestamp() <= reported
+    )
 
 
 def controller(payload: Any) -> Controller | None:
