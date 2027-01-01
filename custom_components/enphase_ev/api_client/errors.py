@@ -218,6 +218,10 @@ class OptionalEndpointUnavailable(Exception):
     """Raised when an optional endpoint is unavailable but diagnostically useful."""
 
 
+class ActivationContextUnavailable(OptionalEndpointUnavailable):
+    """The settings page did not yield a usable Activation token and referer."""
+
+
 class ActivationAccessDenied(OptionalEndpointUnavailable):
     """Raised when Activation explicitly denies installer-level access."""
 

@@ -42,6 +42,7 @@ from homeassistant.helpers.storage import Store
 from .const import BatteryOverride, OPT_LOCAL_GATEWAY_ENABLED, OPT_LOCAL_GATEWAY_PIN
 
 _LOGGER = logging.getLogger(__name__)
+_GATEWAY_SERIAL = re.compile(r"[0-9]{12}")
 _OWNER_RENEWAL_COOLDOWN_SECONDS = 300
 _OBSERVATION_INTERVAL_SECONDS = 60
 _OPTIONAL_READ_TIMEOUT = 4.0
@@ -81,6 +82,7 @@ class LocalWriteResult(StrEnum):
 class GatewayStatus(StrEnum):
     WAITING = "waiting"
     CHECKING = "checking"
+    MONITORING = "monitoring"
     UNAVAILABLE = "unavailable"
     CERTIFICATE_MISMATCH = "certificate_mismatch"
     MATCHED = "matched"
@@ -423,6 +425,24 @@ class LocalGateway:
         """Keep the local observation distinct from the cloud confirmation."""
         return {"local_gateway": dict(self._result)} if self._result else {}
 
+    def start_owner_monitor(
+        self, coordinator: EnphaseCoordinator, publish: Callable[[], None]
+    ) -> bool:
+        """Pair for telemetry using authoritative site inventory without Activation."""
+        serial = self._verified_monitor_serial(coordinator)
+        if self.deadline_restore_failed or serial is None:
+            return False
+        scope = GatewayScope(serial, coordinator.client.credential_revision)
+        if self._scope == scope and not self.monitor_only:
+            self.detach_cloud()
+        if self._scope != scope:
+            self.clear(preserve_schedule=True)
+            self._scope = scope
+            self.monitor_only = True
+            self._writable = False
+        self._schedule_observation(coordinator, scope, publish)
+        return True
+
     def observe(
         self,
         coordinator: EnphaseCoordinator,
@@ -439,6 +459,9 @@ class LocalGateway:
                 self.clear()
             self._scope = scope
         if self.monitor_only:
+            if self._task and not self._task.done():
+                self.retire_observation(self._task)
+                self._task = None
             self.last_reading = None
             self.monitor_only = False
             if not self._failures:
@@ -449,6 +472,14 @@ class LocalGateway:
                     self.last_reading, cloud, int(self.last_success)
                 )
             self._cloud = cloud
+        self._schedule_observation(coordinator, scope, publish)
+
+    def _schedule_observation(
+        self,
+        coordinator: EnphaseCoordinator,
+        scope: GatewayScope,
+        publish: Callable[[], None],
+    ) -> None:
         if (
             self._task is not None and not self._task.done()
         ) or time.monotonic() < self._next_observation:
@@ -457,7 +488,8 @@ class LocalGateway:
             self._result = {"status": GatewayStatus.CHECKING}
         self._next = time.monotonic() + _OBSERVATION_INTERVAL_SECONDS
         self._task = coordinator.hass.async_create_background_task(
-            self._compare(coordinator, scope, publish), "enphase_local_export_read"
+            self._observe_gateway(coordinator, scope, publish),
+            "enphase_local_gateway_observation",
         )
 
     async def _pair(self, coordinator: EnphaseCoordinator, scope: GatewayScope) -> None:
@@ -466,6 +498,10 @@ class LocalGateway:
         entry = coordinator.config_entry
         if (
             candidate.serial != scope.serial
+            or (
+                self.monitor_only
+                and self._verified_monitor_serial(coordinator) != scope.serial
+            )
             or self._scope != scope
             or client.credential_revision != scope.revision
             or entry is None
@@ -483,7 +519,40 @@ class LocalGateway:
         )
         self._fingerprint = candidate.fingerprint
 
-    async def _compare(
+    @staticmethod
+    def _verified_monitor_serial(coordinator: EnphaseCoordinator) -> str | None:
+        """Require one unambiguous, current gateway for owner-only pairing."""
+        serial, unsafe = coordinator.inventory_view.verified_primary_gateway_identity(
+            require_single=True
+        )
+        if unsafe or not serial or not _GATEWAY_SERIAL.fullmatch(serial):
+            return None
+        return serial
+
+    async def _authenticate_monitor(
+        self, coordinator: EnphaseCoordinator, scope: GatewayScope
+    ) -> None:
+        """Verify the pin and serial before requesting a gateway owner token."""
+
+        def check() -> None:
+            if (
+                not self.monitor_only
+                or not self._monitor_current(coordinator, scope)
+                or self._verified_monitor_serial(coordinator) != scope.serial
+            ):
+                raise ValueError
+
+        self._stage = "identity"
+        check()
+        async with self._verified_gateway(coordinator.client, scope.serial):
+            check()
+            await self._ensure_token(scope.serial, coordinator.client, check)
+            check()
+        self._failures = 0
+        self._result = {"status": GatewayStatus.MONITORING}
+        self._start_monitors(coordinator, scope)
+
+    async def _observe_gateway(
         self,
         coordinator: EnphaseCoordinator,
         scope: GatewayScope,
@@ -495,21 +564,26 @@ class LocalGateway:
         try:
             if self._fingerprint is None:
                 await self._pair(coordinator, scope)
-            local = await self.read(scope.serial, client)
+            if self.monitor_only:
+                await self._authenticate_monitor(coordinator, scope)
+                local = None
+            else:
+                local = await self.read(scope.serial, client)
         except Exception as err:
             self._result = self._failure(err)
         else:
-            cloud = self._cloud
-            if self._scope != scope or cloud is None:
-                return
-            self._success(local, cloud)
-            self._start_monitors(coordinator, scope)
-            if (
-                self.cache
-                and self._display
-                and self._monitor_current(coordinator, scope)
-            ):
-                await self.cache.remember(coordinator, self._owner)
+            if local is not None:
+                cloud = self._cloud
+                if self._scope != scope or cloud is None:
+                    return
+                self._success(local, cloud)
+                self._start_monitors(coordinator, scope)
+                if (
+                    self.cache
+                    and self._display
+                    and self._monitor_current(coordinator, scope)
+                ):
+                    await self.cache.remember(coordinator, self._owner)
         if client.credential_revision == scope.revision:
             publish()
             if previous_failures != self._failures:
@@ -1358,7 +1432,7 @@ class LocalGateway:
                 raise ValueError
             firmware_until = time.monotonic() + 300
             yield gateway
-            # Publish firmware only after the authenticated settings check.
+            # Publish firmware only after the caller completes verification.
             self._firmware = firmware
             self._firmware_until = firmware_until
 
@@ -1366,7 +1440,7 @@ class LocalGateway:
         """Verify the pinned gateway identity before acquiring access and reading settings."""
         if (
             self._fingerprint is None
-            or not re.fullmatch(r"[0-9]{12}", serial)
+            or not _GATEWAY_SERIAL.fullmatch(serial)
             or not re.fullmatch(r"[a-f0-9]{64}", self._fingerprint)
         ):
             raise ValueError
