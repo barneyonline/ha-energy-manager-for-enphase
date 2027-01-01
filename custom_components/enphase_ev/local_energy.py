@@ -188,7 +188,7 @@ class LocalEnergy:
             ):
                 self._meter = None
                 return
-        # A gateway clock may lead HA by five seconds. Use the raw meter
+        # A gateway clock may lead HA. Use the raw meter
         # duration for integration, but never start credit after receipt.
         start = min(start, previous_receipt)
         if start < self._cloud_report_timestamp:

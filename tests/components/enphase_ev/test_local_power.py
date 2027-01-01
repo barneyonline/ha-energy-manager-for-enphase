@@ -166,6 +166,70 @@ async def test_iq_gateway_local_source_lifecycle(iq_gateway_power_frame):
     assert publish.call_count == 3
 
 
+async def test_gateway_clock_lead_requires_consistent_progress(
+    iq_gateway_power_reports, monkeypatch
+):
+    reports = iq_gateway_power_reports
+    reader = PowerReader()
+    read = AsyncMock(side_effect=reports.__getitem__)
+    inventory = PowerInventory(
+        fields=frozenset({"solar_w", "grid_w", "home_w"}), batteries=frozenset()
+    )
+    clock = Mock()
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.api_client.local_power.time", clock
+    )
+
+    async def sample(elapsed, lead):
+        clock.time.return_value = 1800000000 + elapsed
+        for row in reports[READINGS]:
+            row["timestamp"] = clock.time.return_value + lead
+        return await reader.sample(read, inventory, started=100 + elapsed)
+
+    assert await sample(0, 16.53) is None
+    assert reader.clock.last_timestamp == 0
+    frame = await sample(30, 20.31)
+    assert frame.home_w == pytest.approx(891.048)
+    assert frame.grid_w == -759.3
+    assert frame.solar_w == 1650.348
+    assert await sample(35, 15.31) is None
+    assert await sample(60, 30) is None
+    assert await sample(90, 30) is not None
+    with pytest.raises(ValueError):
+        await sample(120, 31)
+    reader.invalidate()
+    with pytest.raises(ValueError):
+        await sample(125, 31)
+    reader.invalidate()
+    assert await sample(150, 1) is None
+    assert await sample(150, 30) is None
+    assert await sample(180, 0) is None
+    assert await sample(210, 5) is not None
+    assert await sample(240, 20) is None
+    assert await sample(330, 20) is None
+    assert await sample(360, 20) is not None
+    with pytest.raises(ValueError):
+        await sample(480, -61)
+
+
+async def test_far_future_outlier_does_not_block_current_meter(
+    iq_gateway_power_reports,
+):
+    reports = iq_gateway_power_reports
+    read = AsyncMock(side_effect=reports.__getitem__)
+    reader = PowerReader()
+    stamp = int(time.time())
+    for row in reports[READINGS]:
+        row["timestamp"] = stamp + 86400
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            await reader.sample(read, BATTERY_SITE)
+        reader.invalidate()
+    for row in reports[READINGS]:
+        row["timestamp"] = stamp
+    assert await reader.sample(read, BATTERY_SITE) is not None
+
+
 async def test_iq_gateway_stale_and_regressing_timestamps(iq_gateway_power_reports):
     read = AsyncMock(side_effect=iq_gateway_power_reports.__getitem__)
     reader = PowerReader()
@@ -176,7 +240,7 @@ async def test_iq_gateway_stale_and_regressing_timestamps(iq_gateway_power_repor
     stamp = int(time.time()) - 5
     for item in iq_gateway_power_reports[READINGS]:
         item["timestamp"] = stamp
-    reader.last_timestamp = stamp + 1
+    reader.clock.last_timestamp = stamp + 1
     with pytest.raises(ValueError):
         await reader.sample(read, BATTERY_SITE)
 
