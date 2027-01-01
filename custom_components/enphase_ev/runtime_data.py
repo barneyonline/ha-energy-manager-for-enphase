@@ -256,7 +256,7 @@ class EnphaseRuntimeData:
         coord = self.coordinator
         now = dt_util.utcnow()
         cutoff = now - timedelta(seconds=coord.evse_runtime.status_stale_window_s())
-        changed = False
+        changed: list[tuple[str, bool]] = []
         for serial, (charging, observed) in reports.items():
             if not cutoff < observed <= now:
                 continue
@@ -278,11 +278,15 @@ class EnphaseRuntimeData:
             else:
                 self._commanded_charging.pop(serial, None)
             if confirmed:
-                continue
-            if prior is not None and prior[1] > cutoff and prior[0] != charging:
-                changed = True
-        if changed:
-            self._start_automatic_live_power(charger_data=charger_data)
+                coord.evse_runtime.record_live_power_report(serial, charging)
+            elif prior is not None and prior[1] > cutoff and prior[0] != charging:
+                changed.append((serial, charging))
+        if changed and (
+            self.live_status.live_power_active
+            or self._start_automatic_live_power(charger_data=charger_data)
+        ):
+            for serial, charging in changed:
+                coord.evse_runtime.record_live_power_report(serial, charging)
 
     def observe_charging_command(
         self, serial: str, charging: bool, *, accepted: bool

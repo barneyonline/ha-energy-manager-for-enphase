@@ -773,3 +773,41 @@ async def test_superseded_command_confirmation(command_site, charging, status):
     await runtime.live_status.async_stop()
     await refresh(runtime, not charging, pluggedIn=True)
     assert not runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize("session", ["new", "running", "blocked"])
+async def test_report_before_command_acknowledgement(
+    command_site, monkeypatch, charging, session
+):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await refresh(runtime, not charging, pluggedIn=True)
+    await live.async_stop()
+    coord.client.stream_live_power.reset_mock()
+    if session == "running":
+        assert runtime.start_live_power(coord.hass)
+
+    async def delayed_response(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            if session == "blocked":
+                patch.setattr(
+                    live, "_auto_retry_at", asyncio.get_running_loop().time() + 60
+                )
+            await refresh(runtime, charging, pluggedIn=True)
+        assert live.live_power_active == (session != "blocked")
+        await LivePowerSwitch(runtime).async_turn_off()
+        return {"status": "ok"}
+
+    command = coord.client.start_charging if charging else coord.client.stop_charging
+    command.side_effect = delayed_response
+    assert await _command(coord, charging) == {"status": "ok"}
+    assert live.live_power_active == (session == "blocked")
+    coord.client.stream_live_power.assert_awaited_once()
+    if session != "blocked":
+        # A late acknowledgement must not suppress a subsequent real transition.
+        await refresh(runtime, not charging, pluggedIn=True)
+        await live.async_stop()
+        await refresh(runtime, charging, pluggedIn=True)
+        assert live.live_power_active

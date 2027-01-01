@@ -6,12 +6,19 @@ import asyncio
 import logging
 import re
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as _tz
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from functools import partial
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar, cast
 
@@ -456,6 +463,7 @@ class EvseRuntime:
         self._amp_restart_intents: dict[str, _AmpRestartIntent] = {}
         self._charging_command_tokens: dict[str, object] = {}
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
+        self._live_power_reports: dict[str, set[bool]] = {}
         self._profile_revision = object()
         self._charge_mode_submitting: dict[str, asyncio.Event] = {}
         self._poll_renewals: set[_SettingsKey] | None = None
@@ -1870,7 +1878,7 @@ class EvseRuntime:
         )
         if level_update is not None:
             await level_update.submission_done.wait()
-        async with self._charging_command_lock(sn_str):
+        async with self._explicit_charging_command(sn_str):
             if not self._charging_command_is_current(sn_str, token):
                 return {"status": "superseded"}
             require_evse_control_status(coord, sn_str)
@@ -2167,7 +2175,7 @@ class EvseRuntime:
         amp_restart = self._is_amp_restart_owner(sn_str)
         self._begin_charging_command(sn_str)
         token = self.charging_command_token(sn_str)
-        async with self._charging_command_lock(sn_str):
+        async with self._explicit_charging_command(sn_str):
             if not self._charging_command_is_current(sn_str, token):
                 return {"status": "superseded"}
             prefs = coord._charge_mode_start_preferences(sn_str)
@@ -2230,6 +2238,21 @@ class EvseRuntime:
         """Serialize cloud commands, retaining locks while older calls may wait."""
         return self._charging_command_locks.setdefault(sn, asyncio.Lock())
 
+    @asynccontextmanager
+    async def _explicit_charging_command(self, sn: str) -> AsyncIterator[None]:
+        """Scope early Live Power reports to the command holding the charger lock."""
+        async with self._charging_command_lock(sn):
+            self._live_power_reports[sn] = set()
+            try:
+                yield
+            finally:
+                del self._live_power_reports[sn]
+
+    def record_live_power_report(self, sn: str, charging: bool) -> None:
+        """Remember a transition already covered while the response is pending."""
+        if (reports := self._live_power_reports.get(sn)) is not None:
+            reports.add(charging)
+
     def _charging_command_active(self, sn: str) -> bool:
         lock = self._charging_command_locks.get(sn)
         return lock is not None and lock.locked()
@@ -2259,12 +2282,12 @@ class EvseRuntime:
             raise
         status = result.get("status") if isinstance(result, dict) else None
         if observe and status != "superseded":
+            accepted = status not in (*_START_NOOP_STATUSES, "not_active")
             # A not-ready retry retires a pending Start just like an inactive Stop.
-            self.coordinator.observe_charging_command(
-                sn,
-                connector is not None and status != "not_ready",
-                accepted=status not in (*_START_NOOP_STATUSES, "not_active"),
-            )
+            charging = connector is not None and status != "not_ready"
+            if accepted and charging in self._live_power_reports.get(sn, ()):
+                return result
+            self.coordinator.observe_charging_command(sn, charging, accepted=accepted)
         return result
 
     def _charging_result_after_command_change(self, result: object) -> object:
