@@ -708,14 +708,21 @@ reading or setting participates in grid commands or battery control.
 Local gateway access uses the same single-gateway identity, pinned certificate
 and owner credential as the export comparison below. A successful
 authenticated local settings read starts an independent read-only sampling task.
-It requires no export write permission. Sites that cannot complete that check
-continue using their existing sources. Power sampling never submits settings,
-requests an owner token or wakes a cloud poll.
+A version `00.00.01` response containing only the `site_settings` filename,
+version and date also permits monitoring. It leaves the local limit unknown
+and cannot authorize or confirm a local export write. Monitoring requires
+no export write permission. Sites that fail authentication continue using
+their existing sources. Power sampling never submits settings, requests
+an owner token or wakes a cloud poll.
 
 - Match enabled, healthy production and net-consumption meters by EID from
   `/ivp/meters`. Refresh discovery every five minutes and after errors.
   Use aggregate `activePower` from `/ivp/meters/readings` with a common advancing
-  timestamp, allowing a gateway clock up to 60 seconds behind or 5 seconds ahead.
+  timestamp. Accept readings up to 60 seconds behind or 5 seconds ahead.
+  For a lead over 5 and up to 30 seconds, wait for two advancing readings
+  from the same meter epoch within 60 seconds. Their timestamps must advance
+  within 5 seconds of elapsed monotonic time. A repeated reading cannot
+  qualify just because the host clock catches up.
 - On battery sites require a complete, unique match to the known battery roster in
   `/ivp/ensemble/power`. Sum signed milliwatts and convert to watts. Read
   `agg_soc` from `/ivp/ensemble/secctrl` on the first sample after its 30-second
@@ -897,6 +904,10 @@ absolute wattage, the gateway's own `slew_rate`, a separate
 `slew_rate_matches` flag and a Unix timestamp in `sampled_at`. A disabled
 gateway returns null watts and rate. A zero rate reported by the cloud
 can differ from the local rate even when both report zero export.
+`metadata_only` means the pinned gateway accepted the owner credential but
+provided no export settings. Authentication clears a previous certificate
+warning without confirming a pending export change. The selector stays
+unavailable until settings return.
 `checking` means the integration is verifying gateway access or comparing
 export settings. For `unavailable`, check
 name resolution, network connectivity, account access and gateway
