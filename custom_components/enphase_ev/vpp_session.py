@@ -11,7 +11,9 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from http.cookies import CookieError, SimpleCookie
 from typing import TYPE_CHECKING
 
@@ -51,6 +53,24 @@ STATE_KEY = "vpp_session_renewal"
 COOLDOWN_S = 900.0
 _SESSION_COOKIES = ("_enlighten_4_session", "enlighten_session", "_enlighten_session")
 _MANAGER = "enlighten_manager_token_production"
+
+
+class _TokenRejection(StrEnum):
+    """Safe reasons shared by validation, persisted state and diagnostics."""
+
+    MISSING_TOKEN = "missing_token"
+    EXPIRED_TOKEN = "expired_token"
+    PROVIDER_ERROR = "provider_error"
+    INVALID_FORMAT = "invalid_format"
+    CONFLICTING_TOKENS = "conflicting_tokens"
+    INVALID_IDENTITY = "invalid_identity"
+    ACCOUNT_MISMATCH = "account_mismatch"
+    MISSING_EXPIRY = "missing_expiry"
+    INVALID_EXPIRY = "invalid_expiry"
+    MANAGER_IDENTITY_MISMATCH = "manager_identity_mismatch"
+
+
+_TRANSIENT_REJECTIONS = (_TokenRejection.MISSING_TOKEN, _TokenRejection.EXPIRED_TOKEN)
 _SUSPENSION_REASONS = (
     "missing_session",
     "ambiguous_account",
@@ -59,6 +79,11 @@ _SUSPENSION_REASONS = (
     "non_json_response",
     "token_rejected",
 )
+
+
+def _credential_binding(snapshot: tuple[object, ...]) -> str:
+    """Bind retry and suspension state to the same credentials across reloads."""
+    return hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
 
 
 def _cookies(header: str) -> SimpleCookie:
@@ -134,6 +159,50 @@ def preserve_login_deadlines(
             data[CONF_HEMS_RETRY_DEADLINES] = deadlines
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Replacement:
+    token: str
+    expires_at: int
+
+
+def _validate_replacement(
+    payload: dict[str, object], expected: str
+) -> _Replacement | _TokenRejection:
+    """Classify a rejected response without exporting any of its contents."""
+    if payload.get("error") or payload.get("errors") or payload.get("success") is False:
+        return _TokenRejection.PROVIDER_ERROR
+    tokens: set[str] = set()
+    for key in ("token", "auth_token", "access_token"):
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or not value:
+                return _TokenRejection.INVALID_FORMAT
+            tokens.add(value)
+    if not tokens:
+        return _TokenRejection.MISSING_TOKEN
+    if len(tokens) != 1:
+        return _TokenRejection.CONFLICTING_TOKENS
+    token = tokens.pop()
+    claims = _decode_jwt_payload(token)
+    if claims is None:
+        return _TokenRejection.INVALID_FORMAT
+    identity = _identity(token)
+    if identity is None:
+        return _TokenRejection.INVALID_IDENTITY
+    if identity != expected:
+        return _TokenRejection.ACCOUNT_MISMATCH
+    if "exp" not in claims:
+        return _TokenRejection.MISSING_EXPIRY
+    expiry = _expiry_state(token, dt_util.utcnow().timestamp())
+    if expiry != "not_expired":
+        return (
+            _TokenRejection.EXPIRED_TOKEN
+            if expiry == "expired"
+            else _TokenRejection.INVALID_EXPIRY
+        )
+    return _Replacement(token, int(claims["exp"]))
+
+
 class VppSessionRenewal:
     """Entry-owned single-flight renewal, independent of password authentication."""
 
@@ -163,12 +232,17 @@ class VppSessionRenewal:
         entry = self.coordinator.config_entry
         raw_state = entry.data.get(STATE_KEY) if entry is not None else None
         state = raw_state if isinstance(raw_state, dict) else {}
-        suspended = (
-            entry is not None
-            and state.get("suspended") is True
-            and state.get("auth_identifier")
-            == hashlib.sha256(json.dumps(self._credentials()).encode()).hexdigest()
-        )
+        bound = state.get("auth_identifier") is not None and state.get(
+            "auth_identifier"
+        ) == _credential_binding(self._credentials())
+        suspended = bound and state.get("suspended") is True
+        rejection = state.get("token_rejection") if bound else None
+        if (
+            suspended
+            and state.get("suspension_reason") == "token_rejected"
+            and rejection is None
+        ):
+            rejection = "legacy_unspecified"
         deadline = state.get("next_attempt")
         next_attempt = None
         if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
@@ -184,6 +258,12 @@ class VppSessionRenewal:
             "last_reason": self._last_reason,
             "last_check_reason": self._last_check_reason,
             "next_attempt_utc": next_attempt,
+            "token_rejection": (
+                rejection
+                if rejection in (*_TokenRejection, "legacy_unspecified")
+                else None
+            ),
+            "retry_pending": not suspended and rejection in _TRANSIENT_REJECTIONS,
             "suspended": suspended,
             "suspension_reason": (
                 reason
@@ -282,7 +362,7 @@ class VppSessionRenewal:
                 != (entry.data.get(CONF_EAUTH) or entry.data.get(CONF_ACCESS_TOKEN))
             ):
                 return self._skip("credential_snapshot_mismatch")
-            binding = hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
+            binding = _credential_binding(snapshot)
             raw_state = entry.data.get(STATE_KEY)
             state = dict(raw_state) if isinstance(raw_state, dict) else {}
             # Store the private binding under an existing diagnostics redaction key.
@@ -322,7 +402,12 @@ class VppSessionRenewal:
                 self._store(state)
                 return self._skip(str(state["suspension_reason"]))
             expected = identities.pop()
+            assert expected is not None
             state["next_attempt"] = now + COOLDOWN_S
+            # Persist consumption before I/O so cancellation and reload cannot
+            # turn a single follow-up into repeated requests for the same session.
+            if state.get("token_rejection") in _TRANSIENT_REJECTIONS:
+                state.update(suspended=True, suspension_reason="token_rejected")
             # Reserve before I/O so reloads cannot defeat the attempt floor.
             if not self._store(state):
                 return self._skip("entry_update_rejected")
@@ -362,8 +447,39 @@ class VppSessionRenewal:
                         ):
                             self._extend_cooldown(deadline, provider_retry_at)
                         state["next_attempt"] = deadline
+                        # Validate response cookies before parsing any body, including
+                        # malformed JSON or a token issued alongside a revoked session.
+                        cookie_header, cookie_map = _serialize_cookie_jar(
+                            jar, (SELF_TOKEN_URL,)
+                        )
+                        session_id = next(
+                            (
+                                cookie_map[name]
+                                for name in _SESSION_COOKIES
+                                if cookie_map.get(name)
+                            ),
+                            None,
+                        )
+                        returned_manager = cookie_map.get(_MANAGER)
+                        if not session_id:
+                            state.update(
+                                suspended=True, suspension_reason="missing_session"
+                            )
+                            self._result("failed", "missing_session")
+                            payload = None
+                        elif (
+                            returned_manager is not None
+                            and _identity(returned_manager) != expected
+                        ):
+                            state.update(
+                                suspended=True,
+                                suspension_reason="token_rejected",
+                                token_rejection=_TokenRejection.MANAGER_IDENTITY_MISMATCH.value,
+                            )
+                            self._result("failed", "token_rejected")
+                            payload = None
                         # Never follow even same-origin redirects into login/MFA.
-                        if response.status in (301, 302, 303, 307, 308, 401, 403):
+                        elif response.status in (301, 302, 303, 307, 308, 401, 403):
                             state["suspended"] = True
                             self._result(
                                 "failed",
@@ -401,58 +517,24 @@ class VppSessionRenewal:
                 if not isinstance(payload, dict):
                     self._store(state)
                     return False
-                returned = [
-                    payload[key]
-                    for key in ("token", "auth_token", "access_token")
-                    if key in payload
-                ]
-                candidates = {
-                    value for value in returned if isinstance(value, str) and value
-                }
-                token = (
-                    candidates.pop()
-                    if (
-                        len(candidates) == 1
-                        and all(isinstance(value, str) and value for value in returned)
-                    )
-                    else None
-                )
-                cookie_header, cookie_map = _serialize_cookie_jar(
-                    jar, (SELF_TOKEN_URL,)
-                )
-                returned_manager = cookie_map.get(_MANAGER)
-                if (
-                    token is None
-                    or _identity(token) != expected
-                    or _expiry_state(token, dt_util.utcnow().timestamp())
-                    != "not_expired"
-                    or (
-                        returned_manager is not None
-                        and _identity(returned_manager) != expected
-                    )
-                ):
-                    state["suspended"] = True
+                replacement = _validate_replacement(payload, expected)
+                if isinstance(replacement, _TokenRejection):
+                    state["token_rejection"] = replacement.value
+                    if replacement not in _TRANSIENT_REJECTIONS:
+                        state.update(suspended=True, suspension_reason="token_rejected")
                     self._result("failed", "token_rejected")
-                    state["suspension_reason"] = self._last_reason
                     self._store(state)
                     return False
+                token = replacement.token
                 # Do not promote the rejected bearer to the entry-wide access
                 # token if the session endpoint simply echoes it.
                 if hems_retry is not None and hems_retry.rejects(token):
                     self._result("failed", "unchanged_token")
                     self._store(state)
                     return False
-                claims = _decode_jwt_payload(token)
-                assert claims is not None
-                expiry = int(claims["exp"])
-                session_id = next(
-                    (
-                        cookie_map[name]
-                        for name in _SESSION_COOKIES
-                        if cookie_map.get(name)
-                    ),
-                    None,
-                )
+                for key in ("suspended", "suspension_reason", "token_rejection"):
+                    state.pop(key, None)
+                expiry = replacement.expires_at
                 updates = {
                     CONF_COOKIE: cookie_header,
                     CONF_EAUTH: token,
@@ -473,9 +555,7 @@ class VppSessionRenewal:
                     *account_credentials,
                     session_id,
                 )
-                state["auth_identifier"] = hashlib.sha256(
-                    json.dumps(accepted).encode()
-                ).hexdigest()
+                state["auth_identifier"] = _credential_binding(accepted)
                 if not self._store(state, **updates):
                     self._result("discarded", "entry_update_rejected")
                     return False

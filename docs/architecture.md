@@ -1295,6 +1295,14 @@ different token, including when the manager cookie rotates. An automatic cookie-
 retains an unexpired, account-matched access token only when the cookie and
 session ID are unchanged. Otherwise the client clears the old access header
 along with the stored token. Explicit reauthentication replaces credentials.
+When HEMS failures are outstanding, a cookie-only stored login reports
+`token_unavailable` and preserves the HEMS circuit. HEMS failures alone do
+not schedule password retries or make access tokens mandatory after HEMS recovers.
+Clearing the pause with failures outstanding prevents Try Reauth Now from
+reusing an earlier login. Config entry and heat-pump diagnostics include
+`heatpump_runtime.session_renewal` even with VPP disabled. Its attempt time,
+HTTP status and outcome describe the current runtime. The separate
+`last_hems_success_utc` records an accepted HEMS read, independent of login.
 If the retry also fails with 401, the coordinator counts one failure.
 A positive Retry-After on inventory, heat-pump state or daily energy HTTP
 failures blocks only that endpoint beyond the shared pause, even after a manual
@@ -1831,8 +1839,14 @@ Runtime managers keep endpoint-family behavior out of the main coordinator:
   state, even before an in-flight refresh finishes cancelling. A received
   Retry-After can still extend the registered entry's cooldown across reloads;
   checking HA's current entry registry prevents late writes after removal.
-  Invalid sessions, login walls and identity rejection suspend renewal until
-  explicit credential replacement. Failed renewal skips unauthenticated Grid
+  A missing token or an expired same-account token permits one more session
+  request on the next eligible read after the cooldown. The
+  `retry_pending` diagnostic reflects that allowance, without scheduling a poll.
+  The allowance is consumed before I/O. An unsuccessful second attempt,
+  invalid sessions, login walls and identity rejection suspend renewal until
+  credential replacement. Older rejections with no recorded cause remain
+  suspended and show `legacy_unspecified` in `token_rejection`.
+  Failed renewal skips unauthenticated Grid
   Services calls. Grid Services 401s never initiate renewal, password login or MFA.
   This targets the expired-credential stuck state and cannot resolve every VPP
   authorization failure. On a Grid Services HTTP 401, each read can additionally

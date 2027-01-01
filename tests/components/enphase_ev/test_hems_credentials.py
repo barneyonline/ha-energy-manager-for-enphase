@@ -232,6 +232,9 @@ async def test_failed_retry_opens_circuit_and_exports_safe_selection(
     assert len(read.session.calls) == 2
     read.login.assert_not_awaited()
     exported = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    heatpump = exported["coordinator"]["heatpump_runtime"]
+    assert heatpump["last_hems_success_utc"] is None
+    assert heatpump["session_renewal"]["last_outcome"] == "not_attempted"
     selection = exported["coordinator"]["hems_credential_selection"]
     assert set(selection["candidates"]) == {"stored_manager", "stored_access"}
     assert "retained_candidate_excluded" not in selection
@@ -275,6 +278,7 @@ async def test_events_do_not_reset_hems_failures(
         (ACCESS, None, False, ACCESS),
         (ACCESS, 1, False, None),
         (OTHER, FUTURE, False, None),
+        (None, None, False, None),
         (EXPIRED, FUTURE, False, None),
         (ACCESS, FUTURE, True, None),
     ],
@@ -290,12 +294,17 @@ async def test_cookie_only_refresh_keeps_only_same_session_access(
     coord._stored_password = "synthetic"
     cookie = read.client._cookie
     coord._tokens = AuthTokens(cookie, "session", old, expiry)
+    if old is None:
+        coord._hems_auth_failure_count = 2
     refreshed = AuthTokens(cookie, "different" if changed else "session")
     monkeypatch.setattr(
         "custom_components.enphase_ev.auth_refresh_runtime.async_authenticate",
         AsyncMock(return_value=(refreshed, [])),
     )
     assert not await coord.auth_refresh_runtime.async_run_auto_refresh()
+    if old is None:
+        assert coord._hems_auth_failure_count == 2
+        assert coord.auth_refresh_runtime.token_retry_state()["pending"] is False
     coord.auth_refresh_runtime.cancel_pending_refresh()
     assert coord._auth_refresh_last_failure_reason == "token_unavailable"
     assert coord._auth_refresh_failure_count == 1
@@ -401,3 +410,46 @@ async def test_elapsed_wait_preserves_invalid_site_detection(header):
     response.text = AsyncMock(return_value='{"error":{"status":"INVALID_SITE"}}')
     assert await read.client.hems_heatpump_state("HP") is None
     assert read.client.hems_site_supported is False
+
+
+@pytest.mark.parametrize("reload", [False, True])
+async def test_cookie_only_manual_retry_after_clear_and_recovery(
+    coordinator_factory, monkeypatch, reload
+):
+    from custom_components.enphase_ev.api_models import AuthTokens
+    from custom_components.enphase_ev.api_client.errors import HttpUnauthorized
+    from custom_components.enphase_ev.const import (
+        CONF_AUTH_TOKEN_RETRY,
+        CONF_COOKIE,
+        CONF_SITE_ID,
+    )
+
+    cookie = f"enlighten_manager_token_production={MANAGER}"
+    config = {CONF_SITE_ID: "synthetic", CONF_COOKIE: cookie}
+    coord = coordinator_factory(config=config)
+    coord._email = "user@example.invalid"
+    coord._remember_password = True
+    coord._stored_password = "synthetic"
+    login = AsyncMock(return_value=(AuthTokens(cookie, "session"), []))
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.auth_refresh_runtime.async_authenticate", login
+    )
+    assert (await coord.async_try_reauth_now()).success
+    coord.note_hems_auth_failure(HttpUnauthorized(), endpoint="hems_devices")
+    monkeypatch.setattr(coord, "async_request_refresh", AsyncMock())
+    await coord.async_clear_hems_auth_backoff()
+    assert not coord._hems_auth_circuit_active()
+    assert not (await coord.async_try_reauth_now()).success
+    assert login.await_count == 2
+    assert coord.hems_auth_snapshot.count == 1
+    retry = coord.auth_refresh_runtime.token_retry_state()
+    assert not retry["pending"] and not retry["requires_access"]
+    if reload:
+        coord = coordinator_factory(config={**config, CONF_AUTH_TOKEN_RETRY: retry})
+        coord._email = "user@example.invalid"
+        coord._stored_password = "synthetic"
+    assert coord.auth_refresh_runtime.token_retry_remaining() > 0
+    coord.note_hems_auth_success(endpoint="hems_devices")
+    assert coord.heatpump_runtime_diagnostics()["last_hems_success_utc"] is not None
+    assert await coord.auth_refresh_runtime.async_run_auto_refresh()
+    assert coord.auth_refresh_runtime.token_retry_state() is None
