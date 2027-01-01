@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v6.2.0 - 2027-01-01
+
+### ✨ New features
+
+- Enable **Local gateway access** to update site power and energy totals directly from a supported IQ Gateway. Power readings refresh every 30 seconds, or every 5 seconds during Live Power. (#1212, #1217)
+- Track grid outages and battery backup using the mains relay and local battery readings. The backup calendar keeps observed intervals across restarts and makes them available offline. (#1214, #1226, #1234)
+- See IQ Battery telemetry, diagnostics and PowerMatch status alongside meter health, electrical readings, System Controller status and Dry Contacts. (#1219, #1223, #1224, #1227)
+- Compare panels in the same array using local microinverter power, energy yield, electrical readings and reporting status. (#1220, #1228, #1229)
+- Check gateway connectivity, equipment warnings, the active grid profile and whether the gateway reports export limiting. (#1225, #1235)
+- On supported sites, set Export Limit through the local gateway and reconcile it with Enlighten. The integration can also confirm battery reserve changes locally. (#1210, #1213)
+- Enable experimental **Local battery control** with an IQ System Controller to charge from the grid, prevent discharge or discharge to the home for up to 24 hours. Optional charge targets can end charging or discharging early. **Home Assistant runs the timer, so connectivity loss can delay release.** (#1211, #1216)
+- Optionally start and stop Live Power automatically when EV charging starts and stops. Thanks to @oseufer. (#1231)
+
+### 🔧 Improvements
+
+- Keep local monitoring available during Enlighten outages and speed up repeated backup calendar lookups. (#1232, #1233)
+- Redact sensitive repair details in Home Assistant diagnostics. (#1222)
+
+### 🐛 Bug fixes
+
+- Restore missing gateway readings and recover site data when Enlighten limits requests. (#1236)
+- Recognise eligible power purchase agreement (PPA) hosts when checking permission to change battery settings. (#1209)
+- Keep Dry Contacts settings failures visible without lowering the overall Service Status. (#1208)
+- Keep EV charger power fresh between meter reports, calculate the first reading after idle correctly and use an alternate current reading when the primary value is invalid. Thanks to @oseufer. (#1215, #1218, #1230)
+
 ## v6.1.2 - 2026-12-29
 
 ### ✨ New features
