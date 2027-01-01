@@ -277,10 +277,10 @@ async def test_cancel_and_changed_credentials(hass):
     )
     publish = Mock()
     with patch.object(g, "read", side_effect=lambda *_: CLOUD):
-        await g._compare(coord, GatewayScope(SERIAL, 1), publish)
+        await g._observe_gateway(coord, GatewayScope(SERIAL, 1), publish)
         g._scope = (SERIAL, 0)
         g._cloud = CLOUD
-        await g._compare(coord, GatewayScope(SERIAL, 0), publish)
+        await g._observe_gateway(coord, GatewayScope(SERIAL, 0), publish)
     publish.assert_not_called()
     blocked = asyncio.Event()
 
@@ -963,7 +963,7 @@ async def test_revision_changes_before_scheduled_read(hass, http):
     gateway._cloud = CLOUD
     http.client.credential_revision += 1
     publish = Mock()
-    await gateway._compare(coord, gateway._scope, publish)
+    await gateway._observe_gateway(coord, gateway._scope, publish)
     http.assert_not_called()
     publish.assert_not_called()
     assert not gateway._owner.token
@@ -4678,3 +4678,273 @@ async def test_overall_status_tracks_scheduler_release(
     finally:
         await component.async_remove_entity(sensor.entity_id)
     assert not control._listeners
+
+
+@pytest.fixture
+async def owner_monitor(
+    hass,
+    http,
+    config_entry,
+    coordinator_factory,
+    bind_loaded_enphase_entry,
+    single_gateway_inventory,
+    request,
+):
+    """A tokenless settings page must not gate the homeowner's meter reads."""
+    controls = getattr(request, "param", False)
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayCandidate,
+    )
+    from custom_components.enphase_ev.const import (
+        OPT_LOCAL_GATEWAY_ENABLED,
+        OPT_LOCAL_BATTERY_CONTROL,
+        OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
+    )
+    from custom_components.enphase_ev.export_limit_runtime import ExportLimitRuntime
+
+    coord = coordinator_factory(serials=[])
+    bind_loaded_enphase_entry(coord)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={
+            OPT_LOCAL_GATEWAY_ENABLED: True,
+            OPT_LOCAL_BATTERY_CONTROL: controls,
+            OPT_EXPORT_LIMIT_CONTROLS_ENABLED: controls,
+        },
+    )
+    coord.config_entry = config_entry
+    coord.client = http.client
+    coord.client._text = AsyncMock(return_value="<html>Settings</html>")
+    coord.export_limit_runtime = runtime = ExportLimitRuntime(coord)
+    gateway = runtime._local
+    display = coord.live_status_runtime
+    display.configure_fields(frozenset({"solar_w"}))
+    ready = asyncio.Event()
+    display.subscribe("current_production_power", ready.set, Mock())
+    inventory = coord.inventory_runtime
+    inventory._set_type_device_buckets(single_gateway_inventory, ["envoy"])
+    with patch(
+        "custom_components.enphase_ev.api_client.local_gateway_surface.discover_gateway",
+        return_value=GatewayCandidate(SERIAL, PIN),
+    ) as discovery:
+        try:
+            yield SimpleNamespace(
+                runtime=runtime,
+                gateway=gateway,
+                discovery=discovery,
+                ready=ready,
+                inventory=inventory,
+            )
+        finally:
+            runtime.stop()
+            await runtime.async_wait_for_intent_transactions()
+
+
+async def _refresh_without_activation(runtime):
+    from homeassistant.exceptions import ServiceValidationError
+
+    runtime._retry_at = 0
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_refresh(background=True)
+    assert runtime.attributes()["read_error"] == {
+        "stage": "activation auth",
+        "reason": "ActivationContextUnavailable",
+    }
+    assert runtime.snapshot is None and runtime._local.last_reading is None
+
+
+async def test_activation_denial_does_not_start_monitor(owner_monitor, http):
+    from homeassistant.exceptions import ServiceValidationError
+
+    http.client._text.side_effect = aiohttp.ClientResponseError(None, (), status=403)
+    with pytest.raises(ServiceValidationError):
+        await owner_monitor.runtime.async_refresh(background=True)
+    owner_monitor.discovery.assert_not_called()
+    assert not owner_monitor.runtime.monitor_only
+
+
+async def test_owner_monitor_requires_single_gateway(
+    owner_monitor, single_gateway_inventory
+):
+    bucket = single_gateway_inventory["envoy"]
+    bucket["devices"].append({"serial_number": "123456789013", "name": "IQ Gateway"})
+    bucket["count"] = 2
+    owner_monitor.inventory._set_type_device_buckets(
+        single_gateway_inventory, ["envoy"]
+    )
+    await _refresh_without_activation(owner_monitor.runtime)
+    owner_monitor.discovery.assert_not_called()
+
+
+async def _assert_owner_monitor_blocked(monitor):
+    await _refresh_without_activation(monitor.runtime)
+    await monitor.gateway._task
+    assert not monitor.gateway._owner.usable
+    assert monitor.gateway._power_task is None
+
+
+async def test_owner_monitor_loses_inventory_before_pairing(owner_monitor, http):
+    coord = owner_monitor.runtime.coordinator
+
+    async def changed(*args):
+        owner_monitor.inventory._set_type_device_buckets({}, ["envoy"])
+        return owner_monitor.discovery.return_value
+
+    owner_monitor.discovery.side_effect = changed
+    await _assert_owner_monitor_blocked(owner_monitor)
+    assert OPT_LOCAL_GATEWAY_PIN not in coord.config_entry.options
+    http.assert_not_called()
+
+
+async def test_owner_monitor_loses_inventory_before_token(owner_monitor, http):
+    def changed_info(*args, **kwargs):
+        owner_monitor.inventory._set_type_device_buckets({}, ["envoy"])
+        return response(INFO)
+
+    http.side_effect = changed_info
+    await _assert_owner_monitor_blocked(owner_monitor)
+    http.assert_called_once()
+
+
+async def test_owner_monitor_denied(owner_monitor, http):
+    http.side_effect = [response(INFO), response(status=403)]
+    await _assert_owner_monitor_blocked(owner_monitor)
+    assert http.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "owner_monitor", [False, True], indirect=True, ids=["owner", "controls"]
+)
+async def test_missing_activation_local_monitor(
+    owner_monitor, http, iq_gateway_production_meter
+):
+    runtime = owner_monitor.runtime
+    coord = runtime.coordinator
+    gateway = owner_monitor.gateway
+    display = coord.live_status_runtime
+    http.side_effect = [
+        response(INFO),
+        response(owner()),
+        response(json.dumps([iq_gateway_production_meter])),
+        response(
+            json.dumps([dict(eid=1, timestamp=int(time.time()), activePower=812.3)])
+        ),
+    ]
+
+    await _refresh_without_activation(runtime)
+    await gateway._task
+    owner_monitor.discovery.assert_awaited_once()
+    await asyncio.wait_for(owner_monitor.ready.wait(), 2)
+    assert display.source == "local_gateway"
+    assert display.snapshot.solar_w == 812.3
+    diagnostics = runtime.diagnostics()
+    health = diagnostics["local_health"]
+    assert health["status"] == "monitoring"
+    assert health["power_status"] == "active"
+    assert not diagnostics["gateway_identity_verified"]
+    for private in (SERIAL, PIN, gateway._owner.token):
+        assert private not in str(diagnostics)
+    assert coord.config_entry.options[OPT_LOCAL_GATEWAY_PIN] == PIN
+    assert runtime.monitor_only and not runtime.write_access_available
+    assert http.call_args_list[1].args[0] == BASE_URL + "/entrez-auth-token"
+    assert http.call_args_list[1].kwargs["params"] == {"serial_num": SERIAL}
+    assert http.call_args_list[3].kwargs["ssl"].fingerprint == bytes.fromhex(PIN)
+    if runtime.local_battery is not None:
+        assert not runtime.local_battery.commands_available
+        with pytest.raises(ValueError):
+            await gateway.battery_scheduler(coord.client, Mock(), mode=1)
+        with pytest.raises(ValueError):
+            await gateway.prepare(coord.client)
+    task = gateway._power_task
+    await _refresh_without_activation(runtime)
+    assert gateway._power_task is task and display.has_local_power
+    assert http.call_count == 4
+    coord.client.async_get_export_limit_summary = AsyncMock(return_value={})
+    read_settings = coord.client.async_get_export_limit_settings
+    coord.client.async_get_export_limit_settings = AsyncMock(return_value=CLOUD)
+    coord.client.devices_details = AsyncMock(
+        return_value={"envoys": [{"id": 1, "serial_number": SERIAL}]}
+    )
+    http.side_effect = [response(INFO), response(json.dumps(BODY))]
+    await runtime.async_refresh()
+    await gateway._task
+    assert gateway.last_reading.watts == 0
+    assert not runtime.monitor_only and runtime.snapshot is not None
+    if runtime.local_battery is not None:
+        assert (
+            runtime.local_battery.commands_available and runtime.write_access_available
+        )
+    coord.client.async_get_export_limit_settings = read_settings
+    await _refresh_without_activation(runtime)
+    assert runtime.monitor_only and not runtime.write_access_available
+    assert gateway._power_task is task and display.has_local_power
+
+
+async def test_owner_monitor_clears_certificate_repair(
+    mock_issue_registry, owner_monitor, http
+):
+    from custom_components.enphase_ev.const import DOMAIN
+
+    runtime = owner_monitor.runtime
+    gateway = owner_monitor.gateway
+    issue_id = f"gateway_certificate_{runtime.coordinator.config_entry.entry_id}"
+    http.side_effect = [
+        aiohttp.ServerFingerprintMismatch(b"a", b"b", "host", 443),
+        response(INFO),
+        response(owner()),
+    ]
+    await _refresh_without_activation(runtime)
+    await gateway._task
+    assert gateway.status == "certificate_mismatch", gateway.diagnostics()
+    assert any(
+        (domain, key) == (DOMAIN, issue_id)
+        for domain, key, _ in mock_issue_registry.created
+    )
+    assert (DOMAIN, issue_id) not in mock_issue_registry.deleted
+    gateway._next = 0
+    await _refresh_without_activation(runtime)
+    await gateway._task
+    assert (DOMAIN, issue_id) in mock_issue_registry.deleted
+
+
+async def test_activation_recovers_during_owner_discovery(hass, http, config_entry):
+    """A recovered cloud observation must supersede pending read-only pairing."""
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayCandidate,
+    )
+
+    coord = _gateway_coordinator(hass, http.client)
+    _set_iq_gateway_inventory(coord)
+    coord.runtime_active = True
+    coord.config_entry = config_entry
+    hass.config_entries.async_update_entry(
+        config_entry, options={OPT_LOCAL_GATEWAY_ENABLED: True}
+    )
+    gateway = LocalGateway(None)
+    started = asyncio.Event()
+
+    async def discover(*args):
+        if not started.is_set():
+            started.set()
+            await asyncio.Event().wait()
+        return GatewayCandidate(SERIAL, PIN)
+
+    http.side_effect = [response(INFO), response(owner()), response(json.dumps(BODY))]
+    try:
+        with patch(
+            "custom_components.enphase_ev.api_client.local_gateway_surface.discover_gateway",
+            side_effect=discover,
+        ):
+            assert gateway.start_owner_monitor(coord, Mock())
+            await asyncio.wait_for(started.wait(), 2)
+            first = gateway._task
+            gateway.observe(coord, CLOUD, Mock())
+            await gateway._task
+            await gateway.drain()
+            assert first.cancelled()
+            assert not gateway.monitor_only and gateway.last_reading.watts == 0
+            assert http.call_count == 3
+    finally:
+        gateway.clear()
+        await gateway.drain()
