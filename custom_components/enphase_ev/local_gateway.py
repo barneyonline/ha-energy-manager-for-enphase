@@ -1509,7 +1509,9 @@ class LocalGateway:
             if not self._matches_scope(actual, client):
                 raise ValueError
 
-    async def prepare(self, client: EnphaseEVClient) -> SiteLimit:
+    async def prepare(
+        self, client: EnphaseEVClient, *, confirmed: SiteLimit | None = None
+    ) -> SiteLimit:
         """Require fresh, consistent settings before modifying the known DPEL schema."""
         if self._task is not None:
             await asyncio.shield(self._task)
@@ -1518,7 +1520,11 @@ class LocalGateway:
             raise ValueError
         actual = await self.read(cloud.serial, client)
         await self._record_foreground(actual, cloud, client)
-        if not self._writable or not actual.agrees_with_cloud(cloud):
+        if not self._writable or (
+            actual != confirmed
+            if confirmed is not None
+            else not actual.agrees_with_cloud(cloud)
+        ):
             raise GatewayConflict
         return actual
 
@@ -1530,13 +1536,15 @@ class LocalGateway:
         slew: float,
         authorize: Callable[[], None],
         acknowledge: Callable[[], Awaitable[None]],
+        *,
+        confirmed: SiteLimit | None = None,
     ) -> LocalWriteResult:
         """Distinguish a deferred readback from a verified match or mismatch."""
         if self._fingerprint is None:
             raise ValueError
         # Before sending, require the entire approved document to be unchanged.
         # Only post-write readback may disregard inactive target fields.
-        if await self.prepare(client) != baseline:
+        if await self.prepare(client, confirmed=confirmed) != baseline:
             raise GatewayConflict
         pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
         sent = False

@@ -8364,7 +8364,10 @@ async def test_local_write_with_cloud_reconciliation(runtime, hass, case, paired
         6980.0 if watts is not None else 0.0,
     )
 
-    async def write(client, baseline, value, slew, authorize, acknowledge):
+    async def write(
+        client, baseline, value, slew, authorize, acknowledge, *, confirmed
+    ):
+        assert confirmed is None
         assert baseline == base and value == watts and slew == 6980.0
         if case == "disable_option":
             hass.config_entries.async_update_entry(
@@ -9367,3 +9370,98 @@ async def test_cloud_failure_retires_incomplete_local_session(runtime, paired_ex
     assert not local._owner.usable
     with pytest.raises(ValueError):
         await local.battery_scheduler(client, MagicMock(), mode=-1)
+
+
+@pytest.mark.parametrize(
+    "case", ["next", "stale", "conflict", "rollback", "cancel", "expired"]
+)
+async def test_gateway_confirmation_releases_planner_control(
+    runtime, paired_export, hass, case
+):
+    """A verified disable can be followed by a new command before cloud sync."""
+    from custom_components.enphase_ev.sensor import EnphaseExportLimitSensor
+
+    coord, client, local, disabled, active = paired_export
+    entry = coord.config_entry
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: active.slew}
+    )
+    client.async_get_export_limit_settings.return_value = replace(active, slew=0.0)
+    sensor = EnphaseExportLimitSensor(coord)
+    with (
+        patch.object(
+            local, "read", side_effect=[active, active, active, disabled]
+        ) as read,
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        await runtime.async_apply(None, confirm=True)
+        feedback = sensor.extra_state_attributes
+        assert sensor.native_value == "disabled"
+        assert feedback["pending"] is False
+        assert feedback["request_status"] == "local_confirmed"
+        assert feedback["last_successful_readback"] == local.last_success
+        assert feedback["slew_rate"] == active.slew
+        assert feedback["reported_slew_rate"] is None
+        assert feedback["slew_rate_verified"] is False
+        assert feedback["retry_not_before"] is None
+        assert feedback["cloud_sync_status"] == "pending"
+        gateway = feedback["gateway_identity"]
+        previous = runtime.pending
+        read.side_effect = None
+        read.return_value = disabled
+        if case == "stale":
+            previous["started"] -= 900
+            local.last_success -= 700
+            assert sensor.extra_state_attributes["pending"]
+            with pytest.raises(ServiceValidationError, match=".+"):
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+        elif case == "expired":
+
+            async def expire(*args, **kwargs):
+                local.last_success -= 700
+                return disabled
+
+            with (
+                patch.object(local, "prepare", side_effect=expire),
+                pytest.raises(ServiceValidationError) as err,
+            ):
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            assert err.value.translation_key == "export_limit_changed"
+        elif case == "conflict":
+            read.return_value = active
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            assert sensor.extra_state_attributes["pending"]
+        elif case in {"rollback", "cancel"}:
+            if case == "cancel":
+                runtime._store.async_save.side_effect = [asyncio.CancelledError(), None]
+            else:
+                read.side_effect = [disabled, active]
+            with pytest.raises(
+                asyncio.CancelledError if case == "cancel" else ServiceValidationError
+            ):
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            assert runtime.pending is previous
+        else:
+            previous["started"] -= 900
+            await runtime.async_refresh()
+            assert sensor.extra_state_attributes["cloud_sync_status"] == "unconfirmed"
+            assert not sensor.extra_state_attributes["pending"]
+            await runtime.async_apply(None, confirm=True, expected_gateway=gateway)
+            transport.post.assert_called_once()
+            read.side_effect = [disabled, disabled, active]
+            await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            assert sensor.native_value == "zero_export"
+            assert sensor.extra_state_attributes["pending"] is False
+            assert transport.post.call_count == 2
+            assert (
+                transport.post.call_args.kwargs["json"]["dynamic_pel_settings"][
+                    "limit_value_W"
+                ]
+                == 0
+            )
+            await runtime.async_refresh()
+            assert runtime.pending is None
+            assert sensor.extra_state_attributes["cloud_sync_status"] == "synced"
+            return
+        transport.post.assert_called_once()

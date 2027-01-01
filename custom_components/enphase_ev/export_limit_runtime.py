@@ -388,6 +388,7 @@ class ExportLimitRuntime:
         self._cleanup_display_deadline_key = f"{storage_key}.unsent_cleanup"
         self._read_deadline_key = f"{storage_key}.read_deadline"
         self._prior_cleared: dict[str, Any] | None = None
+        self._prior_local: dict[str, Any] | None = None
         self._retry_deadline_key = f"{storage_key}.retry_deadline"
         self._submit_denied_key = f"{storage_key}.submit_denied"
         self._store: Store[dict[str, Any]] = AcknowledgedStore(
@@ -754,7 +755,7 @@ class ExportLimitRuntime:
     def _retry_after(self) -> float:
         """Local retry limits never defer gateway reads."""
         intent = self.pending or self._cleared
-        if intent is None:
+        if intent is None or self._control_baseline is not None:
             return 0.0
         wait = (
             _REPEAT_RETRY_SECONDS
@@ -921,11 +922,34 @@ class ExportLimitRuntime:
             return "synced"
         return "unconfirmed"
 
+    @property
+    def _control_baseline(self) -> SiteLimit | None:
+        """Only fresh post-request evidence can release the local write lock."""
+        local = self._confirmed_local
+        if (
+            local
+            and self._local
+            and self.pending
+            and self._gateway_verified
+            and self.pending.get("local_confirmed") is True
+            and self.snapshot
+            and self.snapshot.supported
+            and self._local.last_success >= self.pending["started"]
+            and 0 <= time.time() - self._local.last_success < _MAX_READBACK_AGE
+        ):
+            return local
+        return None
+
     def attributes(self) -> dict[str, object]:
         snapshot = self.display_snapshot
         local = self._confirmed_local
         inactive_local = local is not None and not local.enabled
-        saved_rate = None if inactive_local else self._saved_site_rate(snapshot)
+        settled = self._control_baseline is not None
+        saved_rate = (
+            self._configured_rate()
+            if inactive_local
+            else self._saved_site_rate(snapshot)
+        )
         return {
             **self._local_attributes(),
             **({"cloud_sync_status": sync} if (sync := self.cloud_sync_status) else {}),
@@ -958,7 +982,7 @@ class ExportLimitRuntime:
                 if (deadline := self._retry_after())
                 else None
             ),
-            "pending": self.pending is not None,
+            "pending": self.pending is not None and not settled,
             "retry_used": self._retry_used,
             "pending_requested_at": self.pending_requested_at,
             "prolonged_unconfirmed": self._prolonged_unconfirmed,
@@ -981,7 +1005,11 @@ class ExportLimitRuntime:
                 else {}
             ),
             "requested_slew_rate": self.pending.get("slew") if self.pending else None,
-            "last_successful_readback": self.last_readback,
+            "last_successful_readback": (
+                self._local.last_success
+                if settled and self._local
+                else self.last_readback
+            ),
             "gateway_identity": snapshot.gateway_identity if snapshot else None,
             "readback_stale": self._readback_stale,
             **(
@@ -1260,8 +1288,24 @@ class ExportLimitRuntime:
         """Block writes until storage cleanup succeeds, even after display expiry."""
         return self._cleanup_display_deadline_key in self.coordinator.hass.data
 
+    async def _restore_local_receipt(self, previous: dict[str, Any]) -> None:
+        """Keep watching the prior gateway change if its replacement was not sent."""
+        await self._store.async_save({"pending": previous})
+        self.pending = previous
+        self._acknowledged_at = previous.get("acknowledged_at")
+        self._submission_returned = bool(self._acknowledged_at)
+        self.request_status = (
+            "pending" if self._observing_acknowledged_request() else "unconfirmed"
+        )
+        self._reconcile_observation()
+        self._publish()
+
     async def _handle_failed_submission(self) -> None:
         """A rejected retry says nothing about delivery of the original request."""
+        if self._prior_local is not None:
+            previous = self._prior_local
+            await self._restore_local_receipt(previous)
+            return
         if not self._retry_used:
             await self._clear_unsent_intent()
             return
@@ -1990,7 +2034,9 @@ class ExportLimitRuntime:
 
     async def _prepare_local(self, gateway: LocalGateway) -> SiteLimit:
         try:
-            baseline = await gateway.prepare(self.coordinator.client)
+            baseline = await gateway.prepare(
+                self.coordinator.client, confirmed=self._control_baseline
+            )
         except Exception as err:
             await self._reject_local(gateway, err)
         self._publish_local()
@@ -2022,7 +2068,7 @@ class ExportLimitRuntime:
         return self._effective_slew(snapshot, local) if snapshot else None
 
     def _write_snapshot(self, baseline: SiteLimit | None) -> ExportLimitSnapshot:
-        snapshot = self.snapshot
+        snapshot = self.display_snapshot
         if snapshot is None:
             fail("export_limit_unavailable")
         if baseline:
@@ -2112,6 +2158,17 @@ class ExportLimitRuntime:
         self, pending: dict[str, Any], retry_pending_at: str | None
     ) -> None:
         """Only an initial request can discard its intent before dispatch."""
+        if retry_pending_at is None and self.pending:
+            previous = self.pending
+            # Supersede a verified local receipt only after the new reservation
+            # is durable. Cancellation before dispatch must retain that receipt.
+            try:
+                await async_finish_storage_operation(self._save_pending(pending))
+            except asyncio.CancelledError:
+                await self._restore_local_receipt(previous)
+                raise
+            self._prior_local = previous
+            return
         if retry_pending_at is not None:
             pending["retry_of"] = retry_pending_at
             try:
@@ -2226,7 +2283,7 @@ class ExportLimitRuntime:
                 if retry_target_only:
                     # The saved default can change during the form request.
                     expected_default_slew = self.pending["slew"]
-            elif self.pending is not None:
+            elif self.pending is not None and self._control_baseline is None:
                 fail("export_limit_pending")
             if time.time() < self._retry_after():
                 fail("export_limit_cooldown")
@@ -2240,6 +2297,9 @@ class ExportLimitRuntime:
                 fields, credential_revision = await self._read_or_reject(
                     self._read_form()
                 )
+            replacing = self._control_baseline if retry_pending_at is None else None
+            if self.pending and retry_pending_at is None and replacing != baseline:
+                fail("export_limit_changed")
             snapshot = self._write_snapshot(baseline)
             if not snapshot.supported:
                 fail("export_limit_unavailable")
@@ -2398,6 +2458,7 @@ class ExportLimitRuntime:
                             requested_slew,
                             authorize,
                             acknowledge,
+                            confirmed=replacing,
                         )
                     except (ServiceValidationError, GatewayWriteRejected):
                         raise
@@ -2490,6 +2551,7 @@ class ExportLimitRuntime:
                     await self._save_receipt(pending)
             finally:
                 self._prior_cleared = None
+                self._prior_local = None
                 self._publish()
                 if self._task is not None and not self._read_error:
                     self._wake.set()
