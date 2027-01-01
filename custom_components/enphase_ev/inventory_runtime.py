@@ -73,6 +73,7 @@ from .runtime_helpers import (
     resolve_inverter_start_date,
     resolve_site_local_current_date,
     resolve_site_timezone_name,
+    renewal_display_deadline,
 )
 from .runtime_health import RuntimeAuthServices, RuntimeHealthServices
 from .scalar_helpers import coerce_binary_bool
@@ -298,6 +299,7 @@ class InventoryRuntime:
         self.gateway_dashboard_received_utc: datetime | None = None
         self._gateway_inventory_verified_until: float | None = None
         self._gateway_inventory_restored = False
+        self._gateway_renewal_failed = False
         self._dashboard_inventory_observed = False
         self._dashboard_router_groups: list[dict[str, object]] = []
         self._explicit_empty_evse_inventory = False
@@ -507,6 +509,34 @@ class InventoryRuntime:
         """Return whether the last explicit Gateway inventory passed its TTL."""
         deadline = self._gateway_inventory_verified_until
         return deadline is not None and time.monotonic() >= deadline
+
+    @property
+    def gateway_inventory_display_deadline(self) -> float | None:
+        """Return the monotonic limit for displaying the last verified inventory."""
+        deadline = self._gateway_inventory_verified_until
+        if deadline is None:
+            return None
+        return renewal_display_deadline(
+            deadline, self.coordinator.update_interval, DEVICES_INVENTORY_CACHE_TTL
+        )
+
+    @property
+    def gateway_inventory_display_expired(self) -> bool:
+        """Bridge one scheduled renewal for display, never for control routing."""
+        deadline = self._gateway_inventory_verified_until
+        if deadline is None or not self.gateway_inventory_expired:
+            return False
+        coord = self.coordinator
+        if (
+            self._gateway_renewal_failed
+            or coord.endpoint_family_has_failures("inventory_topology")
+            # A later read completed without confirming the Gateway inventory.
+            or (self._devices_inventory_cache_until or 0) > deadline
+        ):
+            return True
+        display_deadline = self.gateway_inventory_display_deadline
+        assert display_deadline is not None
+        return time.monotonic() >= display_deadline
 
     @property
     def gateway_phase_map_expired(self) -> bool:
@@ -2547,6 +2577,12 @@ class InventoryRuntime:
                 raise asyncio.CancelledError
             await self._async_read_devices_inventory(force=force)
 
+    def _fail_gateway_renewal(self) -> None:
+        """End display grace even for errors that do not trigger backoff."""
+        self._gateway_renewal_failed = True
+        if self.gateway_inventory_empty and self.gateway_inventory_expired:
+            self.coordinator.publish_runtime_state_update("inventory")
+
     async def _async_read_devices_inventory(self, *, force: bool) -> None:
         now = time.monotonic()
         await self._async_refresh_gateway_phase_map(force=force)
@@ -2567,6 +2603,7 @@ class InventoryRuntime:
                 )
         except Exception as err:  # noqa: BLE001
             self.health.note_endpoint_family_failure(family, err)
+            self._fail_gateway_renewal()
             return
         override = getattr(self.coordinator, "__dict__", {}).get(
             "_parse_devices_inventory_payload"
@@ -2582,11 +2619,13 @@ class InventoryRuntime:
             self.health.note_endpoint_family_failure(
                 family, ValueError("Device inventory payload shape was invalid")
             )
+            self._fail_gateway_renewal()
             return
         # A partial response can retain old gateway members for display only.
         self._gateway_today_eligible = bool(grouped.get("envoy", {}).get("devices"))
         if self._gateway_today_eligible:
             self.gateway_inventory_received_utc = dt_util.utcnow()
+        renewing_empty = self.gateway_inventory_empty and self.gateway_inventory_expired
         gateway_inventory_ready = self.gateway_inventory_ready
         self._dashboard_inventory_observed = True
         router_groups = [
@@ -2599,6 +2638,7 @@ class InventoryRuntime:
             self._dashboard_router_groups = router_groups
         self._gateway_inventory_observed |= "envoy" in grouped
         if "envoy" in grouped:
+            self._gateway_renewal_failed = False
             self._gateway_inventory_verified_until = now + DEVICES_INVENTORY_CACHE_TTL
         gateway_inventory_empty = (
             not bool(grouped["envoy"].get("devices"))
@@ -2673,7 +2713,8 @@ class InventoryRuntime:
             )
         self.health.note_endpoint_family_success(family)
         if (
-            gateway_verification_changed
+            renewing_empty
+            or gateway_verification_changed
             or gateway_inventory_ready != self.gateway_inventory_ready
         ):
             self.coordinator.publish_runtime_state_update("inventory")

@@ -8188,7 +8188,8 @@ async def test_local_comparison_is_optional_and_never_confirms(runtime, paired_e
         r.stop()
 
 
-async def test_local_certificate_repair(runtime, hass):
+@pytest.mark.parametrize("recovery", ["matched", "metadata_only"])
+async def test_local_certificate_repair(runtime, hass, recovery):
     from homeassistant.helpers import issue_registry as ir
     from custom_components.enphase_ev.local_gateway import LocalGateway
 
@@ -8204,8 +8205,18 @@ async def test_local_certificate_repair(runtime, hass):
     runtime._local._result = {"status": "unavailable"}
     runtime._publish_local()
     assert registry.async_get_issue(DOMAIN, issue_id)
-    runtime._local._result = {"status": "matched"}
+    runtime.pending = {
+        "gateway": "200",
+        "started": time.time(),
+        "watts": 5000,
+        "slew": 6000,
+        "local_write": True,
+    }
+    runtime.request_status = "pending"
+    runtime._local._result = {"status": recovery}
     runtime._publish_local()
+    assert runtime.reported_status == "pending"
+    assert not runtime.pending.get("local_confirmed")
     assert not registry.async_get_issue(DOMAIN, issue_id)
     runtime._local._result = {"status": "certificate_mismatch"}
     runtime._publish_local()
@@ -8498,6 +8509,39 @@ def paired_export(runtime, paired_entry):
     return coord, client, local, cloud, target
 
 
+async def test_metadata_only_disables_export_selector_until_recovery(
+    runtime, paired_export
+):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord, client, local, cloud, _ = paired_export
+    selector = ExportLimitSelect(coord)
+
+    async def next_comparison():
+        local._next = 0
+        local.observe(coord, cloud, runtime._publish_local)
+        await local._task
+
+    with (
+        patch.object(runtime, "_schedule"),
+        patch.object(local, "read", side_effect=[None, TimeoutError(), cloud, None]),
+    ):
+        await runtime.async_refresh(background=True)
+        await local._task
+        assert runtime.snapshot.supported
+        assert not selector.available
+        await next_comparison()
+        assert not selector.available
+        await next_comparison()
+        assert selector.available
+        with pytest.raises(ServiceValidationError):
+            await runtime._prepare_local(local)
+        assert not selector.available
+        assert local.last_reading is None
+        assert runtime.attributes()["local_gateway"] == {"status": "metadata_only"}
+    client.async_set_export_limit.assert_not_called()
+
+
 @contextmanager
 def _gateway_submission(client, *, lost):
     with patch.object(client, "gateway_session", create=True) as session:
@@ -8521,7 +8565,11 @@ async def test_pinned_zero_export_round_trip(runtime, paired_export, lost):
 
     coord, client, local, cloud, target = paired_export
     with (
-        patch.object(local, "read", side_effect=[cloud, cloud, cloud, target]),
+        patch.object(
+            local,
+            "read",
+            side_effect=[cloud, cloud, cloud, target, TimeoutError(), None],
+        ),
         _gateway_submission(client, lost=lost) as transport,
     ):
         result = await runtime.async_apply(0, confirm=True, slew_rate=6980.0)
@@ -8545,6 +8593,13 @@ async def test_pinned_zero_export_round_trip(runtime, paired_export, lost):
         assert runtime.attributes()["cloud_sync_status"] == "synced"
         assert runtime.pending is None
         assert runtime.snapshot.state == "zero_export"
+        # A timeout preserves the settled receipt. Explicitly absent settings
+        # withdraw evidence of current agreement without resending the write.
+        for expected in ("synced", "unconfirmed"):
+            local._next = 0
+            await runtime.async_refresh(background=True)
+            await local._task
+            assert runtime.cloud_sync_status == expected
         transport.post.assert_called_once()
         client.async_set_export_limit.assert_not_called()
 

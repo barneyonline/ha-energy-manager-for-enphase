@@ -716,14 +716,21 @@ reading or setting participates in grid commands or battery control.
 Local gateway access uses the same single-gateway identity, pinned certificate
 and owner credential as the export comparison below. A successful
 authenticated local settings read starts an independent read-only sampling task.
-It requires no export write permission. Sites that cannot complete that check
-continue using their existing sources. Power sampling never submits settings,
-requests an owner token or wakes a cloud poll.
+A version `00.00.01` response containing only the `site_settings` filename,
+version and date also permits monitoring. It leaves the local limit unknown
+and cannot authorize or confirm a local export write. Monitoring requires
+no export write permission. Sites that fail authentication continue using
+their existing sources. Power sampling never submits settings, requests
+an owner token or wakes a cloud poll.
 
 - Match enabled, healthy production and net-consumption meters by EID from
   `/ivp/meters`. Refresh discovery every five minutes and after errors.
   Use aggregate `activePower` from `/ivp/meters/readings` with a common advancing
-  timestamp, allowing a gateway clock up to 60 seconds behind or 5 seconds ahead.
+  timestamp. Accept readings up to 60 seconds behind or 5 seconds ahead.
+  For a lead over 5 and up to 30 seconds, wait for two advancing readings
+  from the same meter epoch within 60 seconds. Their timestamps must advance
+  within 5 seconds of elapsed monotonic time. A repeated reading cannot
+  qualify just because the host clock catches up.
   If a three-phase meter omits aggregate power, sum only three validated
   channels with unique IDs and the same timestamp. An invalid aggregate or
   incomplete phase set fails the sample.
@@ -938,6 +945,10 @@ absolute wattage, the gateway's own `slew_rate`, a separate
 `slew_rate_matches` flag and a Unix timestamp in `sampled_at`. A disabled
 gateway returns null watts and rate. A zero rate reported by the cloud
 can differ from the local rate even when both report zero export.
+`metadata_only` means the pinned gateway accepted the owner credential but
+provided no export settings. Authentication clears a previous certificate
+warning without confirming a pending export change. The selector stays
+unavailable until settings return.
 `checking` means the integration is verifying gateway access or comparing
 export settings. For `unavailable`, check
 name resolution, network connectivity, account access and gateway
@@ -2341,6 +2352,12 @@ topology evidence retains a previously registered grid power sensor through
 reloads and temporary status failures. Only confirmed unsupported topology
 can remove it when no polled grid channel is known. A retained sensor never
 authorizes a new MQTT session or substitutes for fresh EVSE status.
+The Gateway inventory expires after 10 minutes, so a publication can land just
+before the next poll renews it. During that renewal the switch stays available
+and a running session keeps its source for at most one polling interval plus
+30 seconds. A failed or inconclusive read ends this allowance immediately.
+Turning the switch on meanwhile renews the inventory first. Starting a stream
+always requires the unexpired inventory.
 The switch's `data_source` attribute distinguishes the selected hardware path
 from its existing `source` attribute (polling or live display). Multiple charger
 sites, scheduled MQTT readings without a gateway and lease renewal are outside

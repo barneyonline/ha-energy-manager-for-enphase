@@ -1413,7 +1413,15 @@ class EnphaseCoordinator(
         """Republish time-sensitive controls and binary states even in backoff."""
         self._clear_source_expiry()
         now = dt_util.utcnow()
+        # An idle Live Power switch has no stream timer to publish expiry.
+        inventory = self.inventory_runtime
+        display_deadline = inventory.gateway_inventory_display_deadline
         pending = (
+            (
+                now + timedelta(seconds=display_deadline - time.monotonic())
+                if inventory.gateway_inventory_empty and display_deadline is not None
+                else None
+            ),
             family_deadline(self, "battery_settings"),
             family_deadline(self, "battery_schedules"),
             family_deadline(self, "battery_backup_history"),

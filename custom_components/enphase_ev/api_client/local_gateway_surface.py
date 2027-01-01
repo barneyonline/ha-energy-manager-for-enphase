@@ -223,10 +223,17 @@ class PinnedGateway:
         token: str,
         serial: str,
         before_headers: Callable[[], None],
-    ) -> tuple[SiteLimit, bool]:
+    ) -> tuple[SiteLimit | None, bool]:
         data = await self.read_json(_SETTINGS_PATH, token, before_headers)
         if data["filename"] != _SETTINGS_FILE or data.get("err"):
             raise ValueError
+        # Some gateways authenticate successfully but expose only file metadata.
+        if (
+            data.get("version") == "00.00.01"
+            and set(data) == {"filename", "version", "date"}
+            and isinstance(data["date"], str)
+        ):
+            return None, False
         writable = (
             data.get("version") == _WRITABLE_VERSION
             and set(data) == {"filename", "version", "date", "dynamic_pel_settings"}

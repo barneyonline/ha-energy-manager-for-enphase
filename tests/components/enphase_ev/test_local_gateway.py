@@ -47,6 +47,11 @@ SERIAL = "123456789012"
 PIN = "ab" * 32
 CLOUD = SiteLimit(SERIAL, True, True, 0.0, 0.0)
 INFO = f"<envoy><device><sn>{SERIAL}</sn></device></envoy>".encode()
+METADATA_ONLY = {
+    "filename": "site_settings",
+    "version": "00.00.01",
+    "date": "2018-04-11 16:40:45 UTC",
+}
 BODY = {
     "filename": "site_settings",
     "dynamic_pel_settings": {
@@ -2015,7 +2020,7 @@ class _MonitorClock:
 
 
 @pytest.fixture
-async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
+async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter, request):
     """Pause at each poll or cooldown until the test advances the reader."""
     from custom_components.enphase_ev.live_status import LiveStatusRuntime
     from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
@@ -2038,7 +2043,7 @@ async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
     http.side_effect = [
         response(INFO),
         response(owner()),
-        response(json.dumps(BODY)),
+        response(json.dumps(getattr(request, "param", BODY))),
         response(meters),
         response(sample),
     ]
@@ -2102,6 +2107,42 @@ async def iq_gateway_power_monitor(hass, http, iq_gateway_production_meter):
             assert set(call.kwargs["headers"]) == {"Authorization"}
 
 
+@pytest.mark.parametrize("iq_gateway_power_monitor", [METADATA_ONLY], indirect=True)
+async def test_metadata_only_power_without_export_control(
+    iq_gateway_power_monitor, http
+):
+    monitor = iq_gateway_power_monitor
+    gateway = monitor.gateway
+    assert monitor.display.source == "local_gateway"
+    assert gateway.attributes() == {"local_gateway": {"status": "metadata_only"}}
+    assert gateway.last_reading is None
+    assert not gateway.synchronized
+    assert not gateway._writable
+    http.side_effect = [response(INFO), response(json.dumps(METADATA_ONLY))]
+    with pytest.raises(ValueError):
+        await gateway.prepare(http.client)
+    assert http.call_count == 7
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        dict(METADATA_ONLY, version="unknown"),
+        dict(METADATA_ONLY, date=None),
+        dict(METADATA_ONLY, unexpected=True),
+    ],
+)
+async def test_unknown_settings_do_not_start_monitors(hass, http, data):
+    gateway = LocalGateway(PIN)
+    http.side_effect = [response(INFO), response(owner()), response(json.dumps(data))]
+    with patch.object(gateway, "_start_monitors") as start:
+        gateway.observe(_gateway_coordinator(hass, http.client), CLOUD, Mock())
+        await gateway._task
+        start.assert_not_called()
+    assert gateway.diagnostics()["last_failure"]["stage"] == "settings"
+    gateway.clear()
+
+
 @pytest.mark.parametrize(
     "reason",
     [
@@ -2151,19 +2192,34 @@ async def test_gateway_power_stops(iq_gateway_power_monitor, http, reason):
     assert monitor.seen == ["local_gateway", "polling"]
 
 
-async def test_iq_gateway_restart_rejects_frozen_meter(iq_gateway_power_monitor, http):
+@pytest.mark.parametrize("lead", [None, 20, 31])
+async def test_iq_gateway_restart_rejects_frozen_meter(
+    iq_gateway_power_monitor, http, monkeypatch, lead
+):
     monitor = iq_gateway_power_monitor
     gateway = monitor.gateway
+    now = int(time.time())
+    clock = Mock(wraps=time)
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.api_client.local_power.time", clock
+    )
+    clock.time.return_value = now
+    frozen = monitor.sample
+    if lead is not None:
+        frozen = json.dumps([dict(eid=1, timestamp=now + lead, activePower=999)])
+        http.side_effect = [response(frozen)]
+        assert await monitor.advance() == 30
     monitor.coord.runtime_active = False
     await monitor.resume_until_stopped()
     assert monitor.seen == ["local_gateway", "polling"]
     monitor.coord.runtime_active = True
+    clock.time.return_value = now + 30
     http.side_effect = [
         response(INFO),
         response(json.dumps(BODY)),
         response(monitor.meters),
-        response(monitor.sample),
-        response(monitor.fresh),
+        response(frozen),
+        response(json.dumps([dict(eid=1, timestamp=now + 32, activePower=810)])),
     ]
     gateway._next = 0
     gateway.observe(monitor.coord, CLOUD, Mock())
@@ -2171,6 +2227,7 @@ async def test_iq_gateway_restart_rejects_frozen_meter(iq_gateway_power_monitor,
     assert await asyncio.wait_for(monitor.intervals.get(), 2) == 30
     assert monitor.display.source == "polling"
     assert await monitor.advance() == 30
+    assert monitor.display.snapshot.solar_w == 810
     assert monitor.seen == ["local_gateway", "polling", "local_gateway"]
 
 
@@ -4064,7 +4121,9 @@ def single_gateway_inventory():
     }
 
 
+@pytest.mark.parametrize("settings", [BODY, METADATA_ONLY])
 async def test_offline_bootstrap_and_reconciliation(
+    settings,
     single_gateway_inventory,
     hass,
     http,
@@ -4132,7 +4191,7 @@ async def test_offline_bootstrap_and_reconciliation(
     coord.last_update_success = False
     http.side_effect = [
         response(INFO),
-        response(json.dumps(BODY)),
+        response(json.dumps(settings)),
         response(json.dumps([iq_gateway_production_meter])),
         response(
             json.dumps([dict(eid=1, timestamp=int(time.time()), activePower=812.3)])
@@ -4172,17 +4231,25 @@ async def test_offline_bootstrap_and_reconciliation(
         display.gateway_health.publish(None)
         coord._devices_inventory_ready = True
         coord.inventory_runtime._set_type_device_buckets(bucket, ["envoy"])
-        http.side_effect = [response(INFO), response(json.dumps(BODY))]
         gateway._failures = 1
         gateway._next = time.monotonic() + 60
         gateway.observe(coord, CLOUD, Mock())
         assert gateway._task is None
         gateway._failures = 0
         gateway.monitor_only = True
+        if settings == METADATA_ONLY:
+            http.side_effect = [TimeoutError()]
+            gateway.observe(coord, CLOUD, Mock())
+            await gateway._task
+            assert not runtime.monitor_only
+            assert gateway.settings_missing
+            gateway._next = 0
+        http.side_effect = [response(INFO), response(json.dumps(BODY))]
         gateway.observe(coord, CLOUD, Mock())
         await gateway._task
         assert not runtime.monitor_only
         assert gateway.last_reading.watts == 0
+        assert not gateway.settings_missing
         task = gateway._power_task
         # A manual read can restore verification before the automatic retry.
         runtime._expire_display()

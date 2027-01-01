@@ -22,6 +22,7 @@ from xml.etree.ElementTree import ParseError
 from .api_client import local_gateway_surface as surface
 from .api_client.local_power import (
     AGGREGATE,
+    MeterClock,
     PowerInventory,
     PowerReader,
     local_power_match,
@@ -85,6 +86,7 @@ class GatewayStatus(StrEnum):
     MONITORING = "monitoring"
     UNAVAILABLE = "unavailable"
     CERTIFICATE_MISMATCH = "certificate_mismatch"
+    METADATA_ONLY = "metadata_only"
     MATCHED = "matched"
     DIFFERENT = "different"
 
@@ -157,7 +159,7 @@ class LocalGateway:
         self._power_success: int | None = None
         self._power_failure_stage: str | None = None
         self._meter_gateway: str | None = None
-        self._meter_timestamp = 0.0
+        self._meter_clock = MeterClock()
         self._owner = surface.OwnerCredential()
         self._scope: GatewayScope | None = None
         self._next = 0.0
@@ -166,6 +168,7 @@ class LocalGateway:
         self._retiring: set[asyncio.Task[None]] = set()
         self._result: dict[str, object] = {}
         self._cloud: SiteLimit | None = None
+        self.settings_missing = False
         self._writable = False
         self.last_reading: SiteLimit | None = None
         self.last_success = 0.0
@@ -334,7 +337,16 @@ class LocalGateway:
         self.last_reading = None
         return {"status": status}
 
+    def _record_metadata_only(self) -> None:
+        """Authenticated metadata proves access but supplies no write baseline."""
+        self.settings_missing = True
+        self._writable = False
+        self._failures = 0
+        self.last_reading = None
+        self._result = {"status": GatewayStatus.METADATA_ONLY}
+
     def _success(self, actual: SiteLimit, cloud: SiteLimit) -> None:
+        self.settings_missing = False
         self._failures = 0
         observed_at = time.time()
         previous = self.last_reading
@@ -409,6 +421,7 @@ class LocalGateway:
             self._write_status = None
         self.monitor_only = False
         self._scope = None
+        self.settings_missing = False
         self._result = {}
         self._cloud = None
         self.last_reading = None
@@ -568,7 +581,8 @@ class LocalGateway:
         try:
             if self._fingerprint is None:
                 await self._pair(coordinator, scope)
-            if self.monitor_only:
+            owner_only = self.monitor_only
+            if owner_only:
                 await self._authenticate_monitor(coordinator, scope)
                 local = None
             else:
@@ -576,11 +590,14 @@ class LocalGateway:
         except Exception as err:
             self._result = self._failure(err)
         else:
-            if local is not None:
+            if not owner_only:
                 cloud = self._cloud
                 if self._scope != scope or cloud is None:
                     return
-                self._success(local, cloud)
+                if local is None:
+                    self._record_metadata_only()
+                else:
+                    self._success(local, cloud)
                 self._start_monitors(coordinator, scope)
                 if (
                     self.cache
@@ -651,7 +668,7 @@ class LocalGateway:
         try:
             check()
             async with self._verified_gateway(coord.client, scope.serial) as gateway:
-                await self._settings(gateway, scope.serial, check)
+                settings = await self._settings(gateway, scope.serial, check)
                 check()
         except asyncio.CancelledError:
             self.clear(preserve_schedule=True)
@@ -667,6 +684,8 @@ class LocalGateway:
         ):
             self.clear(preserve_schedule=True)
             return False
+        if settings is None:
+            self._record_metadata_only()
         self._writable = False
         self._start_monitors(coord, scope)
         return True
@@ -1270,12 +1289,10 @@ class LocalGateway:
         """Sample independently of control, without minting or replaying requests."""
         client = coordinator.client
         # A renewed owner token must not make a frozen meter reading fresh.
-        reader = PowerReader(
-            gateway=scope.serial,
-            last_timestamp=(
-                self._meter_timestamp if self._meter_gateway == scope.serial else 0.0
-            ),
-        )
+        if self._meter_gateway != scope.serial:
+            self._meter_gateway = scope.serial
+            self._meter_clock = MeterClock()
+        reader = PowerReader(gateway=scope.serial, clock=self._meter_clock)
 
         def current() -> bool:
             return self._monitor_current(
@@ -1421,8 +1438,6 @@ class LocalGateway:
                     )
                     display.set_local_power(scope.serial, None, meter_fault.meters)
                 elif frame is not None:
-                    self._meter_gateway = scope.serial
-                    self._meter_timestamp = reader.last_timestamp
                     self._power_failure_stage = None
                     self._power_status = "active"
                     self._power_success = int(frame.received_at.timestamp())
@@ -1464,7 +1479,7 @@ class LocalGateway:
             self._firmware = firmware
             self._firmware_until = firmware_until
 
-    async def read(self, serial: str, client: EnphaseEVClient) -> SiteLimit:
+    async def read(self, serial: str, client: EnphaseEVClient) -> SiteLimit | None:
         """Verify the pinned gateway identity before acquiring access and reading settings."""
         if (
             self._fingerprint is None
@@ -1564,7 +1579,7 @@ class LocalGateway:
         gateway: surface.PinnedGateway,
         serial: str,
         require_current: Callable[[], None],
-    ) -> SiteLimit:
+    ) -> SiteLimit | None:
         self._stage = "settings"
         owner = self._owner
 
@@ -1611,6 +1626,14 @@ class LocalGateway:
             if not self._matches_scope(actual, client):
                 raise ValueError
 
+    async def _read_limit(self, serial: str, client: EnphaseEVClient) -> SiteLimit:
+        """Require real settings for both write preflight and confirmation."""
+        actual = await self.read(serial, client)
+        if actual is None:
+            self._record_metadata_only()
+            raise GatewayConflict
+        return actual
+
     async def prepare(
         self, client: EnphaseEVClient, *, confirmed: SiteLimit | None = None
     ) -> SiteLimit:
@@ -1620,7 +1643,7 @@ class LocalGateway:
         cloud = self._cloud
         if cloud is None or not self._matches_scope(cloud, client):
             raise ValueError
-        actual = await self.read(cloud.serial, client)
+        actual = await self._read_limit(cloud.serial, client)
         await self._record_foreground(actual, cloud, client)
         if not self._writable or (
             actual != confirmed
@@ -1713,7 +1736,7 @@ class LocalGateway:
             raise ValueError
         if accepted and time.monotonic() < self._device_after:
             return LocalWriteResult.DEFERRED
-        actual = await self.read(baseline.serial, client)
+        actual = await self._read_limit(baseline.serial, client)
         if actual.same_active_settings(baseline) and self._matches_scope(
             baseline, client
         ):
@@ -1721,7 +1744,7 @@ class LocalGateway:
             await asyncio.sleep(1)
             if not self._matches_scope(baseline, client):
                 raise ValueError
-            actual = await self.read(baseline.serial, client)
+            actual = await self._read_limit(baseline.serial, client)
         cloud = self._cloud
         if cloud is None or not self._matches_scope(actual, client):
             raise ValueError

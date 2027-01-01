@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -124,6 +125,59 @@ class _CachedCharge:
     roster: frozenset[str] = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class _LeadingSample:
+    epoch: object
+    timestamp: float
+    poll_started: float
+
+
+@dataclass(slots=True)
+class MeterClock:
+    """Remember frozen readings across reader restarts on one gateway."""
+
+    last_timestamp: float = 0
+    _leading: _LeadingSample | None = None
+    # Keep several minutes of distinct outliers even at the 5s live cadence.
+    _rejected_future: deque[float] = field(default_factory=lambda: deque(maxlen=64))
+
+    def observe_timestamp(
+        self, stamp: float, poll_started: float, epoch: object, *, roster_changed: bool
+    ) -> bool:
+        """Require corroboration when the gateway clock leads by more than 5s."""
+        age = time.time() - stamp
+        if age < -30:
+            # Remember the exact outlier without advancing the accepted timestamp.
+            if stamp not in self._rejected_future:
+                self._rejected_future.append(stamp)
+            raise ValueError
+        if stamp < self.last_timestamp or age > 60:
+            raise ValueError
+        if stamp == self.last_timestamp:
+            if roster_changed:
+                raise ValueError
+            return False
+        previous = self._leading
+        if stamp in self._rejected_future or (
+            previous is not None and stamp <= previous.timestamp
+        ):
+            # A frozen candidate must not become fresh as the host catches up.
+            return False
+        if age >= -5:
+            self._leading = None
+            return True
+        self._leading = _LeadingSample(epoch, stamp, poll_started)
+        if previous is None:
+            return False
+        elapsed = poll_started - previous.poll_started
+        advance = stamp - previous.timestamp
+        return (
+            previous.epoch is epoch
+            and 0 < elapsed <= 60
+            and abs(advance - elapsed) <= 5
+        )
+
+
 @dataclass(slots=True)
 class PowerReader:
     """One cache per authenticated gateway. Never combine different meter epochs."""
@@ -133,7 +187,7 @@ class PowerReader:
     rediscover_at: float = 0
     battery_inventory: BatteryInventory = field(default_factory=BatteryInventory)
     charge: _CachedCharge | None = None
-    last_timestamp: float = 0
+    clock: MeterClock = field(default_factory=MeterClock)
     stage: str = "inventory"
     # Shared by consecutive samples from the same meter and battery roster.
     epoch: object = field(default_factory=object)
@@ -234,10 +288,6 @@ class PowerReader:
             production = rows[self.meters["production"].eid]
             net = rows[self.meters["consumption"].eid] if needs_grid else {}
             stamp = stamps.pop()
-            self.stage = "meter_timestamp"
-            # Gateway clocks may lag HA. Require recent AND advancing measurements.
-            if stamp < self.last_timestamp or not -5 <= time.time() - stamp <= 60:
-                raise ValueError
             self.stage = "meter_power"
             samples = tuple(
                 m.with_reading(rows[m.eid], stamp) for m in self.meters.values()
@@ -255,9 +305,10 @@ class PowerReader:
 
             solar = watts("production")
             grid = watts("consumption") if needs_grid else None
-            if stamp == self.last_timestamp:
-                if roster_changed:
-                    raise ValueError
+            self.stage = "meter_timestamp"
+            if not self.clock.observe_timestamp(
+                stamp, now, self.epoch, roster_changed=roster_changed
+            ):
                 return None
             self.stage = "power_balance"
             home = None
@@ -281,7 +332,7 @@ class PowerReader:
                 self.charge.energy,
             )
         self.meter_samples = samples
-        self.last_timestamp = stamp
+        self.clock.last_timestamp = stamp
         return LiveStatusFrame(
             solar,
             home,

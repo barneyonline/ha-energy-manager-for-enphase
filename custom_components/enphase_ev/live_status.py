@@ -149,6 +149,7 @@ class LiveStatusRuntime:
         self._observed_battery_charge = False
         self._observed_grid_import = False
         self._task: asyncio.Task[None] | None = None
+        self._route_check: asyncio.TimerHandle | None = None
         self._expiry: asyncio.TimerHandle | None = None
         self._display_update: asyncio.TimerHandle | None = None
         self._pending_frame: LiveStatusFrame | None = None
@@ -757,6 +758,25 @@ class LiveStatusRuntime:
                 self._task.cancel()
             self._end_session(reason)
 
+    def schedule_route_check(
+        self, deadline: float | None, read_route: Callable[[], str | None]
+    ) -> None:
+        """Bound the session independently of MQTT frame freshness."""
+        if self._route_check is not None:
+            if self._route_check.when() == deadline:
+                return
+            self._route_check.cancel()
+            self._route_check = None
+        if deadline is None:
+            return
+
+        def recheck() -> None:
+            self._route_check = None
+            # Re-read cached evidence without priming scheduled sampling.
+            self._invalidate_overlays(read_route(), "gateway_changed")
+
+        self._route_check = asyncio.get_running_loop().call_at(deadline, recheck)
+
     def sync_gateway(self, read_gateway: Callable[[], str | None]) -> None:
         """Discard readings from a gateway that is no longer selected."""
         self.backup.sync_identity(read_gateway)
@@ -1154,6 +1174,11 @@ class LiveStatusRuntime:
         )
         return self.report()
 
+    async def async_wait_for_route_cleanup(self) -> None:
+        """Wait for an invalidated stream without stopping a current session."""
+        if self._status == "gateway_changed":
+            await self.async_stop()
+
     async def async_stop(self) -> None:
         """Restore polling immediately and wait for MQTT cleanup."""
         task = self._task
@@ -1220,6 +1245,9 @@ class LiveStatusRuntime:
         self._session += 1
         self._frame_observers.clear()
         self._session_gateway = None
+        if self._route_check is not None:
+            self._route_check.cancel()
+            self._route_check = None
         self._status = status
         live_power = self.live_power_active
         source = self.source

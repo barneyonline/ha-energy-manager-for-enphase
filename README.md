@@ -25,7 +25,7 @@
 ## Key features
 
 - **Energy monitoring:** Solar, grid, battery and site telemetry, Energy Dashboard support, and optional per-microinverter sensors.
-- **EV charging:** Charge modes, current limits, charging status, session history and automatic phase switching on supported three-phase chargers.
+- **EV charging:** Charge modes, current limits, charging status, session history and automatic phase switching on supported three-phase chargers. See the [automation examples](docs/ev-charger-automations.md).
 - **Battery controls:** Profiles, [battery reserve with local confirmation](docs/architecture.md#local-battery-reserve), grid charging, schedules, supported PowerMatch controls and experimental [local IQ Battery control](docs/architecture.md#local-iq-battery-control).
 - **System controls:** Editable tariffs, supported export limits with optional [local gateway control](docs/architecture.md#local-gateway-export-control), Storm Guard and installer grid controls.
 - **Heat-pump monitoring:** Status, SG-Ready mode and energy usage.

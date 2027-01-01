@@ -20,6 +20,9 @@ from .const import (
     MIN_SLOW_POLL_INTERVAL,
 )
 
+# Time for one scheduled renewal to finish after its poll starts.
+RENEWAL_LATENCY_S = 30.0
+
 if TYPE_CHECKING:  # pragma: no cover
     from .coordinator import EnphaseCoordinator
     from .state_models import AIGridControl
@@ -182,6 +185,14 @@ def monotonic_deadline_to_utc_iso(target_mono: float) -> str | None:
         return None
     delta_seconds = target_mono - now_mono
     return iso_or_none(dt_util.utcnow() + timedelta(seconds=delta_seconds))
+
+
+def renewal_display_deadline(
+    deadline: float, interval: timedelta | None, ttl: float
+) -> float:
+    """Bound display of an expired cache to the next poll and its latency."""
+    poll_s = interval.total_seconds() if interval is not None else 0.0
+    return deadline + min(poll_s, ttl) + RENEWAL_LATENCY_S
 
 
 def inventory_type_available(coord: object, type_key: str) -> bool:
