@@ -2185,6 +2185,10 @@ async def test_gateway_power_stops(iq_gateway_power_monitor, http, reason):
         monitor.display.configure_fields(frozenset({"solar_w", "grid_w", "home_w"}))
     await monitor.resume_until_stopped()
     assert http.call_count == (6 if reason == "denied" else 5)
+    if reason not in ("expired", "denied"):
+        assert gateway.diagnostics()["power_failure_stage"] == (
+            "session_retired" if reason == "stopped" else "inventory"
+        )
     assert monitor.seen == ["local_gateway", "polling"]
 
 
@@ -2820,6 +2824,7 @@ async def test_window_automatic_release(timed_battery, mode, target, end):
     ]
     session.post.return_value = response(json.dumps({"acb_debug_mode": mode}))
     await control.start_timed_override(mode, 1, target)
+    assert control.charge_block_reason == "timed_override_pending"
     assert control._timer
     await control._monitor()
     assert session.post.call_count == 1
@@ -5015,3 +5020,175 @@ async def test_activation_recovers_during_owner_discovery(hass, http, config_ent
     finally:
         gateway.clear()
         await gateway.drain()
+
+
+async def test_local_import_without_cloud_grid_mode(local_controls):
+    from homeassistant.exceptions import HomeAssistantError
+
+    control, session, profile, switch = local_controls
+    coord = control.coord
+    coord._battery_grid_mode = None
+    coord.battery_runtime.grid_mode_verified_at = None
+    assert control.charge_block_reason == "scheduler_mode_unavailable"
+    session.get.side_effect = [
+        scheduler(),
+        scheduler(),
+        scheduler(),
+        scheduler(**{"Charge From Grid Allowed": False}),
+        scheduler(),
+        scheduler(),
+        scheduler(2),
+    ]
+    await control.refresh()
+    assert control.charge_block_reason == "settings_unavailable"
+    coord.export_limit_runtime._local = control.gateway
+    diagnostics = coord.export_limit_runtime.diagnostics()["local_health"]
+    assert diagnostics["grid_charge_block_reason"] == "settings_unavailable"
+    assert all(
+        secret not in str(diagnostics)
+        for secret in (PIN, SERIAL, control.gateway._owner.token)
+    )
+    with patch.object(
+        coord.client,
+        "battery_settings_details",
+        new=AsyncMock(
+            side_effect=[
+                {"data": {"profile": "self-consumption", "chargeFromGrid": True}},
+                {"data": {"profile": "self-consumption"}},
+                {"data": {"profile": "self-consumption", "chargeFromGrid": True}},
+            ]
+        ),
+    ):
+        assert await coord.battery_runtime.async_refresh_battery_settings(force=True)
+        assert switch.available
+        with patch.object(
+            coord,
+            "endpoint_family_last_success_utc",
+            return_value=datetime.now(UTC) - timedelta(days=1),
+        ):
+            assert not switch.available
+        assert await coord.battery_runtime.async_refresh_battery_settings(force=True)
+        assert coord.battery_charge_from_grid_enabled is True
+        assert control.charge_block_reason == "cloud_charging_unconfirmed"
+        assert not switch.available
+        with pytest.raises(HomeAssistantError):
+            await switch.async_turn_on()
+        session.post.assert_not_called()
+        await control.refresh()
+        assert await coord.battery_runtime.async_refresh_battery_settings(force=True)
+        assert control.charge_block_reason is None
+        assert switch.available and "Local · Charge from grid" in profile.options
+        assert "Local · Discharge to grid" not in profile.options
+        coord._battery_hide_charge_from_grid = True
+        assert control.charge_block_reason == "cloud_control_restricted"
+        coord._battery_hide_charge_from_grid = False
+        coord._battery_grid_mode = "ExportOnly"
+        assert control.charge_block_reason == "import_unverified"
+        coord._battery_grid_mode = None
+        with pytest.raises(HomeAssistantError):
+            await switch.async_turn_on()
+        session.post.assert_not_called()
+        assert control.charge_block_reason == "gateway_permission_unverified"
+        await control.refresh()
+        session.post.return_value = response('{"acb_debug_mode":2}')
+        await switch.async_turn_on()
+        assert switch.is_on
+        session.post.assert_called_once()
+    control.gateway.monitor_only = True
+    assert control.charge_block_reason == "monitor_only"
+
+
+@pytest.mark.parametrize("stage", ["session_open", "meter_readings"])
+async def test_local_power_failure_stage(iq_gateway_power_monitor, http, stage):
+    monitor = iq_gateway_power_monitor
+    http.side_effect = [response("[]")]
+    if stage == "session_open":
+        with patch.object(monitor.coord.client, "gateway_session", side_effect=OSError):
+            await monitor.advance()
+    else:
+        await monitor.advance()
+    health = monitor.gateway.diagnostics()
+    assert health["power_failure_stage"] == stage
+    assert health["live_power"]["source"] == "polling"
+    await _assert_iq_gateway_recovery(monitor, http)
+    assert monitor.gateway.diagnostics()["power_failure_stage"] is None
+
+
+@pytest.mark.parametrize("cooldown", [True, False])
+async def test_scheduler_charge_reuses_battery_flags(
+    iq_gateway_power_monitor, http, cooldown
+):
+    monitor = iq_gateway_power_monitor
+    replies = _enphase_battery_responses(monitor)
+    if cooldown:
+        monitor.gateway._access_retry["battery_flags"] = time.monotonic() + 60
+    http.side_effect = [
+        response(status=404),
+        scheduler(agg_soc=29),
+        *replies[1:],
+        response("{}"),
+        response("{}"),
+    ]
+    assert await monitor.advance() == 30
+    requests = [
+        call.args[0]
+        for call in http.call_args_list
+        if call.args[0].endswith("/ivp/sc/sched")
+    ]
+    if cooldown:
+        assert not requests
+        assert (
+            monitor.gateway.diagnostics()["power_failure_stage"] == "scheduler_charge"
+        )
+        assert not monitor.display.has_local_power
+    else:
+        assert len(requests) == 1
+        assert monitor.display.snapshot.battery_charge_pct == 29
+        assert monitor.display.snapshot.gateway_batteries is not None
+
+
+async def test_gateway_live_health_excludes_frame_details(
+    hass, iq_gateway_power_monitor
+):
+    from custom_components.enphase_ev.api_models import LiveStatusFrameRejection
+
+    monitor = iq_gateway_power_monitor
+    display = monitor.display
+    frame = display.snapshot
+    ready = asyncio.Event()
+
+    async def stream(serial, receive, _ended, _deadline):
+        receive(frame)
+        receive(LiveStatusFrameRejection(datetime.now(UTC), (serial,)))
+        receive(LiveStatusFrameRejection(datetime.now(UTC)))
+        ready.set()
+        await asyncio.Event().wait()
+
+    assert display.start_live_power(hass, stream, SERIAL)
+    try:
+        await asyncio.wait_for(ready.wait(), 2)
+        health = monitor.gateway.diagnostics()
+        assert health["live_power"] == {
+            "status": "displaying",
+            "source": "local_gateway",
+            "complete_mqtt_frames": 1,
+            "rejected_mqtt_frames": 2,
+        }
+        assert _redact_diagnostics_payload(health)["live_power"] == health["live_power"]
+        assert all(
+            secret not in str(health)
+            for secret in (SERIAL, PIN, monitor.gateway._owner.token)
+        )
+    finally:
+        await display.async_stop()
+
+
+async def test_superseded_reader_preserves_active_gateway_health(
+    iq_gateway_power_monitor,
+):
+    monitor = iq_gateway_power_monitor
+    gateway = monitor.gateway
+    old_scope = gateway._scope._replace(revision=gateway._scope.revision + 1)
+    await gateway._monitor_power(monitor.coord, old_scope, monitor.display)
+    assert gateway.diagnostics()["power_failure_stage"] is None
+    assert gateway.diagnostics()["power_status"] == "active"

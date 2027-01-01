@@ -474,12 +474,20 @@ all saved schedules. The gateway tariff can report Self-Consumption while
 Enlighten runs AI Optimisation, and its derived schedule can contain a
 different reserve. Neither value replaces the saved settings.
 
+Manual overrides use the scheduler modes advertised by the paired gateway.
+They can work without an IQ System Controller. Timed overrides still require
+an on-grid controller reading.
+
 A locked AI control in Enlighten prevents editing the saved setting. You can
 still request a local charge if the site allows import, Enlighten already
 permits grid charging and the gateway confirms permission immediately before
-the command. Local discharge to grid requires export permission. Both grid
-overrides require fresh grid permissions and a successful settings read. Storm alerts
-and system tasks block new overrides. You can still release an override.
+the command. Local discharge to grid requires export permission. Some sites
+omit `batteryGridMode` or return null. If no grid mode has ever been verified
+in the current session, local charging requires a recent settings response
+that explicitly enables `chargeFromGrid`, an eligible control and permission
+from the scheduler. This exception applies only to import. A denied, unknown
+or stale reported mode still blocks the request. Storm alerts and system
+tasks block new overrides. You can still release an override.
 
 | Existing control | Behaviour with local battery control enabled |
 | --- | --- |
@@ -723,10 +731,18 @@ an owner token or wakes a cloud poll.
   from the same meter epoch within 60 seconds. Their timestamps must advance
   within 5 seconds of elapsed monotonic time. A repeated reading cannot
   qualify just because the host clock catches up.
+  If a three-phase meter omits aggregate power, sum only three validated
+  channels with unique IDs and the same timestamp. An invalid aggregate or
+  incomplete phase set fails the sample.
 - On battery sites require a complete, unique match to the known battery roster in
   `/ivp/ensemble/power`. Sum signed milliwatts and convert to watts. Read
   `agg_soc` from `/ivp/ensemble/secctrl` on the first sample after its 30-second
-  cache expires or the battery roster changes. Household watts equal
+  cache expires or the battery roster changes. If the endpoint returns 404
+  or omits aggregate charge, try `agg_soc` from a read-only scheduler request.
+  The reader shares this request with the battery flag check and respects its
+  access cooldown. The fallback supplies charge percentage only. When provided,
+  the reported battery count must match the current roster. The battery power response can use
+  either `devices:` or `devices` for its complete roster. Household watts equal
   solar plus signed grid (import positive) and battery (discharge positive).
   On sites with a known generator or legacy AC Battery, skip local sampling
   when household power is required because the balance omits those devices.
@@ -765,12 +781,14 @@ independently of local measurements. Failed or expired reads restore cloud diagn
 `reactive_power_var` and `power_factor`. The gateway may report three slots
 with only one configured phase. Require the configured number of distinct
 channels at the meter timestamp. The 80–400 V and 40–70 Hz filters exclude
-unwired inputs and implausible readings. These are display filters only.
+unwired inputs and implausible readings.
 Power factor stays unknown for zero apparent power, a sign mismatch, an
 out-of-range value or a difference over 0.05 from channel watts divided by VA.
 Measurements can differ from aggregate readings during load changes.
-Channel readings never feed site power or energy calculations. Channel attributes are
-excluded from recorder history.
+Only when a three-phase meter omits aggregate active power can three
+validated channels supply site watts and contribute to the household
+consumption estimate. Solar production, grid import and grid export energy
+still use the meter counters. Channel attributes stay out of recorder history.
 
 #### Local IQ Battery telemetry
 
@@ -846,8 +864,31 @@ sensor keeps up to 360 pending increments, combining older ones during long
 outages. Confirmed lifetime resets clear this history.
 The gateway never receives a write for energy monitoring.
 
-Diagnostics under export limit local health include `power_status` and
-`power_last_success` (Unix seconds). Disabling local access stops sampling and
+#### Local power diagnostics
+
+In the downloaded integration diagnostics, check
+`coordinator.export_limit.local_health`. This section is available with
+local access even when export writes are disabled.
+
+- `grid_charge_block_reason` shows why local charging is blocked. For example,
+  `settings_unavailable` means missing, failed or stale cloud settings and
+  `gateway_permission_unverified` means the gateway did not confirm permission.
+  `timed_override_pending` means an existing timer or pending cleanup blocks
+  new overrides. An active manual mode can also disable the switch until
+  released through **System Profile**.
+- `power_status` and `power_last_success` (Unix seconds) show reading health.
+  `power_failure_stage` identifies the last failed step, such as meter
+  discovery, battery power, scheduler charge, meter timestamp or power balance.
+  An `inventory` failure can occur before the first request if the gateway
+  is ambiguous or the available meters cannot cover the site's equipment.
+  A successful new sample clears the failure stage.
+- `live_power` reports session status, display source and complete and rejected
+  MQTT frame counts while the local display is attached. A silent MQTT stream
+  can reach the 25-second startup timeout while local samples are arriving.
+  Fresh power from the selected gateway keeps the session active without
+  extending expired MQTT data or the provider's session limit.
+
+Disabling local access stops sampling and
 forgets the pairing without sending any change to the gateway.
 
 ### Local battery reserve
