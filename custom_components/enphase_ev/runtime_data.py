@@ -165,6 +165,7 @@ class EnphaseRuntimeData:
         """Renew an expired proof before a command uses the displayed source."""
         if self.live_power_serial() is None and self.displayed_live_power_route()[1]:
             await self.coordinator.inventory_runtime._async_refresh_devices_inventory()
+            self.sync_live_status_gateway()
 
     def standalone_live_capability(self) -> bool | None:
         """Return confirmed support, confirmed absence, or unknown topology.

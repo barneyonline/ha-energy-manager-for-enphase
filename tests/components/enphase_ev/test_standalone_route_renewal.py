@@ -225,3 +225,63 @@ async def test_session_route_timer_tracks_inventory_and_stop(hass, site, failed)
         await live.async_stop()
     assert renewed.cancelled()
     assert live._route_check is None
+
+
+def test_standalone_start_requires_ready_sensors(hass, coordinator_factory):
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    runtime = EnphaseRuntimeData(coord)
+    assert runtime.live_power_serial() == RANDOM_SERIAL
+    assert not runtime.start_live_power(hass)
+    assert runtime.live_status._route_check is None
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "unconfirmed", "renewed"])
+async def test_turn_on_rechecks_running_session(hass, site, monkeypatch, outcome):
+    frames = asyncio.get_running_loop().create_future()
+
+    async def stream(client, serial, receive, *args, **kwargs):
+        frames.set_result(receive)
+        await asyncio.Future()
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.runtime_data.stream_standalone_evse", stream
+    )
+    client = site.coordinator.client
+    client.devices_inventory = AsyncMock(
+        side_effect=TimeoutError if outcome == "timeout" else None,
+        return_value={
+            "result": [{"type": "envoy", "devices": []}] if outcome == "renewed" else []
+        },
+    )
+    switch = LivePowerSwitch(site)
+    switch.hass = hass
+    live = site.live_status
+    try:
+        await switch.async_turn_on()
+        receive = await asyncio.wait_for(frames, 1)
+        _expire(site, 5)
+        site.sync_live_status_gateway()
+        receive(LiveStatusFrame(None, None, 123, None, None, datetime.now(UTC)))
+        assert live.snapshot.grid_w == 123
+        assert switch.available
+        if outcome == "renewed":
+            await switch.async_turn_on()
+            assert live.live_power_active
+            assert live.snapshot.grid_w == 123
+        else:
+            with pytest.raises(ServiceValidationError):
+                await switch.async_turn_on()
+            assert not live.live_power_active
+            assert live._route_check is None
+        client.devices_inventory.assert_awaited_once()
+        # Advance past the display throttle, well within the grace period.
+        clock = time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: clock() + 2)
+        receive(LiveStatusFrame(None, None, 456, None, None, datetime.now(UTC)))
+        if outcome == "renewed":
+            assert live.snapshot.grid_w == 456
+        else:
+            assert live.snapshot is None
+    finally:
+        await live.async_stop()
