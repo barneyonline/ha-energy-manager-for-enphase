@@ -240,6 +240,19 @@ spreads the increase over the observed delay, including when averaging is on.
 This is an estimate of past usage. The meters cannot show exactly when the
 power was used during the delay.
 
+### Local battery overrides
+
+Enable **Local gateway access** and **Local battery control (experimental)**
+under **Configure → Features → Advanced Features**. Supported gateways can
+offer manual modes in **System Profile** without an IQ System Controller.
+Select **Local · Release override** to return to the saved Enphase profile.
+
+Review automations before enabling this option. **Charge Battery From Grid**
+now starts or releases an immediate charging override. If Enlighten omits
+the grid mode, local charging still requires fresh settings, grid charging
+enabled in Enlighten and explicit gateway permission. An import restriction
+blocks charging. [See permissions and troubleshooting](docs/architecture.md#local-iq-battery-control).
+
 ### Timed battery overrides
 
 Use [Start timed battery override](docs/architecture.md#timed-battery-overrides-and-charge-targets)
@@ -444,7 +457,10 @@ Power. Sites without batteries also show Consumption Power and Grid Power
 when those meters are available. Battery sites require all five readings,
 including Battery Power and Battery Overall Charge. Keep the corresponding
 sensors enabled. The switch turns itself off after up to 15 minutes or when
-the stream becomes unavailable.
+the session ends. If MQTT is silent, fresh readings from the same local
+gateway keep the session active. When neither source supplies fresh power,
+the switch turns off. For troubleshooting, see
+[local power diagnostics](docs/architecture.md#local-power-diagnostics).
 
 Turn on **Enable MQTT Readings** under **Configure → Polling** to update the
 site sensors from one MQTT frame at the active polling interval between live

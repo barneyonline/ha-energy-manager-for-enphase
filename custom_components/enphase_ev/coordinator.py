@@ -1368,9 +1368,7 @@ class EnphaseCoordinator(
         if isinstance(retry, dict):
             deadline = self._coerce_utc_datetime(retry.get("until"))
             if deadline is not None:
-                self.auth_refresh_runtime.restore_token_retry(
-                    deadline, pending=retry.get("pending") is True
-                )
+                self.auth_refresh_runtime.restore_token_retry(deadline, retry)
 
     def capture_reload_snapshot(self) -> ReloadSnapshot:
         """Capture detached discovery/telemetry before retiring this lifecycle."""
@@ -4119,7 +4117,13 @@ class EnphaseCoordinator(
         }
 
     def heatpump_runtime_diagnostics(self) -> dict[str, object]:
-        return self.heatpump_runtime.heatpump_runtime_diagnostics()
+        payload = self.heatpump_runtime.heatpump_runtime_diagnostics()
+        payload["session_renewal"] = self.vpp_runtime.session_renewal.diagnostics()
+        last_success = self._hems_auth_last_success_utc
+        payload["last_hems_success_utc"] = (
+            last_success.isoformat() if last_success else None
+        )
+        return payload
 
     def evse_diagnostics_payloads(self) -> dict[str, object]:
         """Return EVSE capability snapshots used by diagnostics."""
@@ -7294,6 +7298,11 @@ class EnphaseCoordinator(
     def hems_auth_backoff_ends_utc(self) -> datetime | None:
         """Return the shared HEMS retry deadline for diagnostics."""
         return getattr(self, "_hems_auth_backoff_ends_utc", None)
+
+    @property
+    def has_unresolved_hems_failure(self) -> bool:
+        """Clearing a pause alone does not establish HEMS recovery."""
+        return self.hems_auth_snapshot.count > 0
 
     @property
     def hems_auth_snapshot(self) -> HemsAuthSnapshot:

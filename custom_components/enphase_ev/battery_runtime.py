@@ -421,6 +421,7 @@ class BatteryRuntime:
         # Some denied reads (e.g. HTTP 403) do not trigger endpoint cooldown.
         self.settings_read_failed = False
         self.settings_fields_missing = False
+        self.settings_confirm_import_without_grid_mode = False
         self.schedules_read_failed = False
         self._reserve_reads_due: set[str] = set()
         self._settings_refresh_lock = asyncio.Lock()
@@ -7002,6 +7003,12 @@ class BatteryRuntime:
             BATTERY_SETTINGS_CACHE_TTL
             if self._locked_ai_profile or self.profile_readback_fast
             else BATTERY_IDLE_SETTINGS_TTL
+        )
+        # A partial settings response can refresh the family while retaining
+        # an old display value. Only the latest accepted read grants permission.
+        self.settings_confirm_import_without_grid_mode = (
+            data.get("batteryGridMode") is None
+            and coerce_binary_bool(data.get("chargeFromGrid")) is True
         )
         self.settings_read_failed = False
         self.settings_fields_missing = False

@@ -162,44 +162,74 @@ class LocalBattery:
         """Apply site permissions to temporary commands independently of cloud edits."""
         if mode == BatteryOverride.RELEASE:
             return True
+        return self._block_reason(mode, check_gateway=check_gateway) is None
+
+    def _block_reason(self, mode: int, *, check_gateway: bool = True) -> str | None:
+        """Explain the same permission decision used immediately before dispatch."""
         coord = self.coord
         if (
             not coord.battery_write_access_confirmed
             or coord.battery_has_encharge is False
-            or coord.storm_alert_active
-            or coord.battery_system_task
         ):
-            return False
+            return "battery_access"
+        if coord.storm_alert_active or coord.battery_system_task:
+            return "storm_or_system_task"
         if mode not in (
             BatteryOverride.CHARGE_FROM_GRID,
             BatteryOverride.DISCHARGE_TO_GRID,
         ):
-            return True
-        valid_until = deadline(coord.battery_grid_mode_verified_at)
-        if (
-            coord.battery_settings_read_failed
-            or valid_until is None
-            or expired(valid_until)
-        ):
-            return False
+            return None
+        if coord.battery_settings_read_failed:
+            return "settings_unavailable"
+        verified = deadline(coord.battery_grid_mode_verified_at)
         if mode == BatteryOverride.DISCHARGE_TO_GRID:
-            return coord.battery_discharge_to_grid_allowed is True
+            if (
+                verified is None
+                or expired(verified)
+                or coord.battery_discharge_to_grid_allowed is not True
+            ):
+                return "export_unverified"
+            return None
 
-        # AI can lock edits to the saved permission while still allowing charging.
+        # Some sites omit batteryGridMode entirely. Never substitute a local
+        # permission for a known restriction, stale mode or failed settings read.
+        if coord.battery_grid_mode is None and verified is None:
+            if coord.endpoint_family_last_success_utc("battery_settings") is None:
+                return "settings_unavailable"
+            if not coord.battery_runtime.settings_confirm_import_without_grid_mode:
+                return "cloud_charging_unconfirmed"
+        elif (
+            verified is None
+            or expired(verified)
+            or coord.battery_charge_from_grid_allowed is not True
+        ):
+            return "import_unverified"
+        if coord.battery_charge_from_grid_enabled is not True:
+            return "cloud_charging_disabled"
         ai_managed = (
             coord.battery_profile == "ai_optimisation"
             and coord.battery_cfg_control_show is True
         )
-        return (
-            (
-                not check_gateway
-                or self.state is not None
-                and self.state.charge_from_grid_allowed is True
-            )
-            and coord.battery_charge_from_grid_allowed is True
-            and coord.battery_charge_from_grid_enabled is True
-            and (ai_managed or coord.charge_from_grid_control_available)
-        )
+        if not (ai_managed or coord.charge_from_grid_control_available):
+            return "cloud_control_restricted"
+        if check_gateway and (
+            self.state is None or self.state.charge_from_grid_allowed is not True
+        ):
+            return "gateway_permission_unverified"
+        return None
+
+    @property
+    def charge_block_reason(self) -> str | None:
+        if not self.commands_available:
+            return "monitor_only"
+        if self._window or self._clear_pending:
+            return "timed_override_pending"
+        if (
+            self.state is None
+            or BatteryOverride.CHARGE_FROM_GRID not in self.state.supported
+        ):
+            return "scheduler_mode_unavailable"
+        return self._block_reason(BatteryOverride.CHARGE_FROM_GRID)
 
     def _authorize(self, mode: int, dispatch: bool) -> None:
         entry = self.coord.config_entry

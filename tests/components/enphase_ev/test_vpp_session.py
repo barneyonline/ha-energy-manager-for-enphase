@@ -42,6 +42,8 @@ from custom_components.enphase_ev.vpp_session import (
     _retry_deadlines,
 )
 
+from .api_test_helpers import make_token
+
 MANAGER = "enlighten_manager_token_production"
 
 
@@ -251,41 +253,148 @@ async def test_conflicting_expected_identity(context, claims):
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "payload_factory,reason,suspended",
     [
-        None,
-        [],
-        {},
-        {"token": 5},
-        {"token": "malformed"},
-        {"token": ""},
-        "expired",
-        "mismatch",
-        "ambiguous",
-        "two_tokens",
+        (lambda: None, None, False),
+        (lambda: [], None, False),
+        (lambda: {}, "missing_token", False),
+        (lambda: {"token": 5}, "invalid_format", True),
+        (lambda: {"token": "private-message"}, "invalid_format", True),
+        (lambda: {"token": ""}, "invalid_format", True),
+        (lambda: {"token": jwt(seconds=-1)}, "expired_token", False),
+        (
+            lambda: {"token": jwt(account="synthetic-other", seconds=600)},
+            "account_mismatch",
+            True,
+        ),
+        (lambda: {"token": jwt(account="synthetic-other")}, "account_mismatch", True),
+        (
+            lambda: {"token": jwt(seconds=600, userId="synthetic-other")},
+            "invalid_identity",
+            True,
+        ),
+        (
+            lambda: {"token": jwt(seconds=600), "access_token": jwt(seconds=700)},
+            "conflicting_tokens",
+            True,
+        ),
+        (
+            lambda: {"token": make_token({"user_id": "synthetic-account-a"})},
+            "missing_expiry",
+            True,
+        ),
+        (lambda: {"token": jwt(exp=None)}, "invalid_expiry", True),
+        (lambda: {"error": "private-message"}, "provider_error", True),
     ],
 )
-async def test_bad_token_response_fails_closed(context, payload):
-    if payload == "expired":
-        payload = {"token": jwt(seconds=-1)}
-    elif payload == "mismatch":
-        payload = {"token": jwt(account="synthetic-other", seconds=600)}
-    elif payload == "ambiguous":
-        payload = {"token": jwt(seconds=600, userId="synthetic-other")}
-    elif payload == "two_tokens":
-        payload = {"token": jwt(seconds=600), "access_token": jwt(seconds=700)}
-    context.response.payload = payload
+async def test_bad_token_response_fails_closed(
+    context, payload_factory, reason, suspended
+):
+    context.response.payload = payload_factory()
     before = context.coord._tokens
     assert not await context.renewal.async_prepare()
     assert context.coord._tokens is before
+    info = context.renewal.diagnostics()
+    assert info["token_rejection"] == reason
+    assert info["suspended"] is suspended
+    assert "private-message" not in json.dumps(info)
     assert not await context.renewal.async_prepare()
     assert len(context.calls) == 1
 
 
-async def test_returned_cookie_identity_mismatch(context):
+@pytest.mark.parametrize("missing", [True, False])
+async def test_transient_rejection_retries_once_after_provider_wait(
+    context, monkeypatch, missing
+):
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    context.response.payload = {} if missing else {"token": jwt()}
+    context.response.headers = {"Retry-After": "3600"}
+    assert not await context.renewal.async_prepare()
+    renewal = VppSessionRenewal(context.coord)
+    info = renewal.diagnostics()
+    assert info["token_rejection"] == ("missing_token" if missing else "expired_token")
+    assert info["retry_pending"] and not info["suspended"]
+    now += timedelta(seconds=3599)
+    assert not await renewal.async_prepare()
+    assert len(context.calls) == 1
+    now += timedelta(seconds=1)
+    context.response.payload = {"token": jwt(seconds=600)}
+    assert await renewal.async_prepare()
+    assert len(context.calls) == 2
+    info = renewal.diagnostics()
+    assert info["token_rejection"] is None
+    assert not info["retry_pending"] and not info["suspended"]
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_failed_followup_and_legacy_state_stay_suspended(
+    context, monkeypatch, cancelled
+):
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    context.response.payload = {}
+    assert not await context.renewal.async_prepare()
+    now += timedelta(seconds=900)
+    if cancelled:
+        context.response.error = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await context.renewal.async_prepare()
+    else:
+        assert not await context.renewal.async_prepare()
+    assert len(context.calls) == 2
+    for reason in ("missing_token", "legacy_unspecified"):
+        now += timedelta(days=1)
+        renewal = VppSessionRenewal(context.coord)
+        assert not await renewal.async_prepare()
+        info = renewal.diagnostics()
+        assert info["suspended"] and not info["retry_pending"]
+        assert info["token_rejection"] == reason
+        assert len(context.calls) == 2
+        context.coord.config_entry.data[STATE_KEY].pop("token_rejection", None)
+
+
+@pytest.mark.parametrize("response", ["missing", "expired", "valid_followup"])
+async def test_revoked_session_blocks_renewal(context, monkeypatch, response):
+    from http.cookies import SimpleCookie
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    before = context.coord._tokens
+    context.response.payload = {}
+    if response == "valid_followup":
+        assert not await context.renewal.async_prepare()
+        now += timedelta(seconds=900)
+        context.response.payload = {"token": jwt(seconds=3600)}
+    elif response == "expired":
+        context.response.payload = {"token": jwt()}
+    context.response.rotation = SimpleCookie(
+        "_enlighten_4_session=deleted; Max-Age=0; Path=/"
+    )
+    assert not await context.renewal.async_prepare()
+    assert context.coord._tokens is before
+    info = context.renewal.diagnostics()
+    assert info["suspended"] and not info["retry_pending"]
+    assert info["suspension_reason"] == "missing_session"
+    now += timedelta(days=1)
+    assert not await VppSessionRenewal(context.coord).async_prepare()
+    assert len(context.calls) == (2 if response == "valid_followup" else 1)
+
+
+@pytest.mark.parametrize("payload", [{}, None, [], {"token": "ignored"}])
+async def test_returned_cookie_identity_mismatch(context, monkeypatch, payload):
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    context.response.payload = payload
     context.response.rotation = {MANAGER: jwt(account="synthetic-other", seconds=600)}
     assert not await context.renewal.async_prepare()
+    assert (
+        context.renewal.diagnostics()["token_rejection"] == "manager_identity_mismatch"
+    )
     assert "synthetic-other" not in context.coord.client._cookie
+    now += timedelta(days=1)
+    assert not await VppSessionRenewal(context.coord).async_prepare()
+    assert len(context.calls) == 1
 
 
 async def test_shared_cookie_jar_is_not_seed_or_destination(context):
@@ -1113,8 +1222,10 @@ async def test_diagnostics_redact_unknown_reason_for_current_suspension(context)
     ctx.coord.config_entry.data[STATE_KEY]["suspension_reason"] = {
         "synthetic-private": True
     }
+    ctx.coord.config_entry.data[STATE_KEY]["token_rejection"] = "synthetic-private"
     result = ctx.renewal.diagnostics()
     assert result["suspended"] is True
+    assert result["token_rejection"] is None
     assert result["suspension_reason"] is None
     assert "synthetic-private" not in json.dumps(result)
 
@@ -1320,3 +1431,26 @@ async def test_concurrent_login_cooldown_survives_renewal(context):
     context.response.release.set()
     assert await task
     assert entry.data[STATE_KEY]["next_attempt"] == deadline
+
+
+async def test_hems_only_recovers_on_later_read(context, monkeypatch):
+    from .api_test_helpers import FakeResponse
+
+    now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    context.coord.config_entry.options[OPT_VPP_EVENTS_ENABLED] = False
+    client = prepare_hems_rejection(context, jwt(seconds=3600))
+    client._s._responses.insert(0, FakeResponse(status=401, json_body={}))
+    context.response.payload = {}
+    with pytest.raises(Unauthorized):
+        await client.hems_devices()
+    assert context.renewal.diagnostics()["retry_pending"]
+    now += timedelta(seconds=901)
+    token = jwt(seconds=7200)
+    context.response.payload = {"token": token}
+    await client.hems_devices()
+    assert len(context.calls) == 2
+    assert len(client._s.calls) == 3
+    assert client._s.calls[-1][2]["headers"]["Authorization"] == f"Bearer {token}"
+    assert not context.renewal.diagnostics()["retry_pending"]
+    client._reauth_cb.assert_not_awaited()

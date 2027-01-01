@@ -51,6 +51,10 @@ class GatewayResponse:
         return 200 <= self.status < 300
 
 
+class GatewayResourceMissing(ValueError):
+    """The gateway does not expose this resource."""
+
+
 ResponseHook = Callable[[GatewayResponse], Awaitable[None]]
 _HOST = "envoy.local"
 _GATEWAY = f"https://{_HOST}"
@@ -204,6 +208,8 @@ class PinnedGateway:
             await self.on_response(result)
             if result.denied:
                 raise PermissionError
+            if response.status == 404:
+                raise GatewayResourceMissing
             if response.status != 200:
                 raise ValueError
             document = await read_gateway_document(response)
