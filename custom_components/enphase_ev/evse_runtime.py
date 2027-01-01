@@ -122,6 +122,7 @@ from .summary import (
 )
 
 if TYPE_CHECKING:
+    from .control_updates import ControlUpdate
     from .coordinator import EnphaseCoordinator
 
 
@@ -151,6 +152,7 @@ _SETTINGS_TTL: dict[_SettingsFamily, float] = {
 CHARGE_MODE_CONFIRMATION_FAST_S = 600.0
 CHARGER_CONFIG_CACHE_TTL = 3600.0
 DEFAULT_CHARGE_LEVEL_POLL_INTERVAL = 300.0
+DEFAULT_CHARGE_LEVEL_ACCEPTED = 2
 PHASE_SWITCH_CONFIG_CACHE_TTL = 300.0
 CHARGER_CONFIG_FAILURE_BACKOFF_S = 900.0
 EVSE_TOGGLE_PENDING_HOLD_S = 15.0
@@ -257,6 +259,7 @@ class _SessionStart:
     seen_plugged: bool
     accepted_at: datetime
     sampled_at: datetime | None
+    temporary_level: ControlUpdate | None = None
 
     def accepts_plug_sample(
         self, sampled_at: datetime | None, *, untimed: bool
@@ -1759,8 +1762,20 @@ class EvseRuntime:
     ) -> int | None:
         """Use explicit session intent before the confirmed persistent default."""
         session = self._session_starts.get(serial)
-        if session is not None and session.amps is not None:
-            return session.amps
+        if session is not None:
+            if session.amps is not None:
+                return session.amps
+            # Report a limit sent with an accepted Start only while its own
+            # default is settling. A later slider write has no Start evidence.
+            temporary = session.temporary_level
+            if (
+                temporary is not None
+                and self.coordinator.control_updates.pending_default_level(serial)
+                is temporary
+            ):
+                return self.coordinator.control_updates.require_default_level(
+                    serial, temporary
+                )
         return self.native_default_charge_level(serial, row=row)
 
     def power_current_inputs(
@@ -1842,6 +1857,19 @@ class EvseRuntime:
         amp_restart = self._is_amp_restart_owner(sn_str)
         superseded_command = self._begin_charging_command(sn_str)
         token = self.charging_command_token(sn_str)
+        # Order overlapping writes before Start without blocking a newer Stop.
+        # Wait only for submission, never for cloud readback.
+        updates = getattr(coord, "control_updates", None)
+        level_update: ControlUpdate | None = (
+            updates.pending_default_level(sn_str)
+            if updates
+            and requested_amps is None
+            and not amp_restart
+            and self.native_manual_charge_control(sn_str)
+            else None
+        )
+        if level_update is not None:
+            await level_update.submission_done.wait()
         async with self._charging_command_lock(sn_str):
             if not self._charging_command_is_current(sn_str, token):
                 return {"status": "superseded"}
@@ -1883,6 +1911,7 @@ class EvseRuntime:
                 connector_id=connector_id,
                 requested_amps=requested_amps,
                 amp_restart=amp_restart,
+                level_update=level_update,
                 expected_token=token,
             )
             if not self._charging_command_is_current(sn_str, token):
@@ -1917,12 +1946,31 @@ class EvseRuntime:
         connector_id: int | None = 1,
         requested_amps: int | float | str | None = None,
         amp_restart: bool = False,
+        level_update: ControlUpdate | None = None,
         expected_token: object | None = None,
         expected_status_revision: object | None = None,
     ) -> object:
         coord = self.coordinator
         sn_str = str(sn)
         amp_ready = evse_amp_capability_ready(coord, sn_str)
+        if (
+            expected_status_revision is not None
+            and requested_amps is None
+            and self.native_manual_charge_control(sn_str)
+        ):
+            # Recovery follows the latest default, never a previous slider value.
+            level_update = coord.control_updates.pending_default_level(sn_str)
+            if level_update is not None and level_update.submitting:
+                raise _AutoResumeBlocked
+        if level_update is not None:
+            accepted = coord.control_updates.require_default_level(sn_str, level_update)
+            # Never start at the old default when a session limit cannot be sent.
+            if amp_ready:
+                amps = requested_amps = accepted
+            elif level_update.status != "confirmed":
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="control_change_pending"
+                )
         if requested_amps is not None:
             self.require_start_level(sn_str, requested_amps)
         elif self.native_current_mode_unknown(sn_str):
@@ -1978,6 +2026,9 @@ class EvseRuntime:
                     translation_domain=DOMAIN,
                     translation_key="charger_status_unavailable",
                 )
+            if level_update is not None:
+                self._require_native_current(sn_str)
+                coord.control_updates.require_default_level(sn_str, level_update)
             if requested_amps is not None:
                 self.require_start_level(sn_str, requested_amps)
             elif self.native_current_mode_unknown(sn_str):
@@ -2077,12 +2128,15 @@ class EvseRuntime:
                 coord.set_last_set_amps(sn_str, amps)
             if expected_status_revision is None:
                 # Only a new accepted Start can replace the session intent.
-                if level_dispatched:
+                if level_dispatched and level_update is None:
                     self._record_session_start_intent(sn_str, connector, amps)
                 elif self.native_manual_charge_control(sn_str):
                     self._record_session_start_intent(sn_str, connector, None)
                 else:
                     self._session_starts.pop(sn_str, None)
+            session = self._session_starts.get(sn_str)
+            if session is not None and level_dispatched:
+                session.temporary_level = level_update
         return result
 
     @tracked_control(
@@ -3312,6 +3366,19 @@ class EvseRuntime:
                 merged[key_text] = _MISSING_CHARGER_CONFIG_VALUE
         if DEFAULT_CHARGE_LEVEL_SETTING in seen:
             self._record_config_read(sn, DEFAULT_CHARGE_LEVEL_SETTING, default_row)
+            if (
+                default_row is not None
+                and self.control_pending("default_charge_level", sn)
+                and (
+                    default_row.get("reqValue") is not None
+                    or default_row.get("status") == DEFAULT_CHARGE_LEVEL_ACCEPTED
+                )
+            ):
+                # A target echoed during application is not settled readback.
+                seen.remove(DEFAULT_CHARGE_LEVEL_SETTING)
+                merged[DEFAULT_CHARGE_LEVEL_SETTING] = self.native_default_charge_level(
+                    sn
+                )
         for key in seen:
             if key not in returned_keys:
                 merged[key] = _MISSING_CHARGER_CONFIG_VALUE
@@ -3717,7 +3784,7 @@ class EvseRuntime:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="phase_switching_unavailable"
             )
-        if coord.runtime_active and acknowledge():
+        if coord.runtime_active and acknowledge(None):
             await coord.async_request_refresh()
 
     def default_charge_level_control_ready(self, serial: str) -> bool:
@@ -3784,6 +3851,12 @@ class EvseRuntime:
             sn_str,
         )
         check()
+        updates = getattr(self.coordinator, "control_updates", None)
+        accept = (
+            updates.capture_acknowledgement("default_charge_level", sn_str)
+            if updates
+            else None
+        )
         try:
             with cached_evse_dispatch_scope(
                 self.coordinator,
@@ -3802,6 +3875,11 @@ class EvseRuntime:
                 translation_key="default_charge_level_unavailable",
             ) from err
 
+        if isinstance(response, dict) and response.get("error"):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="default_charge_level_unavailable",
+            )
         accepted_amps = int(amps)
         data = response.get("data") if isinstance(response, dict) else None
         if isinstance(data, list):
@@ -3810,18 +3888,19 @@ class EvseRuntime:
                     continue
                 if item.get("key") != DEFAULT_CHARGE_LEVEL_SETTING:
                     continue
-                raw_value = item.get("value")
-                if raw_value is None:
-                    raw_value = item.get("reqValue")
-                coerced = self._coerce_charge_level(raw_value)
+                # A pending target can accompany the previous config value.
+                coerced = self._coerce_charge_level(item.get("reqValue"))
+                if coerced is None:
+                    coerced = self._coerce_charge_level(item.get("value"))
                 if coerced is not None:
                     accepted_amps = coerced
                 break
-        runtime = getattr(self.coordinator, "control_updates", None)
-        if runtime:
-            runtime.set_requested(
-                "default_charge_level", {"amps": accepted_amps}, sn_str
-            )
+        if accept:
+            # A pending response can still echo the old, higher default.
+            if native_slider or self.native_manual_charge_control(sn_str):
+                accepted_amps = min(accepted_amps, amps)
+            if not accept({"amps": accepted_amps}):
+                return
         await self.coordinator.async_request_refresh()
 
     async def async_resolve_green_battery_settings(

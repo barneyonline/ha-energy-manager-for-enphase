@@ -9372,13 +9372,9 @@ async def test_cloud_failure_retires_incomplete_local_session(runtime, paired_ex
         await local.battery_scheduler(client, MagicMock(), mode=-1)
 
 
-@pytest.mark.parametrize(
-    "case", ["next", "stale", "conflict", "rollback", "cancel", "expired"]
-)
-async def test_gateway_confirmation_releases_planner_control(
-    runtime, paired_export, hass, case
-):
-    """A verified disable can be followed by a new command before cloud sync."""
+@pytest.fixture
+async def confirmed_disable(runtime, paired_export, hass):
+    """Keep Enlighten enabled while the gateway confirms a disable."""
     from custom_components.enphase_ev.sensor import EnphaseExportLimitSensor
 
     coord, client, local, disabled, active = paired_export
@@ -9409,59 +9405,281 @@ async def test_gateway_confirmation_releases_planner_control(
         previous = runtime.pending
         read.side_effect = None
         read.return_value = disabled
-        if case == "stale":
-            previous["started"] -= 900
+        yield SimpleNamespace(
+            sensor=sensor,
+            gateway=gateway,
+            previous=previous,
+            read=read,
+            transport=transport,
+        )
+
+
+@pytest.mark.parametrize("case", ["stale", "expired", "conflict"])
+async def test_invalid_gateway_baseline_blocks_replacement(
+    runtime, paired_export, confirmed_disable, case
+):
+    _, _, local, disabled, active = paired_export
+    change = confirmed_disable
+    if case == "stale":
+        change.previous["started"] -= 900
+        local.last_success -= 700
+        assert change.sensor.extra_state_attributes["pending"]
+        with pytest.raises(ServiceValidationError, match=".+"):
+            await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+    elif case == "expired":
+
+        async def expire(*args, **kwargs):
             local.last_success -= 700
-            assert sensor.extra_state_attributes["pending"]
-            with pytest.raises(ServiceValidationError, match=".+"):
-                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
-        elif case == "expired":
+            return disabled
 
-            async def expire(*args, **kwargs):
-                local.last_success -= 700
-                return disabled
+        with (
+            patch.object(local, "prepare", side_effect=expire),
+            pytest.raises(ServiceValidationError) as err,
+        ):
+            await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+        assert err.value.translation_key == "export_limit_changed"
+    elif case == "conflict":
+        change.read.return_value = active
+        with pytest.raises(ServiceValidationError):
+            await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+        assert change.sensor.extra_state_attributes["pending"]
+    change.transport.post.assert_called_once()
 
-            with (
-                patch.object(local, "prepare", side_effect=expire),
-                pytest.raises(ServiceValidationError) as err,
-            ):
-                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
-            assert err.value.translation_key == "export_limit_changed"
-        elif case == "conflict":
-            read.return_value = active
-            with pytest.raises(ServiceValidationError):
-                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
-            assert sensor.extra_state_attributes["pending"]
-        elif case in {"rollback", "cancel"}:
-            if case == "cancel":
-                runtime._store.async_save.side_effect = [asyncio.CancelledError(), None]
-            else:
-                read.side_effect = [disabled, active]
-            with pytest.raises(
-                asyncio.CancelledError if case == "cancel" else ServiceValidationError
-            ):
-                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
-            assert runtime.pending is previous
+
+@pytest.mark.parametrize("case", ["reject", "restore"])
+async def test_rejected_replacement_restores_confirmation(
+    runtime, confirmed_disable, case
+):
+    change = confirmed_disable
+    change.transport.post.return_value.__aenter__.return_value.status = 422
+    if case == "restore":
+        runtime._store.async_save.side_effect = [None, OSError(), None]
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+    assert runtime.pending is change.previous
+    assert change.sensor.native_value == "disabled"
+    assert change.sensor.extra_state_attributes["pending"] is (case == "restore")
+    await runtime.async_refresh()
+    assert not change.sensor.extra_state_attributes["pending"]
+    runtime._store.async_save.assert_awaited_with({"pending": change.previous})
+    assert change.transport.post.call_count == 2
+
+
+async def test_dropdown_rate_change_during_preflight(
+    runtime, paired_export, confirmed_disable, hass
+):
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord, _, _, disabled, _ = paired_export
+    entry = coord.config_entry
+    change = confirmed_disable
+
+    async def change_rate(*args):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+        )
+        return disabled
+
+    change.read.side_effect = change_rate
+    with pytest.raises(ServiceValidationError) as changed:
+        await ExportLimitSelect(coord).async_select_option("enable_limit")
+    assert changed.value.translation_key == "export_limit_changed"
+    assert runtime.pending is change.previous
+    change.transport.post.assert_called_once()
+
+
+async def test_replacement_rate_change_during_reservation(
+    runtime, confirmed_disable, hass
+):
+    entry = runtime.coordinator.config_entry
+    change = confirmed_disable
+
+    async def reserve(data):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+        )
+
+    runtime._store.async_save.side_effect = reserve
+    with pytest.raises(ServiceValidationError) as changed:
+        await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+    assert changed.value.translation_key == "export_limit_changed"
+    assert runtime.pending is change.previous
+    # The pre-header guard aborts before entering the second response.
+    change.transport.post.return_value.__aenter__.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", ["rollback", "cancel"])
+async def test_unsent_replacement_keeps_receipt(
+    runtime, paired_export, confirmed_disable, case
+):
+    _, _, _, disabled, active = paired_export
+    change = confirmed_disable
+    if case == "cancel":
+        runtime._store.async_save.side_effect = [asyncio.CancelledError(), None]
+    else:
+        change.read.side_effect = [disabled, active]
+    with pytest.raises(
+        asyncio.CancelledError if case == "cancel" else ServiceValidationError
+    ):
+        await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+    assert runtime.pending is change.previous
+    change.transport.post.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["next", "user", "automation"])
+async def test_gateway_confirmation_releases_planner_control(
+    runtime, paired_export, confirmed_disable, case
+):
+    coord, _, _, disabled, active = paired_export
+    change = confirmed_disable
+    change.previous["started"] -= 900
+    await runtime.async_refresh()
+    assert change.sensor.extra_state_attributes["cloud_sync_status"] == "unconfirmed"
+    assert not change.sensor.extra_state_attributes["pending"]
+    await runtime.async_apply(None, confirm=True, expected_gateway=change.gateway)
+    change.transport.post.assert_called_once()
+    change.read.side_effect = [disabled, disabled, active]
+    if case == "next":
+        await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+    else:
+        from homeassistant.core import Context
+        from custom_components.enphase_ev.select import ExportLimitSelect
+
+        entity = ExportLimitSelect(coord)
+        if case == "user":
+            entity.async_set_context(Context(user_id="test"))
+        await entity.async_select_option("enable_limit")
+    assert change.sensor.native_value == "zero_export"
+    assert change.sensor.extra_state_attributes["pending"] is False
+    assert change.transport.post.call_count == 2
+    assert (
+        change.transport.post.call_args.kwargs["json"]["dynamic_pel_settings"][
+            "limit_value_W"
+        ]
+        == 0
+    )
+    await runtime.async_refresh()
+    assert runtime.pending is None
+    assert change.sensor.extra_state_attributes["cloud_sync_status"] == "synced"
+
+
+async def test_dropdown_retry_rechecks_saved_rate(runtime, hass, enphase_retry_clock):
+    """A retry using a positive gateway rate still needs the selected override."""
+    from homeassistant.core import Context
+    from custom_components.enphase_ev.select import ExportLimitSelect
+
+    coord = runtime.coordinator
+    entry = coord.config_entry
+    _, fields = _zero_slew_form(runtime)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6980}
+    )
+    await runtime.async_apply(0, confirm=True)
+    enphase_retry_clock.now += 601
+    entity = ExportLimitSelect(coord)
+    entity.async_set_context(Context(user_id="test"))
+
+    def change_rate():
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+        )
+        return fields
+
+    coord.client.async_get_export_limit_form.side_effect = change_rate
+    with pytest.raises(ServiceValidationError) as changed:
+        await entity.async_select_option("enable_limit")
+    assert changed.value.translation_key == "export_limit_changed"
+    coord.client.async_set_export_limit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_unsaved_local_confirmation_blocks_replacement(
+    runtime, paired_export, cancel
+):
+    """Retry receipt storage before another command can supersede it."""
+    _, client, local, disabled, active = paired_export
+    failure = asyncio.CancelledError() if cancel else OSError()
+    runtime._store.async_save.side_effect = [None, None, failure, OSError(), None]
+    with (
+        patch.object(
+            local, "read", side_effect=[disabled, disabled, disabled, active]
+        ) as read,
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        apply = runtime.async_apply(0, confirm=True, slew_rate=active.slew)
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await apply
         else:
-            previous["started"] -= 900
-            await runtime.async_refresh()
-            assert sensor.extra_state_attributes["cloud_sync_status"] == "unconfirmed"
-            assert not sensor.extra_state_attributes["pending"]
-            await runtime.async_apply(None, confirm=True, expected_gateway=gateway)
-            transport.post.assert_called_once()
-            read.side_effect = [disabled, disabled, active]
-            await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
-            assert sensor.native_value == "zero_export"
-            assert sensor.extra_state_attributes["pending"] is False
-            assert transport.post.call_count == 2
-            assert (
-                transport.post.call_args.kwargs["json"]["dynamic_pel_settings"][
-                    "limit_value_W"
-                ]
-                == 0
-            )
-            await runtime.async_refresh()
-            assert runtime.pending is None
-            assert sensor.extra_state_attributes["cloud_sync_status"] == "synced"
-            return
+            await apply
+        assert runtime.attributes()["pending"] is True
+        read.side_effect = None
+        read.return_value = active
+        with pytest.raises(ServiceValidationError) as blocked:
+            await runtime.async_apply(None, confirm=True)
+        assert blocked.value.translation_key == "export_limit_unavailable"
         transport.post.assert_called_once()
+        await runtime.async_refresh()
+        assert runtime.attributes()["pending"] is False
+        runtime._store.async_save.assert_awaited_with({"pending": runtime.pending})
+
+
+async def test_confirmation_storage_pending_through_reload(runtime, paired_export):
+    """A failed save stays pending even when the LAN is lost during reload."""
+    coord, client, local, disabled, active = paired_export
+    observed = []
+
+    async def save(data):
+        if data["pending"].get("local_confirmed"):
+            observed.append(runtime.attributes()["pending"])
+            raise OSError
+
+    runtime._store.async_save.side_effect = save
+    with (
+        patch.object(local, "read", side_effect=[disabled, disabled, disabled, active]),
+        _gateway_submission(client, lost=False) as transport,
+    ):
+        await runtime.async_apply(0, confirm=True, slew_rate=active.slew)
+        receipt = dict(runtime.pending)
+        runtime.stop()
+        await runtime.async_wait_for_intent_transactions()
+        assert observed == [True, True]
+        restored = ExportLimitRuntime(coord)
+        coord.export_limit_runtime = restored
+        try:
+            with patch.object(restored, "_schedule"):
+                await restored._load()
+                assert restored.pending == receipt
+                assert (await restored._store.async_load())["pending"] == receipt
+        finally:
+            restored.stop()
+        transport.post.assert_called_once()
+
+
+async def test_failed_receipt_defers_cloud_reads_and_preparation(
+    runtime, confirmed_disable
+):
+    """An unsaved rollback must survive throttling and replacement checks."""
+    change = confirmed_disable
+    change.transport.post.return_value.__aenter__.return_value.status = 422
+    runtime._store.async_save.side_effect = [None, OSError()]
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_apply(0, confirm=True, expected_gateway=change.gateway)
+    runtime._store.async_save.side_effect = OSError()
+    settings = runtime.coordinator.client.async_get_export_limit_settings
+    settings.reset_mock()
+    settings.side_effect = aiohttp.ClientResponseError(
+        None, (), status=429, headers={"Retry-After": "600"}
+    )
+    assert (await runtime.async_refresh())["pending"]
+    with pytest.raises(ServiceValidationError):
+        await runtime.async_prepare()
+    assert not await runtime.async_retire_replaced_intent(
+        "a" * 64, original_gateway=change.gateway
+    )
+    settings.assert_not_awaited()
+    assert runtime.pending is change.previous
+    runtime._store.async_save.side_effect = None
+    settings.side_effect = None
+    assert not (await runtime.async_refresh())["pending"]
+    assert change.transport.post.call_count == 2

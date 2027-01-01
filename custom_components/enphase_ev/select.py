@@ -395,7 +395,7 @@ class ExportLimitSelect(CoordinatorEntity, SelectEntity):  # type: ignore[misc]
         # Only a direct user selection can opt into retrying a pending write.
         context = self._context
         retry_pending_at = (
-            runtime.pending_requested_at
+            runtime.select_retry_at
             if context and context.user_id and context.parent_id is None
             else None
         )

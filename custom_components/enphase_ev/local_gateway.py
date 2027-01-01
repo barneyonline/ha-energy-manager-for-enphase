@@ -1546,6 +1546,7 @@ class LocalGateway:
         # Only post-write readback may disregard inactive target fields.
         if await self.prepare(client, confirmed=confirmed) != baseline:
             raise GatewayConflict
+        prior_result = self._result
         pin = aiohttp.Fingerprint(bytes.fromhex(self._fingerprint))
         sent = False
 
@@ -1582,6 +1583,15 @@ class LocalGateway:
                             "denied" if response.denied else "rejected"
                         )
                         self._result = {"status": GatewayStatus.UNAVAILABLE}
+                        # A definitive rejection leaves the preflight reading
+                        # intact. Never extend its timestamp or restore lost access.
+                        if (
+                            confirmed is not None
+                            and not response.denied
+                            and self._matches_scope(baseline, client)
+                        ):
+                            self.last_reading = baseline
+                            self._result = prior_result
                         rejection = GatewayWriteRejected()
                         try:
                             await self._device_response(response)

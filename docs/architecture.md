@@ -319,7 +319,15 @@ Older reservations retain their device ID check. The remaining retry cooldown fo
 to detect a late match until the next reservation. A late match after clearing
 is an observation only and does not renew the request or establish causality.
 
-The Export Limit dropdown captures the current pending timestamp for a direct
+A fresh, locally confirmed receipt awaiting cloud sync permits a new dropdown
+selection from a user or automation. A definitive rejection preserves the
+verified preflight reading while access remains valid. If restoring the earlier
+receipt fails, refresh or entry reload retries storage before allowing writes.
+A new local confirmation also stays pending until its receipt is saved or
+cloud agreement settles the request. Enable selections recheck the saved
+slew rate before dispatch, including direct user retries.
+
+For an unresolved change, the Export Limit dropdown captures the current pending timestamp for a direct
 Home Assistant user selection (a user ID and no parent context). This also applies
 to a direct user call to `select.select_option`. The runtime checks that timestamp
 and the dropdown defaults against the pending request under the entry lock before
@@ -1067,10 +1075,30 @@ Downloading diagnostics makes no additional charger requests.
 
 For chargers with configuration-confirmed Default Charge Level support and an
 explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
-persistent current setting. Charging Current retains its entity ID, but mirrors
-Default Charge Level and writes the same configuration without restarting the
-charging session. An implicit start omits `chargingLevel`; an explicit start
-service argument still requests the supplied current. The runtime keeps an
+persistent current setting. Charging Amps retains its entity ID and writes
+Default Charge Level without restarting the charging session. Once native
+support is confirmed, new chargers expose only Charging Amps. Home Assistant
+keeps any existing Default Charge Level entity hidden and callable under its
+original ID, including custom IDs. If the user hid or disabled Charging Amps,
+an existing visible Default Charge Level stays visible. This preserves access
+to the control. Automations can still write the persistent default in any
+mode by targeting the original entity ID directly. Home Assistant excludes
+hidden entities from device, area, floor and label targets. Charging Amps
+keeps its existing mode-specific behaviour for those targets.
+If Gen1 is confirmed later, the integration
+removes its own visibility restriction and respects user-hidden entities.
+
+A Manual start normally omits `chargingLevel`. When a default current write is
+pending for that charger, Start waits for submission to finish and sends the
+accepted current as a strict session limit where supported, without waiting
+for config readback. Chargers without session current control require
+confirmed readback before their connector-only start. A pending `reqValue`
+takes precedence over the previous `value`. With no pending target, the PUT
+response's `value` is the accepted limit, even when lower than requested.
+A higher response cannot raise the Manual start limit above the selection.
+An explicit start service argument takes precedence. Automatic recovery
+follows the latest default for a slider-based start, even when the original
+Start included a temporary limit. The runtime keeps an
 accepted connector and explicit limit together, separate from the transport
 cache, and reuses both when automatically resuming the same intent. A
 superseded Start invalidates recovery before the next command acquires the
@@ -1086,7 +1114,8 @@ last accepted sample. Chargers without timestamps can still report explicit
 disconnects until timestamped evidence is available.
 An invalid explicit limit is not silently dropped or increased on resume.
 The Current Amps sensor prefers the active session current, then the explicit
-session limit, then the confirmed default. Native Manual power estimation uses
+session limit, then a temporary limit from an accepted Start while its own
+default write is pending, then the confirmed default. Native Manual power estimation uses
 the new refresh row and applies the default ceiling only for a known implicit
 start. After a reload or external start, a missing session current leaves the
 hardware limit as the ceiling. A cumulative energy window retains its highest observed

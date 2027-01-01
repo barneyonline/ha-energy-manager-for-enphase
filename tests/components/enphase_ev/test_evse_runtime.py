@@ -4140,6 +4140,334 @@ async def test_auth_write_requires_current_observation_at_dispatch(
     sent.assert_not_called()
 
 
+@pytest.fixture
+def enphase_manual_charger(coordinator_factory, monkeypatch):
+    from custom_components.enphase_ev.number import ChargingAmpsNumber
+    from custom_components.enphase_ev.switch import ChargingSwitch
+
+    coord = coordinator_factory()
+    serial = coord.iter_serials()[0]
+    coord.data[serial].update(
+        plugged=True,
+        charging=False,
+        charging_amps_supported=True,
+        default_charge_level_supported=True,
+        default_charge_level_supported_source="charger_config",
+        default_charge_level=8,
+        min_amp=6,
+        max_amp=16,
+        charge_mode_pref="MANUAL_CHARGING",
+    )
+    monkeypatch.setattr(
+        coord, "evse_feature_flag_enabled", MagicMock(return_value=False)
+    )
+    coord.async_request_refresh = AsyncMock()
+    coord.async_start_streaming = AsyncMock()
+    coord._ensure_charge_mode = AsyncMock()
+    number = ChargingAmpsNumber(coord, serial)
+    switch = ChargingSwitch(coord, serial)
+    return coord, serial, number, switch
+
+
+async def _begin_enphase_amp_write(coord, number, amps):
+    """Pause a slider submission once it reaches the charger client."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def write(*args):
+        started.set()
+        await release.wait()
+        return {}
+
+    coord.client.set_default_charge_level = write
+    setting = asyncio.create_task(number.async_set_native_value(amps))
+    await asyncio.wait_for(started.wait(), 2)
+    return setting, release
+
+
+@asynccontextmanager
+async def _record_enphase_starts(coord, monkeypatch):
+    """Record outbound payloads and signal when the first Start arrives."""
+    requests = []
+    sent = asyncio.Event()
+
+    async def start(request):
+        requests.append(await request.json())
+        sent.set()
+        return web.json_response({"status": "ok"})
+
+    async with _serve_guarded_charger_requests(coord, monkeypatch, start):
+        yield requests, sent
+
+
+@pytest.mark.parametrize(
+    ("reply", "use_default", "override", "expected"),
+    [
+        ({}, False, None, 12),
+        ({}, False, 14, 14),
+        ({"value": 16}, False, None, 12),
+        ({"value": 16}, True, None, 12),
+        ({"value": 8, "reqValue": "12", "status": 2}, False, None, 12),
+        ({"value": 8, "reqValue": None, "status": 2}, False, None, 8),
+    ],
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_manual_start_pending_default(
+    enphase_manual_charger,
+    monkeypatch,
+    reply,
+    use_default,
+    override,
+    expected,
+):
+    """A pending write sets the session limit without changing confirmed state."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+    from custom_components.enphase_ev.number import DefaultChargeLevelNumber
+
+    coord, serial, number, switch = enphase_manual_charger
+    if use_default:
+        number = DefaultChargeLevelNumber(coord, serial)
+    result = {"data": [{"key": DEFAULT_CHARGE_LEVEL_SETTING, **reply}]} if reply else {}
+    coord.client.set_default_charge_level = AsyncMock(return_value=result)
+    async with _record_enphase_starts(coord, monkeypatch) as (requests, _):
+        await number.async_set_native_value(12)
+        if override is None:
+            await switch.async_turn_on()
+        else:
+            await coord.async_start_charging(serial, requested_amps=override)
+    assert number.native_value == 8
+    assert requests == [{"connectorId": 1, "chargingLevel": expected}]
+
+
+@pytest.mark.parametrize("override", [None, 10])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_enphase_manual_resume_after_slider_change(
+    enphase_manual_charger, monkeypatch, override
+):
+    """A temporary Start limit must not become a permanent service override."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number, _ = enphase_manual_charger
+    runtime = coord.evse_runtime
+    coord.client.charge_mode = AsyncMock(return_value="MANUAL_CHARGING")
+    runtime.set_charge_mode_cache(serial, "MANUAL_CHARGING")
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+
+    async def confirm(amps):
+        coord.client.charger_config = AsyncMock(
+            return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": amps}]
+        )
+        await runtime.async_get_charger_config(
+            serial, keys=[DEFAULT_CHARGE_LEVEL_SETTING]
+        )
+        coord.data[serial]["default_charge_level"] = amps
+
+    async with _record_enphase_starts(coord, monkeypatch) as (requests, _):
+        await number.async_set_native_value(16)
+        await coord.async_start_charging(serial, requested_amps=override)
+        assert runtime.native_session_fallback_level(serial) == (override or 16)
+        assert number.native_value == 8
+        await confirm(16)
+        setting, release = await _begin_enphase_amp_write(coord, number, 8)
+        if override is None:
+            await runtime.async_auto_resume(serial)
+            assert len(requests) == 1
+        release.set()
+        await setting
+        assert runtime.native_session_fallback_level(serial) == (override or 16)
+        await runtime.async_auto_resume(serial)
+        assert runtime.native_session_fallback_level(serial) == (override or 8)
+        await confirm(8)
+        await runtime.async_auto_resume(serial)
+    assert requests == [
+        {"connectorId": 1, "chargingLevel": override or 16},
+        {"connectorId": 1, "chargingLevel": override or 8},
+        (
+            {"connectorId": 1, "chargingLevel": override}
+            if override
+            else {"connectorId": 1}
+        ),
+    ]
+
+
+async def test_enphase_pending_start_requires_fresh_amp_evidence(
+    enphase_manual_charger,
+):
+    """Expired capability cannot silently turn a strict limit into an unlimited Start."""
+    from custom_components.enphase_ev.const import (
+        DEFAULT_CHARGE_LEVEL_SETTING,
+        EVSE_AMP_SUMMARY_VALID_UNTIL,
+    )
+
+    coord, serial, number, switch = enphase_manual_charger
+    coord.cached_reload = True
+    confirm_cached_reload_chargers(coord, serial)
+    coord.data[serial][EVSE_AMP_SUMMARY_VALID_UNTIL] = dt_util.utcnow() - timedelta(
+        seconds=1
+    )
+    coord.evse_state._charger_config_cache[serial] = (
+        {DEFAULT_CHARGE_LEVEL_SETTING: 8},
+        time.monotonic(),
+    )
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    coord.client.start_charging = AsyncMock()
+    await number.async_set_native_value(6)
+    with pytest.raises(ServiceValidationError) as error:
+        await switch.async_turn_on()
+    assert error.value.translation_key == "control_change_pending"
+    coord.client.start_charging.assert_not_awaited()
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_enphase_config_only_start_requires_confirmation(
+    enphase_manual_charger, monkeypatch, overlap
+):
+    """Never send a connector-only Start before a lower default is confirmed."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number, switch = enphase_manual_charger
+    coord.data[serial]["charging_amps_supported"] = False
+
+    async def confirm():
+        coord.client.charger_config = AsyncMock(
+            return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": 6}]
+        )
+        await coord.evse_runtime.async_get_charger_config(
+            serial, keys=[DEFAULT_CHARGE_LEVEL_SETTING]
+        )
+
+    async with _record_enphase_starts(coord, monkeypatch) as (requests, _):
+        setting, release = await _begin_enphase_amp_write(coord, number, 6)
+        if overlap:
+            coord.async_request_refresh = confirm
+            starting = asyncio.create_task(switch.async_turn_on())
+            await asyncio.sleep(0)
+        release.set()
+        await setting
+        if overlap:
+            await starting
+        else:
+            with pytest.raises(ServiceValidationError) as error:
+                await switch.async_turn_on()
+            assert error.value.translation_key == "control_change_pending"
+            assert not requests
+            await confirm()
+            await switch.async_turn_on()
+    assert requests == [{"connectorId": 1}]
+
+
+async def test_removed_enphase_charger_late_write(enphase_manual_charger):
+    """The old submission must not overwrite the replacement's lower limit."""
+    coord, serial, number, switch = enphase_manual_charger
+    original, release = await _begin_enphase_amp_write(coord, number, 16)
+    coord.control_updates.prune(set())
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    await number.async_set_native_value(12)
+    release.set()
+    await original
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    await switch.async_turn_on()
+    assert coord.client.start_charging.await_args.args == (serial, 12, 1)
+
+
+@pytest.mark.parametrize("echo", [{"value": 12, "status": 2}, {"reqValue": 12}])
+async def test_enphase_pending_default_readback(enphase_manual_charger, echo):
+    """An unsettled GET cannot clear the limit before switch-on."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number, switch = enphase_manual_charger
+    coord.client.charger_config = AsyncMock(
+        return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, **echo}]
+    )
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+
+    async def refresh():
+        await coord.evse_runtime.async_get_charger_config(
+            serial, keys=[DEFAULT_CHARGE_LEVEL_SETTING]
+        )
+
+    coord.async_request_refresh = refresh
+    await number.async_set_native_value(12)
+    assert number.native_value == 8
+    await switch.async_turn_on()
+    assert coord.client.start_charging.await_args.kwargs["include_level"] is True
+    assert coord.client.start_charging.await_args.args == (serial, 12, 1)
+    coord.client.charger_config.return_value = [
+        {"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": 12, "status": 1}
+    ]
+    await refresh()
+    assert (
+        coord.control_updates.updates[("default_charge_level", serial)].status
+        == "confirmed"
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario", ["overlap", "failed", "removed", "stop", "rejected"]
+)
+@pytest.mark.usefixtures("loopback_sockets")
+async def test_manual_start_during_default_current_write(
+    enphase_manual_charger, monkeypatch, scenario
+):
+    """Wait for the PUT but allow Start before the subsequent refresh finishes."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number, switch = enphase_manual_charger
+    refresh = asyncio.Event()
+    response = asyncio.get_running_loop().create_future()
+
+    async def write(sn, amps):
+        assert (sn, amps) == (serial, 12)
+        return await response
+
+    coord.client.set_default_charge_level = write
+    async with _record_enphase_starts(coord, monkeypatch) as (requests, sent):
+        setting = asyncio.create_task(number.async_set_native_value(12))
+        await asyncio.sleep(0)
+        starting = asyncio.create_task(switch.async_turn_on())
+        await asyncio.sleep(0)
+        assert not starting.done()
+        if scenario == "removed":
+            coord.control_updates.prune(set())
+            with pytest.raises(ServiceValidationError):
+                await asyncio.wait_for(starting, 1)
+            response.set_result({})
+            await setting
+        elif scenario == "stop":
+            coord.client.stop_charging = AsyncMock(return_value={"status": "ok"})
+            await coord.async_stop_charging(serial)
+            response.set_result({})
+            await setting
+            await starting
+        elif scenario == "rejected":
+            response.set_result({"error": {"message": "rejected"}})
+            for task in (setting, starting):
+                with pytest.raises(ServiceValidationError):
+                    await task
+        elif scenario == "failed":
+            response.set_exception(RuntimeError("failed"))
+            with pytest.raises(RuntimeError):
+                await setting
+            with pytest.raises(ServiceValidationError):
+                await starting
+        else:
+            coord.async_request_refresh = refresh.wait
+            response.set_result(
+                {"data": [{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": 10}]}
+            )
+            try:
+                await asyncio.wait_for(sent.wait(), 2)
+                assert not setting.done()
+            finally:
+                refresh.set()
+                await asyncio.gather(setting, starting)
+            assert requests == [{"connectorId": 1, "chargingLevel": 10}]
+            return
+        assert not requests
+
+
 @pytest.mark.parametrize(
     ("gen1", "source", "mode", "requested", "expected"),
     [
