@@ -1167,6 +1167,11 @@ class LiveStatusRuntime:
         )
         return self.report()
 
+    async def async_wait_for_route_cleanup(self) -> None:
+        """Wait for an invalidated stream without stopping a current session."""
+        if self._status == "gateway_changed":
+            await self.async_stop()
+
     async def async_stop(self) -> None:
         """Restore polling immediately and wait for MQTT cleanup."""
         task = self._task

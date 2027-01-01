@@ -166,6 +166,7 @@ class EnphaseRuntimeData:
         if self.live_power_serial() is None and self.displayed_live_power_route()[1]:
             await self.coordinator.inventory_runtime._async_refresh_devices_inventory()
             self.sync_live_status_gateway()
+            await self.live_status.async_wait_for_route_cleanup()
 
     def standalone_live_capability(self) -> bool | None:
         """Return confirmed support, confirmed absence, or unknown topology.

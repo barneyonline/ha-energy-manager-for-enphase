@@ -364,3 +364,65 @@ async def test_scheduled_read_ends_grace_immediately(
         unsubscribe()
         coord._clear_source_expiry()
         await runtime.live_status.async_stop()
+
+
+async def test_turn_on_waits_for_standalone_cleanup_before_gateway_start(
+    hass, enphase_standalone_site, monkeypatch
+):
+    runtime = enphase_standalone_site
+    coord = runtime.coordinator
+    started = asyncio.Event()
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+    gateway_started = asyncio.Event()
+
+    async def standalone(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cleaning.set()
+            await release.wait()
+
+    async def gateway(serial, *args, **kwargs):
+        assert serial == "GW"
+        gateway_started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.runtime_data.stream_standalone_evse", standalone
+    )
+    coord.client.stream_live_power = gateway
+    coord.client.devices_inventory = AsyncMock(
+        return_value={
+            "result": [
+                {
+                    "type": "envoy",
+                    "devices": [{"serial_number": "GW", "name": "IQ Gateway"}],
+                }
+            ]
+        }
+    )
+    switch = LivePowerSwitch(runtime)
+    switch.hass = hass
+    remove = coord.async_add_listener(runtime.sync_live_status_gateway)
+    command = None
+    try:
+        await switch.async_turn_on()
+        await asyncio.wait_for(started.wait(), 1)
+        _expire(runtime, 5)
+        command = asyncio.create_task(switch.async_turn_on())
+        await asyncio.wait_for(cleaning.wait(), 1)
+        assert not command.done()
+        assert not gateway_started.is_set()
+        release.set()
+        await asyncio.wait_for(command, 1)
+        await asyncio.wait_for(gateway_started.wait(), 1)
+        assert switch.is_on
+        coord.client.devices_inventory.assert_awaited_once()
+    finally:
+        release.set()
+        if command is not None:
+            await asyncio.gather(command, return_exceptions=True)
+        remove()
+        await runtime.live_status.async_stop()
