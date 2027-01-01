@@ -2385,6 +2385,37 @@ class EnphaseCoordinator(
 
         return bool(self._endpoint_manual_bypass_active)
 
+    _recovery_pacing_until: float = 0.0
+
+    def _begin_recovery_pacing(self) -> None:
+        """Spread overdue reads even if a timer cleared the provider wait."""
+        self._recovery_pacing_until = time.monotonic() + 60.0
+
+    def pace_background_reads(self, family: str | None = None) -> bool:
+        """Stagger optional work through the first poll after throttling."""
+        return (
+            self._warmup_in_progress
+            or time.monotonic() < self._recovery_pacing_until
+            or any(
+                state.last_status == 429 and state.cooldown_active
+                for state in self._endpoint_family_health.values()
+            )
+        ) and not (
+            self.endpoint_manual_bypass_active()
+            or self.control_updates.in_command
+            or (
+                family is not None
+                and (
+                    self.control_updates.needs_readback(family)
+                    or self.battery_runtime.profile_source_due(family)
+                    or (
+                        family == "battery_status"
+                        and self.battery_runtime.profile_readback_fast
+                    )
+                )
+            )
+        )
+
     def _endpoint_family_wait_active(self, family: str) -> bool:
         health = self._endpoint_family_state(family)
         next_retry = health.next_retry_mono
@@ -2392,6 +2423,10 @@ class EnphaseCoordinator(
             return False
         if time.monotonic() < float(next_retry):
             return True
+        # A reload can carry a failure deadline without its HTTP status.
+        # Successful cache expirations never set cooldown_active.
+        if health.cooldown_active:
+            self._begin_recovery_pacing()
         health.next_retry_mono = None
         health.next_retry_utc = None
         health.cooldown_active = False
@@ -5265,6 +5300,10 @@ class EnphaseCoordinator(
                 "In backoff due to rate limiting or server errors",
                 retry_after=retry_after,
             )
+
+        # A regular poll may beat the scheduled recovery callback.
+        if self._backoff_until:
+            self._begin_recovery_pacing()
 
         if not self._evse_status_refresh_enabled():
             return await self._async_run_site_only_refresh_pipeline(context)
@@ -9838,12 +9877,10 @@ class EnphaseCoordinator(
         self._sync_battery_profile_pending_issue()
 
     def _start_backoff_refresh(self) -> None:
-        request = (
-            self.async_request_background_refresh
-            if self.cached_reload
-            else self.async_request_refresh
+        self._begin_recovery_pacing()
+        task = self.hass.async_create_task(
+            self.async_request_background_refresh(), name=f"{DOMAIN}_backoff_refresh"
         )
-        task = self.hass.async_create_task(request(), name=f"{DOMAIN}_backoff_refresh")
         if task is None:
             return
         tasks = getattr(self, "_backoff_refresh_tasks", None)

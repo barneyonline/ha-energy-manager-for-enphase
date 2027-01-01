@@ -122,6 +122,7 @@ class RefreshRunner:
         self._coordinator = coordinator
         self._warmup_chargers_ready: asyncio.Event | None = None
         self._secondary_warmup_started = False
+        self._next_background_start = 0.0
         self._deferred_evse_warmup_timings: dict[str, float] = {}
         self._refresh_in_flight: dict[RefreshTask, asyncio.Future[bool]] = {}
 
@@ -164,6 +165,17 @@ class RefreshRunner:
             current.set_result(completed)
         return timing_key, round(time.monotonic() - started, 3)
 
+    def _background_read_delay(self, family: str | None) -> float:
+        """Reserve a start only when a request has both HTTP slots."""
+        self._raise_if_retired()
+        if not self._coordinator.pace_background_reads(family):
+            return 0.0
+        now = time.monotonic()
+        if self._next_background_start > now:
+            return self._next_background_start - now
+        self._next_background_start = now + 0.25
+        return 0.0
+
     async def _async_run_refresh_call(
         self,
         log_label: str,
@@ -173,7 +185,13 @@ class RefreshRunner:
     ) -> None:
         self._raise_if_retired()
         try:
-            with enlighten_optional_read_scope():
+            with enlighten_optional_read_scope(
+                pace=(
+                    partial(self._background_read_delay, endpoint_family)
+                    if endpoint_family != "current_power"
+                    else None
+                )
+            ):
                 if endpoint_family in {"system_events", "system_event_history"}:
                     # Bound the pair of dashboard calls as a single optional read.
                     async with asyncio.timeout(8):

@@ -3208,7 +3208,7 @@ def test_amp_helpers_and_expectation_management(coordinator_factory, monkeypatch
     assert called["count"] == 1
 
     coord.hass.async_create_task = MagicMock(return_value=None)
-    coord.async_request_refresh = MagicMock(return_value=None)
+    coord.async_request_background_refresh = MagicMock(return_value=None)
     coord._schedule_backoff_timer(0)
 
     coord._backoff_cancel = None

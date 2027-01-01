@@ -1863,7 +1863,7 @@ Charger reads and writes reuse the accepted per-serial status deadline in
 normal operation and on cached reload. Stop and independent Summary readings
 keep their existing recovery paths. Refresh actions, local editors and
 read-only AI-managed displays retain their individual permission checks.
-Backup history has two five-minute checks. Its local cache starts at request
+Backup history has two fifteen-minute checks. Its local cache starts at request
 dispatch and the endpoint policy starts at successful receipt. Both must
 elapse before a normal refresh. Firmware
 catalogue and charger details become eligible after twelve hours and one hour
@@ -1874,7 +1874,7 @@ charger poll returns unchanged data. A skipped notification does not count as
 a firmware check. If notifications stop, the display still expires without
 triggering an extra request.
 Each display allows one slow interval plus 30 seconds for the refresh to
-finish. For backup history the allowance starts five minutes after successful
+finish. For backup history the allowance starts fifteen minutes after successful
 receipt. For firmware it starts at cache expiry. Each site retains the allowance
 for that observation until the next successful read. Neither cache hits nor
 changes to polling options renew expired data.
@@ -2970,11 +2970,20 @@ Config-entry diagnostics can read the history even while setup is retrying.
 
 ## Battery and event polling
 
-Idle battery settings, Storm Guard profile, grid outage context and battery
-status use five-minute intervals. Battery schedules and dashboard system
+Idle battery settings use a ten-minute cache. Storm Guard profile and grid
+outage context normally use five minutes. Battery status uses five minutes
+unless every known battery reports a normal local status and a charge
+reading under five minutes old. Cloud warnings and faults retain the
+normal cadence.
+With complete local coverage the integration waits up to ten minutes between
+successful cloud reads. Each poll checks coverage again. Loss of local data
+restores the normal interval. Local readings never confirm a cloud command
+or renew a cloud measurement. Backup history uses fifteen minutes.
+Battery schedules and dashboard system
 events (including standing alarms) use fifteen minutes plus up to ninety
 seconds of random delay. External changes can take that long plus the next
-coordinator poll to appear. The locked AI reserve exception retains the
+coordinator poll to appear. AI-managed grid controls retain five-minute
+checks. The locked AI reserve exception retains the
 shorter settings and profile cadence required for editing. Without a
 confirmed grid relay state, outage context retains its one-minute cadence.
 Schedule edits revalidate snapshots aged at least one minute before merging
@@ -2993,6 +3002,13 @@ one other HTTP 429 cooldown remains. This gives site status, settings,
 schedules and alerts a chance to recover before a background retry can
 recreate a second overlapping throttle. Existing per-endpoint deadlines
 and provider Retry-After limits still apply.
+
+During startup warmup, HTTP 429 cooldowns and the first minute after a
+site or endpoint failure cooldown ends, the refresh runner spaces optional cloud
+read admissions by 250 ms per site. Each request checks the site deadline after
+acquiring both HTTP slots and releases both before waiting. Live power,
+explicit refreshes and control confirmation skip the delay. Unrelated reads
+remain paced while a control is pending.
 
 The site metric `http_attempts_last_hour` counts attempts through the client's
 JSON and text request paths, including retries. It retains up to 65,536

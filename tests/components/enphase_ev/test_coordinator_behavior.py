@@ -2014,7 +2014,7 @@ async def test_backoff_timer_requests_refresh(hass, monkeypatch):
     from custom_components.enphase_ev import coordinator as coord_mod
 
     coord = _make_coordinator(hass, monkeypatch)
-    coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
 
     captured: dict[str, object] = {}
 
@@ -2043,7 +2043,7 @@ async def test_backoff_timer_requests_refresh(hass, monkeypatch):
     await task
     await asyncio.sleep(0)
 
-    assert coord.async_request_refresh.await_count == 1
+    assert coord.async_request_background_refresh.await_count == 1
     assert coord.backoff_ends_utc is None
     assert coord._backoff_cancel is None
     assert coord._backoff_refresh_tasks == set()  # noqa: SLF001
@@ -2070,7 +2070,7 @@ async def test_cleanup_cancels_fired_backoff_refresh(hass, monkeypatch) -> None:
         captured["callback"] = action
         return lambda: None
 
-    coord.async_request_refresh = _refresh  # type: ignore[method-assign]
+    coord.async_request_background_refresh = _refresh  # type: ignore[method-assign]
     monkeypatch.setattr(coord_mod, "async_call_later", _fake_call_later)
 
     coord._schedule_backoff_timer(1)  # noqa: SLF001
@@ -5249,6 +5249,10 @@ async def test_startup_publishes_timeseries_and_battery_before_history(
     monkeypatch.setattr(coord.evse_timeseries, "async_refresh", AsyncMock())
     monkeypatch.setattr(
         coord.evse_timeseries, "merge_charger_payloads", merge_timeseries
+    )
+    # Exercise publication order without real time delays between mocked requests.
+    monkeypatch.setattr(
+        coord.refresh_runner, "_background_read_delay", lambda family: 0.0
     )
     warmup = asyncio.create_task(coord.refresh_runner.async_startup_warmup_runner())
     try:
