@@ -9373,7 +9373,21 @@ async def test_cloud_failure_retires_incomplete_local_session(runtime, paired_ex
 
 
 @pytest.mark.parametrize(
-    "case", ["next", "stale", "conflict", "rollback", "cancel", "expired"]
+    "case",
+    [
+        "next",
+        "stale",
+        "conflict",
+        "rollback",
+        "cancel",
+        "expired",
+        "user",
+        "automation",
+        "select_rate",
+        "rate",
+        "reject",
+        "restore",
+    ],
 )
 async def test_gateway_confirmation_releases_planner_control(
     runtime, paired_export, hass, case
@@ -9432,6 +9446,49 @@ async def test_gateway_confirmation_releases_planner_control(
             with pytest.raises(ServiceValidationError):
                 await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
             assert sensor.extra_state_attributes["pending"]
+        elif case in {"reject", "restore"}:
+            transport.post.return_value.__aenter__.return_value.status = 422
+            if case == "restore":
+                runtime._store.async_save.side_effect = [None, OSError(), None]
+            with pytest.raises(ServiceValidationError):
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            assert runtime.pending is previous
+            assert sensor.native_value == "disabled"
+            assert sensor.extra_state_attributes["pending"] is (case == "restore")
+            await runtime.async_refresh()
+            assert not sensor.extra_state_attributes["pending"]
+            runtime._store.async_save.assert_awaited_with({"pending": previous})
+            assert transport.post.call_count == 2
+            return
+        elif case == "select_rate":
+            from custom_components.enphase_ev.select import ExportLimitSelect
+
+            async def change_rate(*args):
+                hass.config_entries.async_update_entry(
+                    entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+                )
+                return disabled
+
+            read.side_effect = change_rate
+            with pytest.raises(ServiceValidationError) as changed:
+                await ExportLimitSelect(coord).async_select_option("enable_limit")
+            assert changed.value.translation_key == "export_limit_changed"
+            assert runtime.pending is previous
+        elif case == "rate":
+
+            async def reserve(data):
+                hass.config_entries.async_update_entry(
+                    entry, options={**entry.options, OPT_EXPORT_LIMIT_SLEW_RATE: 6000}
+                )
+
+            runtime._store.async_save.side_effect = reserve
+            with pytest.raises(ServiceValidationError) as changed:
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            assert changed.value.translation_key == "export_limit_changed"
+            assert runtime.pending is previous
+            # The pre-header guard aborts before entering the second response.
+            transport.post.return_value.__aenter__.assert_awaited_once()
+            return
         elif case in {"rollback", "cancel"}:
             if case == "cancel":
                 runtime._store.async_save.side_effect = [asyncio.CancelledError(), None]
@@ -9450,7 +9507,16 @@ async def test_gateway_confirmation_releases_planner_control(
             await runtime.async_apply(None, confirm=True, expected_gateway=gateway)
             transport.post.assert_called_once()
             read.side_effect = [disabled, disabled, active]
-            await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            if case == "next":
+                await runtime.async_apply(0, confirm=True, expected_gateway=gateway)
+            else:
+                from homeassistant.core import Context
+                from custom_components.enphase_ev.select import ExportLimitSelect
+
+                entity = ExportLimitSelect(coord)
+                if case == "user":
+                    entity.async_set_context(Context(user_id="test"))
+                await entity.async_select_option("enable_limit")
             assert sensor.native_value == "zero_export"
             assert sensor.extra_state_attributes["pending"] is False
             assert transport.post.call_count == 2

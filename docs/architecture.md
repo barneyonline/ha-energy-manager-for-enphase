@@ -319,7 +319,12 @@ Older reservations retain their device ID check. The remaining retry cooldown fo
 to detect a late match until the next reservation. A late match after clearing
 is an observation only and does not renew the request or establish causality.
 
-The Export Limit dropdown captures the current pending timestamp for a direct
+A fresh, locally confirmed receipt awaiting cloud sync permits a new dropdown
+selection from a user or automation. A definitive rejection preserves the
+verified preflight reading while access remains valid. If restoring the earlier
+receipt fails, refresh or entry reload retries storage before allowing writes.
+
+For an unresolved change, the Export Limit dropdown captures the current pending timestamp for a direct
 Home Assistant user selection (a user ID and no parent context). This also applies
 to a direct user call to `select.select_option`. The runtime checks that timestamp
 and the dropdown defaults against the pending request under the entry lock before
