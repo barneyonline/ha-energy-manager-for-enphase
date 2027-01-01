@@ -897,7 +897,8 @@ absolute wattage, the gateway's own `slew_rate`, a separate
 `slew_rate_matches` flag and a Unix timestamp in `sampled_at`. A disabled
 gateway returns null watts and rate. A zero rate reported by the cloud
 can differ from the local rate even when both report zero export.
-`checking` means a comparison is outstanding. For `unavailable`, check
+`checking` means the integration is verifying gateway access or comparing
+export settings. For `unavailable`, check
 name resolution, network connectivity, account access and gateway
 support. For `certificate_mismatch`, verify the device before pairing again.
 
@@ -959,6 +960,20 @@ respecting longer retry delays. Issuance attempts are
 separated by at least five minutes and respect longer provider delays.
 A changed credential revision stops the current readers. A reload can
 restore monitoring only through the checks below.
+
+#### Read-only monitoring without an Activation UI token
+
+If the integration cannot extract a usable Activation UI token and referer
+from the Enlighten settings page, local monitoring can start from a single
+verified gateway in the site inventory. The integration checks the certificate
+and serial, pins the gateway and requests its owner token without reading
+local export settings. Missing or ambiguous inventory, an expired session
+or an explicit access denial cannot start this path. Export Limit remains
+unavailable and retries independently.
+In diagnostics, `local_health.status` reports `monitoring` after the gateway
+identity and owner credential checks succeed without an export comparison.
+Check `power_status` for actual meter availability. Local export and battery
+commands remain blocked until cloud verification resumes.
 
 #### Read-only monitoring during cloud outages
 
@@ -2285,6 +2300,12 @@ topology evidence retains a previously registered grid power sensor through
 reloads and temporary status failures. Only confirmed unsupported topology
 can remove it when no polled grid channel is known. A retained sensor never
 authorizes a new MQTT session or substitutes for fresh EVSE status.
+The Gateway inventory expires after 10 minutes, so a publication can land just
+before the next poll renews it. During that renewal the switch stays available
+and a running session keeps its source for at most one polling interval plus
+30 seconds. A failed or inconclusive read ends this allowance immediately.
+Turning the switch on meanwhile renews the inventory first. Starting a stream
+always requires the unexpired inventory.
 The switch's `data_source` attribute distinguishes the selected hardware path
 from its existing `source` attribute (polling or live display). Multiple charger
 sites, scheduled MQTT readings without a gateway and lease renewal are outside

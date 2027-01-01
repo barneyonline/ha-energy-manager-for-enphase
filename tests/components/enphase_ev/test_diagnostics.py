@@ -2784,3 +2784,26 @@ async def test_charger_config_diagnostics_invalid_and_missing(coordinator_factor
     assert "value" not in read()[DEFAULT_CHARGE_LEVEL_SETTING]
     runtime.state.prune(set())
     assert coord.evse_diagnostics_payloads()["charger_config"] == []
+
+
+async def test_standalone_settings_diagnostics(hass, config_entry, coordinator_factory):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"userDetails": {"email": "private@example.com"}}}
+    )
+    await coord._async_refresh_battery_settings()
+    entry = await diagnostics.async_get_config_entry_diagnostics(hass, config_entry)
+    metrics = entry["coordinator"]["site_metrics"]
+    assert "battery_settings" not in metrics["degraded_services"]
+    assert "battery_settings" not in metrics["degraded_endpoint_families"]
+    assert "battery_settings" not in metrics["endpoint_failure_details"]
+    assert entry["coordinator"]["site_id"] == "**REDACTED**"
+    assert "private@example.com" not in json.dumps(entry, default=str)

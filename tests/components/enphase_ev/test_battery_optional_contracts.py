@@ -395,3 +395,345 @@ async def test_old_reserve_restore_does_not_clear_newer_task(
     release.set()
     await old
     assert runtime.battery_state._battery_profile_recovery_restore_task is newer
+
+
+@pytest.mark.parametrize("early_read", [False, True])
+async def test_standalone_battery_settings_absent(coordinator_factory, early_read):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    runtime = coord.battery_runtime
+    coord.client.battery_settings_details = AsyncMock(return_value={"data": {}})
+    if early_read:
+        await coord._async_refresh_battery_settings()
+        assert (
+            "battery_settings"
+            in coord.collect_site_metrics()["degraded_endpoint_families"]
+        )
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    await coord._async_refresh_battery_settings()
+    assert (
+        "battery_settings"
+        not in coord.collect_site_metrics()["degraded_endpoint_families"]
+    )
+    coord.client.battery_settings_details.assert_awaited_once()
+    assert "battery_settings" not in coord.collect_site_metrics()["degraded_services"]
+    assert (
+        "battery_settings"
+        not in coord.collect_site_metrics()["endpoint_failure_details"]
+    )
+    assert not runtime.battery_settings_refresh_due()
+    coord.client.battery_site_settings.return_value = {"data": {"hasEncharge": True}}
+    await coord._async_refresh_battery_site_settings(force=True)
+    assert not runtime.standalone_settings_fields_absent()
+    assert not runtime.battery_settings_refresh_due()
+    assert (
+        "battery_settings" in coord.collect_site_metrics()["degraded_endpoint_families"]
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "unknown",
+        "expired",
+        "failed",
+        "rejected",
+        "gateway",
+        "stale_gateway",
+        "inventory_failure",
+        "battery",
+        "acb",
+        "new_bucket",
+        "restored",
+    ],
+)
+async def test_standalone_settings_keep_monitoring(coordinator_factory, case):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    runtime = coord.battery_runtime
+    flags = {"hasEncharge": case == "battery", "hasAcb": case == "acb"}
+    if case == "unknown":
+        flags.pop("hasEncharge")
+    coord.client.battery_site_settings.return_value = {
+        "data": flags,
+        "success": case != "rejected",
+    }
+    if case != "missing":
+        await coord._async_refresh_battery_site_settings()
+    if case == "expired":
+        runtime.battery_state._battery_site_settings_cache_until = time.monotonic() - 1
+    elif case == "failed":
+        coord.client.battery_site_settings.side_effect = TimeoutError()
+        await coord._async_refresh_battery_site_settings(force=True)
+    elif case == "gateway":
+        coord.inventory_runtime._gateway_inventory_empty = False
+    elif case == "stale_gateway":
+        coord.inventory_runtime._gateway_inventory_verified_until = time.monotonic() - 1
+    elif case == "inventory_failure":
+        coord.note_endpoint_family_failure("inventory_topology", TimeoutError())
+    elif case == "new_bucket":
+        coord._type_device_buckets = {"encharge": {"count": 1}}
+    elif case == "restored":
+        runtime.restore_storage_identities(frozenset({"battery"}))
+
+    coord.client.battery_settings_details = AsyncMock(return_value={"data": {}})
+    assert runtime.battery_settings_refresh_due()
+    await coord._async_refresh_battery_settings()
+    coord.client.battery_settings_details.assert_awaited_once()
+    assert (
+        "battery_settings" in coord.collect_site_metrics()["degraded_endpoint_families"]
+    )
+    assert (
+        coord._endpoint_family_health["battery_settings"].last_error
+        == "Invalid battery settings readback"
+    )
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_standalone_settings_denied(coordinator_factory, status):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    coord.client.battery_settings_details = AsyncMock(side_effect=_make_cre(status))
+    await coord._async_refresh_battery_settings()
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    assert coord.battery_settings_read_failed
+    assert coord.endpoint_family_next_retry_mono("battery_settings") is None
+    assert coord.battery_runtime.battery_settings_refresh_due()
+    await coord._async_refresh_battery_settings()
+    assert coord.client.battery_settings_details.await_count == 2
+
+
+@pytest.mark.parametrize("error", [_make_cre(429), TimeoutError(), {"success": False}])
+async def test_standalone_settings_failure_recovery(coordinator_factory, error):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    runtime = coord.battery_runtime
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[error, {"data": {"batteryBackupPercentage": 25}}]
+    )
+    await coord._async_refresh_battery_settings()
+    retry = coord.endpoint_family_next_retry_mono("battery_settings")
+    assert retry is not None
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    assert not runtime.standalone_settings_fields_absent()
+    assert (
+        "battery_settings" in coord.collect_site_metrics()["degraded_endpoint_families"]
+    )
+    await coord._async_refresh_battery_settings()
+    assert coord.endpoint_family_next_retry_mono("battery_settings") == retry
+    coord.client.battery_settings_details.assert_awaited_once()
+    coord.client.battery_site_settings.return_value = {"data": {"hasEncharge": True}}
+    await coord._async_refresh_battery_site_settings(force=True)
+    await coord._async_refresh_battery_settings(force=True)
+    assert not coord.endpoint_family_has_failures("battery_settings")
+
+
+async def test_standalone_shared_settings_sources(coordinator_factory):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    coord.client.evse_feature_flags = AsyncMock(return_value={})
+    coord.client._battery_config_request = AsyncMock(
+        return_value={"data": {"userDetails": {"isHost": True}, "supportsMqtt": True}}
+    )
+    for country, region, zone, owner in (
+        ("DE", "EU", "Europe/Berlin", True),
+        ("FR", "EMEA", "Europe/Paris", False),
+    ):
+        coord.client.battery_site_settings.return_value = {
+            "data": {
+                "hasEncharge": False,
+                "hasAcb": False,
+                "countryCode": country,
+                "region": region,
+                "timezone": zone,
+                "userDetails": {"isOwner": owner},
+            }
+        }
+        await coord._async_refresh_battery_site_settings(force=True)
+        await coord._async_refresh_battery_settings()
+        assert coord.battery_country_code == country
+        assert coord.battery_region == region
+        assert coord.site_timezone == coord.reported_site_timezone == zone
+        assert coord.battery_user_is_owner is owner
+        await coord.evse_feature_flags_runtime.async_refresh()
+        coord.client.evse_feature_flags.assert_awaited_with(country=country)
+
+    coord.client._battery_config_request.assert_awaited_once()
+    assert coord.client.battery_settings_role_evidence["isHost"][1] is True
+    assert coord.client._battery_config_supports_mqtt is True
+    metrics = coord.collect_site_metrics()
+    assert "battery_settings" not in metrics["degraded_services"]
+    assert "battery_settings" not in metrics["endpoint_failure_details"]
+
+
+async def test_standalone_settings_transition(coordinator_factory):
+    from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    preference = {"useBatteryForEVSE": True, "batteryLimit": 30, "minBatteryLimit": 10}
+    coord.client.battery_settings_details = AsyncMock(
+        side_effect=[{}, {}, {"data": {"devices": {"iqEvse": preference}}}]
+    )
+    await coord._async_refresh_battery_settings()
+    sensor = EnphaseSiteServiceStatusSensor(coord)
+    assert "battery_settings" not in sensor.extra_state_attributes["degraded_services"]
+    assert coord.battery_settings_read_failed
+    assert coord.endpoint_family_last_success_mono("battery_settings") is None
+    await coord._async_refresh_battery_settings(force=True)
+    assert "battery_settings" in coord.collect_site_metrics()["degraded_services"]
+    await coord._async_refresh_battery_settings(force=True)
+    assert not coord.battery_settings_read_failed
+    assert coord.battery_ev_preferences_discovered
+    assert coord.battery_runtime.ev_preferences.value.limit == 30
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        None,
+        [],
+        {},
+        {"data": None},
+        {"data": {"hasEncharge": False}},
+        {"data": {"hasAcb": False}},
+        {"data": None, "hasEncharge": False, "hasAcb": False},
+    ],
+)
+async def test_standalone_site_settings_freshness(coordinator_factory, replacement):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    flags = {"hasEncharge": False, "hasAcb": False, "hasEnpower": False}
+    coord.client.battery_site_settings.side_effect = [
+        {"data": flags},
+        replacement,
+        flags,
+    ]
+    coord.client.battery_settings_details = AsyncMock(return_value={"data": {}})
+    await coord._async_refresh_battery_site_settings()
+    await coord._async_refresh_battery_settings()
+    assert "battery_settings" not in coord.collect_site_metrics()["degraded_services"]
+
+    state = coord.battery_runtime.battery_state
+    state._battery_site_settings_cache_until = time.monotonic() - 1
+    assert "battery_settings" in coord.collect_site_metrics()["degraded_services"]
+    await coord._async_refresh_battery_site_settings(force=True)
+    assert "battery_settings" in coord.collect_site_metrics()["degraded_services"]
+
+    await coord._async_refresh_battery_site_settings(force=True)
+    assert "battery_settings" not in coord.collect_site_metrics()["degraded_services"]
+    coord.client.battery_settings_details.assert_awaited_once()
+
+
+@pytest.mark.parametrize("storage", [False, True])
+@pytest.mark.parametrize(
+    "devices", [{}, {"iqEvse": {}}, {"iqEvse": {"batteryLimit": 20}}]
+)
+async def test_incomplete_devices_do_not_confirm_settings(
+    coordinator_factory, storage, devices
+):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": storage, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"devices": devices, "userDetails": {"isHost": True}}}
+    )
+    await coord._async_refresh_battery_settings()
+    assert coord.battery_settings_read_failed
+    assert coord.endpoint_family_last_success_mono("battery_settings") is None
+    assert coord.endpoint_family_next_retry_mono("battery_settings") is not None
+    coord.observe_cloud_incident({})
+    metrics = coord.collect_site_metrics()
+    assert ("battery_settings" in metrics["degraded_services"]) is storage
+    assert ("battery_settings" in metrics["endpoint_failure_details"]) is storage
+
+
+async def test_standalone_metrics_share_one_freshness_decision(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    coord.client.battery_settings_details = AsyncMock(return_value={"data": {}})
+    await coord._async_refresh_battery_settings()
+    decision = Mock(side_effect=[True, False])
+    monkeypatch.setattr(
+        coord.battery_runtime, "standalone_settings_fields_absent", decision
+    )
+    for expired in (False, True):
+        metrics = coord.collect_site_metrics()
+        for key in (
+            "degraded_services",
+            "degraded_endpoint_families",
+            "endpoint_failure_details",
+        ):
+            assert ("battery_settings" in metrics[key]) is expired
+
+
+@pytest.mark.parametrize("failure", ["missing", "forced", "timeout"])
+async def test_reload_preserves_battery_settings_failure_kind(
+    coordinator_factory, failure
+):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    source = coordinator_factory()
+    source.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"devices": {}}},
+        side_effect=TimeoutError() if failure == "timeout" else None,
+    )
+    await source._async_refresh_battery_settings(force=failure == "forced")
+    deadline = source.endpoint_family_next_retry_mono("battery_settings")
+    assert deadline is not None
+
+    restored = coordinator_factory()
+    restored.restore_reload_cooldowns(source.capture_reload_cooldowns())
+    assert "battery_settings" in restored.collect_site_metrics()["degraded_services"]
+    _confirm_standalone(restored)
+    restored.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await restored._async_refresh_battery_site_settings()
+    restored.client.battery_settings_details = AsyncMock()
+    await restored._async_refresh_battery_settings()
+    restored.client.battery_settings_details.assert_not_awaited()
+    assert restored.endpoint_family_next_retry_mono("battery_settings") == deadline
+    assert restored.endpoint_family_last_success_mono("battery_settings") is None
+    assert restored.battery_settings_read_failed
+    assert restored.battery_runtime.ev_preferences.value is None
+    metrics = restored.collect_site_metrics()
+    for key in ("degraded_services", "degraded_endpoint_families"):
+        assert ("battery_settings" in metrics[key]) is (failure != "missing")
+
+    restored.client.battery_site_settings.return_value = {"data": {"hasEncharge": True}}
+    await restored._async_refresh_battery_site_settings(force=True)
+    assert "battery_settings" in restored.collect_site_metrics()["degraded_services"]

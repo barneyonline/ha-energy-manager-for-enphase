@@ -35,6 +35,7 @@ from .errors import (
     ActivationReadDeferred,
     ActivationSessionExpired,
     ActivationSettingsRetryError,
+    ActivationContextUnavailable,
     ActivationWriteOutcomeUnknown,
     EnphaseLoginWallUnauthorized,
     EnlightenReadSuperseded,
@@ -245,9 +246,11 @@ async def async_prepare_activation_auth(
     context = _activation_context_from_settings_html(payload)
     if context is None:
         _LOGGER.debug(
-            "Activation UI token was not present in settings for site %s",
+            "Activation UI context unavailable in settings for site %s",
             redact_site_id(self._site),
         )
+        if propagate_transient:
+            raise ActivationContextUnavailable("Activation session unavailable")
         return False
     if context != (self._activation_token, self._activation_referer):
         self._activation_token, self._activation_referer = context

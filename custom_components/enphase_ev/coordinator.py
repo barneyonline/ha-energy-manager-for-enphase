@@ -1413,7 +1413,15 @@ class EnphaseCoordinator(
         """Republish time-sensitive controls and binary states even in backoff."""
         self._clear_source_expiry()
         now = dt_util.utcnow()
+        # An idle Live Power switch has no stream timer to publish expiry.
+        inventory = self.inventory_runtime
+        display_deadline = inventory.gateway_inventory_display_deadline
         pending = (
+            (
+                now + timedelta(seconds=display_deadline - time.monotonic())
+                if inventory.gateway_inventory_empty and display_deadline is not None
+                else None
+            ),
             family_deadline(self, "battery_settings"),
             family_deadline(self, "battery_schedules"),
             family_deadline(self, "battery_backup_history"),
@@ -3298,6 +3306,7 @@ class EnphaseCoordinator(
             timeseries=timeseries.capture_cooldowns() if timeseries is not None else (),
             charger_config=self.evse_runtime.capture_config_cooldowns(),
             charge_mode=self.evse_runtime.capture_charge_mode_cooldowns(),
+            battery_settings_fields_missing=self.battery_runtime.settings_fields_missing,
         )
 
     def restore_reload_cooldowns(self, cooldowns: ReloadCooldowns) -> None:
@@ -3312,6 +3321,11 @@ class EnphaseCoordinator(
             health.next_retry_mono = family_cooldown.until
             health.next_retry_utc = family_cooldown.utc_deadline
             health.cooldown_active = True
+            if family == "battery_settings":
+                # Retain only the failure kind. Fresh discovery determines visibility.
+                self.battery_runtime.settings_fields_missing = (
+                    cooldowns.battery_settings_fields_missing
+                )
         self.schedule_sync.restore_read_cooldowns(cooldowns.schedule_reads)
         if cooldown := cooldowns.scheduler:
             self._scheduler_available = False

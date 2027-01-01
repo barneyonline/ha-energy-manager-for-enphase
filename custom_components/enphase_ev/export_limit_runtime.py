@@ -31,6 +31,7 @@ from .api_client.common import (
 from .api_client.errors import (
     ActivationReadDeferred,
     ActivationSessionExpired,
+    ActivationContextUnavailable,
     EnphaseLoginWallUnauthorized,
     UnclassifiedForbiddenResponse,
     provider_status_received,
@@ -810,11 +811,13 @@ class ExportLimitRuntime:
                     translation_key="gateway_certificate",
                 )
             elif status in {
+                GatewayStatus.MONITORING,
                 GatewayStatus.MATCHED,
                 GatewayStatus.DIFFERENT,
             }:
                 ir.async_delete_issue(self.coordinator.hass, DOMAIN, issue_id)
-                self._reconcile_observation()
+                if status != GatewayStatus.MONITORING:
+                    self._reconcile_observation()
             self._publish()
 
     def _reconcile_observation(self) -> None:
@@ -1555,6 +1558,17 @@ class ExportLimitRuntime:
         self._note_read_failure()
         provider_delay = retry_after_delay(err) or 0.0
         self._schedule_read_retry(provider_delay, background=background)
+        # An owner can have a valid Enlighten session without an Activation UI
+        # token. Keep the export failure visible, never synthesize a SiteLimit.
+        if (
+            self._local
+            and stage == "settings"
+            and isinstance(err, ActivationContextUnavailable)
+            and self._is_active()
+            and self._local.start_owner_monitor(self.coordinator, self._publish_local)
+        ):
+            self._expire_readback(keep_monitor=True)
+            return
         # The settings service can return 404 while the gateway still exists.
         # Never extend this display grace to a missing gateway identity.
         display_grace = background and stage == "settings" and status == 404
