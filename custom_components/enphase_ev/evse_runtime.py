@@ -1927,6 +1927,11 @@ class EvseRuntime:
             )
             if not self._charging_command_is_current(sn_str, token):
                 return self._charging_result_after_command_change(result)
+            if not (
+                isinstance(result, dict)
+                and result.get("status") in _START_NOOP_STATUSES
+            ):
+                coord.observe_charging_command(sn_str, True)
             coord.set_desired_charging(sn_str, True)
             coord.set_charging_expectation(sn_str, True, hold_for=hold_seconds)
             coord.kick_fast(int(hold_seconds))
@@ -2196,6 +2201,8 @@ class EvseRuntime:
             )
             if not self._charging_command_is_current(sn_str, token):
                 return self._charging_result_after_command_change(result)
+            if not (isinstance(result, dict) and result.get("status") == "not_active"):
+                coord.observe_charging_command(sn_str, False)
             coord.set_desired_charging(sn_str, False)
             coord.set_charging_expectation(sn_str, False, hold_for=hold_seconds)
             coord.kick_fast(fast_seconds)

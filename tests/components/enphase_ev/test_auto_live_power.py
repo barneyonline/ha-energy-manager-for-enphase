@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.enphase_ev.api_client import evse_surface
+from custom_components.enphase_ev.cloud_incident import CloudIncident
 from custom_components.enphase_ev.options_flow import OptionsFlowHandler
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.switch import LivePowerSwitch
@@ -430,3 +432,183 @@ async def test_gateway_meter_values(live_site, monkeypatch, country, plugged):
             client.trigger_message.assert_not_awaited()
     finally:
         await live_site.live_status.async_stop()
+
+
+@pytest.fixture
+async def command_site(live_site):
+    """Accept commands without publishing the delayed charger confirmation."""
+    coord = live_site.coordinator
+    coord.client.start_charging = AsyncMock(return_value={"status": "ok"})
+    coord.client.stop_charging = AsyncMock(return_value={"status": "ok"})
+    coord.client.start_live_stream = AsyncMock(return_value={})
+    coord.async_request_refresh = AsyncMock()
+    await refresh(live_site, False, pluggedIn=True)
+    yield live_site
+    await live_site.live_status.async_stop()
+    coord.kick_fast(0)
+
+
+async def _command(coord, charging, **kwargs):
+    if charging:
+        result = await coord.async_start_charging(RANDOM_SERIAL, **kwargs)
+    else:
+        result = await coord.async_stop_charging(RANDOM_SERIAL)
+    await asyncio.sleep(0)
+    return result
+
+
+@pytest.mark.parametrize("charging", [True, False])
+async def test_accepted_command_starts_live_power_once(command_site, charging):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await refresh(runtime, not charging, pluggedIn=True)
+    await live.async_stop()
+    coord.client.stream_live_power.reset_mock()
+
+    await _command(coord, charging)
+    assert live.live_power_active
+    # Acceptance is not a charger report.
+    assert runtime._charging_reports[RANDOM_SERIAL][0] is not charging
+    deadline = live.live_power_ends_at
+    _, sent = runtime._commanded_charging[RANDOM_SERIAL]
+    pending = (charging, sent - timedelta(minutes=5))
+    runtime._commanded_charging[RANDOM_SERIAL] = pending
+    await _command(coord, charging)
+    assert live.live_power_ends_at == deadline
+    assert runtime._commanded_charging[RANDOM_SERIAL] == pending
+
+    # Turning it off is final for this command, the next change is new.
+    await live.async_stop()
+    await refresh(runtime, charging, pluggedIn=True)
+    coord.client.stream_live_power.assert_awaited_once()
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert coord.client.stream_live_power.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("charging", "marker_age"),
+    [
+        pytest.param(False, timedelta(minutes=5), id="opposite-command"),
+        pytest.param(True, timedelta(minutes=15), id="expired-command"),
+    ],
+)
+async def test_command_restarts_ended_live_power(command_site, charging, marker_age):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await _command(coord, True)
+    assert live.live_power_active
+    await live.async_stop()
+    assert not live.live_power_active
+    previous, sent = runtime._commanded_charging[RANDOM_SERIAL]
+    assert previous is True
+    runtime._commanded_charging[RANDOM_SERIAL] = (previous, sent - marker_age)
+
+    assert await _command(coord, charging) == {"status": "ok"}
+    assert live.live_power_active
+    assert coord.client.stream_live_power.await_count == 2
+    direction, updated = runtime._commanded_charging[RANDOM_SERIAL]
+    assert direction is charging
+    assert updated >= sent
+
+
+async def test_confirmed_change_after_command_window(command_site):
+    runtime = command_site
+    await _command(runtime.coordinator, True)
+    await runtime.live_status.async_stop()
+    charging, sent = runtime._commanded_charging[RANDOM_SERIAL]
+    runtime._commanded_charging[RANDOM_SERIAL] = (
+        charging,
+        sent - timedelta(minutes=15),
+    )
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+async def test_command_during_running_session_keeps_confirmed_start(
+    command_site, charging
+):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await refresh(runtime, not charging, pluggedIn=True)
+    await live.async_stop()
+    assert runtime.start_live_power(coord.hass)
+    await asyncio.sleep(0)
+    assert live.live_power_active
+    deadline = live.live_power_ends_at
+    assert deadline is not None
+
+    assert await _command(coord, charging) == {"status": "ok"}
+    assert live.live_power_ends_at == deadline
+    await LivePowerSwitch(runtime).async_turn_off()
+    assert not live.live_power_active
+    await refresh(runtime, charging, pluggedIn=True)
+    assert not live.live_power_active
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert live.live_power_active
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["option", "entry", "runtime", "rejected", "not_ready", "not_active", "active"],
+)
+async def test_command_without_accepted_change(hass, command_site, case):
+    runtime = command_site
+    coord = runtime.coordinator
+    charging = case != "not_active"
+    if case == "option":
+        hass.config_entries.async_update_entry(coord.config_entry, options={})
+    elif case == "entry":
+        coord.config_entry = None
+    elif case == "runtime":
+        coord.config_entry.runtime_data = None
+    elif case == "rejected":
+        coord.client.start_charging.return_value = {"status": "rejected"}
+    elif case == "not_ready":
+        coord.client.start_charging.return_value = {"status": "not_ready"}
+    elif case == "not_active":
+        coord.client.stop_charging.return_value = {"status": "not_active"}
+    else:
+        coord.client.start_charging.return_value = {"status": "already_charging"}
+    if case == "rejected":
+        with pytest.raises(HomeAssistantError):
+            await _command(coord, charging)
+    else:
+        await _command(coord, charging)
+    assert not runtime.live_status.live_power_active
+    assert not runtime._commanded_charging
+    coord.client.stream_live_power.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["backoff", "outage", "route"])
+async def test_blocked_command_leaves_confirmed_start(command_site, monkeypatch, case):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    with monkeypatch.context() as patch:
+        if case == "backoff":
+            patch.setattr(
+                live, "_auto_retry_at", asyncio.get_running_loop().time() + 60
+            )
+        elif case == "outage":
+            patch.setattr(coord, "cloud_incident", CloudIncident("outage"))
+        else:
+            patch.setattr(coord.inventory_view, "primary_gateway_serial", lambda: None)
+        await _command(coord, True)
+        assert not live.live_power_active
+    await refresh(runtime, True, pluggedIn=True)
+    assert live.live_power_active
+
+
+async def test_opposite_command_replaces_the_pending_change(command_site):
+    runtime = command_site
+    coord = runtime.coordinator
+    await _command(coord, True)
+    await _command(coord, False)
+    assert not runtime._commanded_charging
+    await runtime.live_status.async_stop()
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active

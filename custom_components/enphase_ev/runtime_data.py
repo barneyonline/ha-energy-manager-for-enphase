@@ -36,6 +36,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from .weather import EnphaseWeatherCoordinator
 
 
+# A command and its confirmed report belong to one bounded Live Power session.
+_COMMAND_LIVE_POWER_WINDOW = timedelta(minutes=15)
+
+
 @dataclass(slots=True)
 class EnphaseRuntimeData:
     """Runtime objects attached to a loaded config entry."""
@@ -45,6 +49,9 @@ class EnphaseRuntimeData:
         default_factory=LiveStatusRuntime, init=False
     )
     _charging_reports: dict[str, tuple[bool, datetime]] = field(
+        default_factory=dict, init=False
+    )
+    _commanded_charging: dict[str, tuple[bool, datetime]] = field(
         default_factory=dict, init=False
     )
     activity_publisher: ActivityPublisher | None = None
@@ -223,17 +230,47 @@ class EnphaseRuntimeData:
                 continue
             self._charging_reports[serial] = (charging, observed)
             if prior is not None and prior[1] > cutoff and prior[0] != charging:
+                command = self._commanded_charging.get(serial)
+                if command is not None and command[0] == charging:
+                    # Live Power already ran for this change. Do not reopen it.
+                    del self._commanded_charging[serial]
+                    if now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
+                        continue
                 changed = True
+        if changed:
+            self._start_automatic_live_power(charger_data=charger_data)
+
+    def observe_charging_command(self, serial: str, charging: bool) -> None:
+        """Show power early, without treating acceptance as confirmed charging."""
+        command = self._commanded_charging.get(serial)
+        now = dt_util.utcnow()
+        if command is not None:
+            if command[0] != charging:
+                del self._commanded_charging[serial]
+                if self.live_status.live_power_active:
+                    return
+            elif now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
+                return
+        if self.live_status.live_power_active or self._start_automatic_live_power():
+            self._commanded_charging[serial] = (charging, now)
+
+    def _start_automatic_live_power(
+        self,
+        *,
+        charger_data: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> bool:
+        """Start once, without extending a session or ignoring provider delays."""
+        coord = self.coordinator
         if (
-            changed
-            and not self.live_status.live_power_active
-            and not self.live_status.auto_live_power_backoff
-            and coord.runtime_active
-            and coord.cloud_incident.phase == "ok"
-            and not coord.cloud_retry_delay
-            and not coord._auth_block_active()
+            self.live_status.live_power_active
+            or self.live_status.auto_live_power_backoff
+            or not coord.runtime_active
+            or coord.cloud_incident.phase != "ok"
+            or coord.cloud_retry_delay
+            or coord._auth_block_active()
         ):
-            self.start_live_power(coord.hass, charger_data=charger_data)
+            return False
+        return self.start_live_power(coord.hass, charger_data=charger_data)
 
     def start_live_power(
         self,

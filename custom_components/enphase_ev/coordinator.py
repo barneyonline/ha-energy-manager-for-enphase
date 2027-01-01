@@ -7740,6 +7740,15 @@ class EnphaseCoordinator(
 
         raise ConfigEntryAuthFailed
 
+    def observe_charging_command(self, sn: str, charging: bool) -> None:
+        """Start optional Live Power for a command accepted by Enphase."""
+        entry = self.config_entry
+        if entry is None or entry.options.get(OPT_EVSE_AUTO_LIVE_POWER) is not True:
+            return
+        runtime = getattr(entry, "runtime_data", None)
+        if isinstance(runtime, EnphaseRuntimeData) and runtime.coordinator is self:
+            runtime.observe_charging_command(sn, charging)
+
     async def async_start_charging(
         self,
         sn: str,

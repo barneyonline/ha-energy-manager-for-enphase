@@ -2318,6 +2318,13 @@ integration, credential storage, or new polling schedule is introduced.
 On standalone sites without a polled grid reading, the grid power sensor is
 unavailable outside a Live Power session.
 
+With the optional automatic start enabled, Live Power opens after Enphase accepts
+a start or stop command from Home Assistant, or after fresh status confirms
+a change made elsewhere. An accepted command is not a charging report. Its later
+confirmation within 15 minutes does not reopen a session that ended or was
+turned off. A running session keeps its deadline. If provider backoff, an outage
+or an unconfirmed route blocks the command, the confirmed change can still start it.
+
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including
 previously disabled entries, without waiting for cloud inventory. Switching it on
