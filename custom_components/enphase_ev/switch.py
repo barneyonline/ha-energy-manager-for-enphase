@@ -651,7 +651,7 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
     def available(self) -> bool:
         return (
             self._runtime.sensors_ready
-            and self._entry_runtime.live_power_serial() is not None
+            and self._entry_runtime.displayed_live_power_route()[1] is not None
         )
 
     @property
@@ -697,7 +697,7 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
                 ],
             },
             "source": runtime.source,
-            "data_source": self._entry_runtime.live_power_route()[0],
+            "data_source": self._entry_runtime.displayed_live_power_route()[0],
             "session_ends_at": (
                 runtime.live_power_ends_at.isoformat()
                 if runtime.live_power_ends_at is not None
@@ -733,6 +733,7 @@ class LivePowerSwitch(CoordinatorEntity, SwitchEntity):  # type: ignore[misc]
             self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._entry_runtime.async_renew_live_power_route()
         if not self._entry_runtime.start_live_power(self.hass):
             raise_translated_service_validation(
                 translation_domain=DOMAIN,

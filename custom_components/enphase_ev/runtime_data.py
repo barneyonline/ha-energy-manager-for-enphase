@@ -99,8 +99,14 @@ class EnphaseRuntimeData:
         self.internal_data_updates.clear()
         self.reload_suppression_count = 0
 
-    def _discover_live_power_route(self) -> tuple[str | None, str | None] | None:
-        """Distinguish an unsupported site from incomplete discovery."""
+    def _discover_live_power_route(
+        self, *, display: bool = False
+    ) -> tuple[str | None, str | None] | None:
+        """Distinguish an unsupported site from incomplete discovery.
+
+        Display state can outlast the inventory proof by one scheduled renewal.
+        Starting a stream always requires the unexpired proof.
+        """
         coordinator = self.coordinator
         inventory = getattr(coordinator, "inventory_view", None)
         if inventory is None:
@@ -120,7 +126,11 @@ class EnphaseRuntimeData:
             inventory_runtime is None
             or inventory_runtime.gateway_inventory_ready is not True
             or inventory_runtime.gateway_inventory_empty is not True
-            or inventory_runtime.gateway_inventory_expired
+            or (
+                inventory_runtime.gateway_inventory_display_expired
+                if display
+                else inventory_runtime.gateway_inventory_expired
+            )
             or inventory_runtime.unverified_gateway_serials
             or getattr(coordinator, "_reload_core_pending", False)
         ):
@@ -146,6 +156,17 @@ class EnphaseRuntimeData:
     def live_power_route(self) -> tuple[str | None, str | None]:
         """Select a gateway first, or one EVSE with confirmed gateway absence."""
         return self._discover_live_power_route() or (None, None)
+
+    def displayed_live_power_route(self) -> tuple[str | None, str | None]:
+        """Keep the confirmed source while its scheduled renewal is running."""
+        return self._discover_live_power_route(display=True) or (None, None)
+
+    async def async_renew_live_power_route(self) -> None:
+        """Renew an expired proof before a command uses the displayed source."""
+        if self.live_power_serial() is None and self.displayed_live_power_route()[1]:
+            await self.coordinator.inventory_runtime._async_refresh_devices_inventory()
+            self.sync_live_status_gateway()
+            await self.live_status.async_wait_for_route_cleanup()
 
     def standalone_live_capability(self) -> bool | None:
         """Return confirmed support, confirmed absence, or unknown topology.
@@ -173,8 +194,8 @@ class EnphaseRuntimeData:
         return route[0] == "standalone_evse"
 
     def standalone_live_serial(self) -> str | None:
-        """Return the confirmed standalone charger, not a gateway identity."""
-        source, serial = self.live_power_route()
+        """Return the displayed standalone charger, not a gateway identity."""
+        source, serial = self.displayed_live_power_route()
         return serial if source == "standalone_evse" else None
 
     def live_power_serial(self) -> str | None:
@@ -247,7 +268,7 @@ class EnphaseRuntimeData:
         if serial is None:
             return False
         if source == "standalone_evse":
-            return self.live_status.start_live_power(
+            started = self.live_status.start_live_power(
                 hass,
                 partial(
                     stream_standalone_evse,
@@ -258,6 +279,9 @@ class EnphaseRuntimeData:
                 serial,
                 freshness_s=EVSE_LIVE_FRESHNESS_S,
             )
+            if started:
+                self._displayed_session_serial()
+            return started
         stream = coordinator.client.stream_live_power
         if chargers := self.live_status.charger_serials:
             stream = partial(
@@ -326,9 +350,23 @@ class EnphaseRuntimeData:
             gateway, interval_s=interval.total_seconds() if interval else 0.0
         )
 
+    def _displayed_session_serial(self) -> str | None:
+        """Track the current inventory proof even before renewal begins."""
+        source, serial = self.displayed_live_power_route()
+        if self.live_status.live_power_active:
+            self.live_status.schedule_route_check(
+                (
+                    self.coordinator.inventory_runtime.gateway_inventory_display_deadline
+                    if source == "standalone_evse"
+                    else None
+                ),
+                self._displayed_session_serial,
+            )
+        return serial
+
     def sync_live_status_gateway(self) -> None:
         """Refresh the source identity for live and scheduled readings."""
-        self.live_status.sync_gateway(self.live_power_serial)
+        self.live_status.sync_gateway(self._displayed_session_serial)
 
     async def async_stop_weather(self) -> None:
         """Stop and release the optional weather child coordinator."""
