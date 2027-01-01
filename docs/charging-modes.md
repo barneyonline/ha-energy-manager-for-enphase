@@ -97,7 +97,11 @@ needs verification. A type may still be present for an inactive window. See also
 **Charging Amps** can remain visible in Smart or Green. **Set Amps** can be unknown.
 A stored setpoint
 does not override automatic current management. Manual on supported non-Gen1
-chargers writes the persistent default directly. The session path can store
+chargers writes the persistent default directly. If you switch charging on
+while that change awaits confirmation, Start includes the accepted amps
+on chargers that support a session limit. If a session limit is unavailable,
+Start is blocked while the change is pending. Retry after Enphase confirms
+the new default. The session path can store
 a value for the next start and restart an active session when applicable.
 Scheduled timing stays with Enphase. `IMMEDIATE` is an operating value,
 not a selector option. Capability, fresh status, limits and command guards

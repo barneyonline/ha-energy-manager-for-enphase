@@ -1087,8 +1087,18 @@ hidden entities from device, area, floor and label targets. Charging Amps
 keeps its existing mode-specific behaviour for those targets.
 If Gen1 is confirmed later, the integration
 removes its own visibility restriction and respects user-hidden entities.
-An implicit start omits `chargingLevel`; an explicit start
-service argument still requests the supplied current. The runtime keeps an
+
+A Manual start normally omits `chargingLevel`. When a default current write is
+pending for that charger, Start waits for submission to finish and sends the
+accepted current as a strict session limit where supported, without waiting
+for config readback. Chargers without session current control require
+confirmed readback before their connector-only start. A pending `reqValue`
+takes precedence over the previous `value`. With no pending target, the PUT
+response's `value` is the accepted limit, even when lower than requested.
+A higher response cannot raise the Manual start limit above the selection.
+An explicit start service argument takes precedence. Automatic recovery
+follows the latest default for a slider-based start, even when the original
+Start included a temporary limit. The runtime keeps an
 accepted connector and explicit limit together, separate from the transport
 cache, and reuses both when automatically resuming the same intent. A
 superseded Start invalidates recovery before the next command acquires the
@@ -1104,7 +1114,8 @@ last accepted sample. Chargers without timestamps can still report explicit
 disconnects until timestamped evidence is available.
 An invalid explicit limit is not silently dropped or increased on resume.
 The Current Amps sensor prefers the active session current, then the explicit
-session limit, then the confirmed default. Native Manual power estimation uses
+session limit, then a temporary limit from an accepted Start while its own
+default write is pending, then the confirmed default. Native Manual power estimation uses
 the new refresh row and applies the default ceiling only for a known implicit
 start. After a reload or external start, a missing session current leaves the
 hardware limit as the ceiling. A cumulative energy window retains its highest observed
