@@ -388,6 +388,7 @@ class ExportLimitRuntime:
         self._cleanup_display_deadline_key = f"{storage_key}.unsent_cleanup"
         self._read_deadline_key = f"{storage_key}.read_deadline"
         self._prior_cleared: dict[str, Any] | None = None
+        self._restore_local_key = f"{storage_key}.restore_local"
         self._prior_local: dict[str, Any] | None = None
         self._retry_deadline_key = f"{storage_key}.retry_deadline"
         self._submit_denied_key = f"{storage_key}.submit_denied"
@@ -711,6 +712,11 @@ class ExportLimitRuntime:
         return datetime.fromtimestamp(self.pending["started"], timezone.utc).isoformat()
 
     @property
+    def select_retry_at(self) -> str | None:
+        """A settled local receipt is not a request to retry."""
+        return self.pending_requested_at if self._control_baseline is None else None
+
+    @property
     def _prolonged_unconfirmed(self) -> bool:
         return bool(
             self.pending
@@ -932,6 +938,8 @@ class ExportLimitRuntime:
             and self.pending
             and self._gateway_verified
             and self.pending.get("local_confirmed") is True
+            and self._changed_observation is not self.pending
+            and self._restore_local_key not in self.coordinator.hass.data
             and self.snapshot
             and self.snapshot.supported
             and self._local.last_success >= self.pending["started"]
@@ -1091,9 +1099,12 @@ class ExportLimitRuntime:
 
     async def _load(self) -> None:
         confirmed = self._confirmed_cleanup_key in self.coordinator.hass.data
-        if confirmed or self._unsent_cleanup_pending:
+        previous = self.coordinator.hass.data.get(self._restore_local_key)
+        if previous is not None or confirmed or self._unsent_cleanup_pending:
             try:
-                if confirmed:
+                if previous is not None:
+                    await self._restore_local_receipt(previous)
+                elif confirmed:
                     self._acknowledged_at, self._late_match_at = (
                         self.coordinator.hass.data[self._confirmed_cleanup_key]
                     )
@@ -1118,6 +1129,8 @@ class ExportLimitRuntime:
             )
         if self._loaded:
             await self._flush_observation()
+            if self._restore_local_key in self.coordinator.hass.data:
+                fail("export_limit_unavailable")
             return
         saved = await self._store.async_load()
         if isinstance(saved, dict):
@@ -1290,7 +1303,8 @@ class ExportLimitRuntime:
 
     async def _restore_local_receipt(self, previous: dict[str, Any]) -> None:
         """Keep watching the prior gateway change if its replacement was not sent."""
-        await self._store.async_save({"pending": previous})
+        # Retain the receipt across failed saves and entry reloads. No new
+        # write can proceed until _load has persisted the rollback.
         self.pending = previous
         self._acknowledged_at = previous.get("acknowledged_at")
         self._submission_returned = bool(self._acknowledged_at)
@@ -1298,7 +1312,16 @@ class ExportLimitRuntime:
             "pending" if self._observing_acknowledged_request() else "unconfirmed"
         )
         self._reconcile_observation()
+        await self._persist_local_receipt(previous)
         self._publish()
+
+    async def _persist_local_receipt(self, receipt: dict[str, Any]) -> None:
+        """Keep local feedback pending through storage failure and entry reload."""
+        shared = self.coordinator.hass.data
+        shared[self._restore_local_key] = receipt
+        self._changed_observation = None
+        await self._store.async_save({"pending": dict(receipt)})
+        shared.pop(self._restore_local_key)
 
     async def _handle_failed_submission(self) -> None:
         """A rejected retry says nothing about delivery of the original request."""
@@ -1736,15 +1759,23 @@ class ExportLimitRuntime:
     async def _refresh_locked(self, *, background: bool = False) -> bool:
         """Refresh settings with the entry's intent lock held."""
         self._require_enabled()
-        await self._load()
-        if (
-            self.pending
-            and time.time() - self.pending["started"] >= OBSERVATION_SECONDS
-        ):
-            self._mark_unconfirmed()
-        if self._write_retry_active() or (
-            background and time.monotonic() < self._retry_at
-        ):
+        try:
+            await self._load()
+        except ServiceValidationError:
+            if self._restore_local_key not in self.coordinator.hass.data:
+                raise
+            # Preserve LAN monitoring while receipt storage is unavailable.
+            defer_read = True
+        else:
+            if (
+                self.pending
+                and time.time() - self.pending["started"] >= OBSERVATION_SECONDS
+            ):
+                self._mark_unconfirmed()
+            defer_read = self._write_retry_active() or (
+                background and time.monotonic() < self._retry_at
+            )
+        if defer_read:
             await self._publish_deferred_read(background)
             self._schedule()
             return False
@@ -1812,7 +1843,8 @@ class ExportLimitRuntime:
             self._require_enabled(write=True)
             if self._write_retry_active():
                 return False
-            await self._refresh_locked()
+            if not await self._refresh_locked():
+                return False
             snapshot = self.snapshot
             if (
                 snapshot is None
@@ -2080,7 +2112,8 @@ class ExportLimitRuntime:
         """Check access to the selected write path."""
         async with self._lock:
             self._require_enabled(write=True)
-            await self._refresh_locked()
+            if not await self._refresh_locked():
+                fail("export_limit_pending")
             self._require_write_admission()
             if self._local:
                 return self._write_snapshot(await self._prepare_local(self._local))
@@ -2120,7 +2153,10 @@ class ExportLimitRuntime:
                 self._applies_in_progress
                 or (
                     self.pending is not None
-                    and (retry_pending_at is None or self._lock.locked())
+                    and (
+                        self._lock.locked()
+                        or (retry_pending_at is None and self._control_baseline is None)
+                    )
                 )
                 or self._unsent_cleanup_pending
             ):
@@ -2138,7 +2174,10 @@ class ExportLimitRuntime:
     async def _save_receipt(self, pending: dict[str, Any]) -> None:
         self.pending = {**pending, "acknowledged_at": self._acknowledged_at}
         try:
-            await self._store.async_save({"pending": self.pending})
+            if pending.get("local_confirmed") or pending.get("local_mismatch"):
+                await self._persist_local_receipt(self.pending)
+            else:
+                await self._store.async_save({"pending": self.pending})
         except Exception:
             # Retry metadata on the next locked read or unload, never the command.
             self._changed_observation = self.pending
@@ -2233,6 +2272,10 @@ class ExportLimitRuntime:
             watts = validate_watts(watts)
         if slew_rate is not None:
             slew_rate = validate_slew_rate(slew_rate)
+        # The dropdown captured its override before any preflight reads.
+        # Guard both a changed rate and a newly configured override.
+        if from_select and watts is not None:
+            expected_default_slew = slew_rate or 0
         allows_saved_rate = slew_rate is None or from_select
         async with self._serialize_write(
             from_select=from_select, retry_pending_at=retry_pending_at
@@ -2386,7 +2429,7 @@ class ExportLimitRuntime:
             # Only carry target-only confirmation across a retry that still
             # uses the same saved default, never an explicit rate change.
             if retry_target_only or (
-                self.pending is None
+                retry_pending_at is None
                 and allows_saved_rate
                 and self._saved_site_rate(snapshot) == requested_slew
             ):
