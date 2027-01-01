@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.enphase_ev import _async_update_listener
 from custom_components.enphase_ev.api_client import evse_surface
 from custom_components.enphase_ev.cloud_incident import CloudIncident
 from custom_components.enphase_ev.options_flow import OptionsFlowHandler
@@ -471,12 +473,12 @@ async def test_accepted_command_starts_live_power_once(command_site, charging):
     # Acceptance is not a charger report.
     assert runtime._charging_reports[RANDOM_SERIAL][0] is not charging
     deadline = live.live_power_ends_at
-    _, sent = runtime._commanded_charging[RANDOM_SERIAL]
+    _, sent = runtime._commanded_charging[RANDOM_SERIAL][-1]
     pending = (charging, sent - timedelta(minutes=5))
-    runtime._commanded_charging[RANDOM_SERIAL] = pending
+    runtime._commanded_charging[RANDOM_SERIAL][-1] = pending
     await _command(coord, charging)
     assert live.live_power_ends_at == deadline
-    assert runtime._commanded_charging[RANDOM_SERIAL] == pending
+    assert runtime._commanded_charging[RANDOM_SERIAL][-1] == pending
 
     # Turning it off is final for this command, the next change is new.
     await live.async_stop()
@@ -494,12 +496,12 @@ async def test_command_confirmation_restores_baseline(command_site, source):
     await _command(coord, True)
     await live.async_stop()
 
-    pending = runtime._commanded_charging[RANDOM_SERIAL]
+    pending = runtime._commanded_charging[RANDOM_SERIAL][-1]
     runtime.observe_evse_charging(None)
-    assert runtime._commanded_charging[RANDOM_SERIAL] == pending
+    assert runtime._commanded_charging[RANDOM_SERIAL][-1] == pending
     stale = datetime.now(timezone.utc) - timedelta(days=1)
     runtime.observe_evse_charging({RANDOM_SERIAL: (True, stale)})
-    assert runtime._commanded_charging[RANDOM_SERIAL] == pending
+    assert runtime._commanded_charging[RANDOM_SERIAL][-1] == pending
 
     await refresh(runtime, True, pluggedIn=True)
     assert not live.live_power_active
@@ -529,14 +531,14 @@ async def test_command_restarts_ended_live_power(command_site, charging, marker_
     assert live.live_power_active
     await live.async_stop()
     assert not live.live_power_active
-    previous, sent = runtime._commanded_charging[RANDOM_SERIAL]
+    previous, sent = runtime._commanded_charging[RANDOM_SERIAL][-1]
     assert previous is True
-    runtime._commanded_charging[RANDOM_SERIAL] = (previous, sent - marker_age)
+    runtime._commanded_charging[RANDOM_SERIAL][-1] = (previous, sent - marker_age)
 
     assert await _command(coord, charging) == {"status": "ok"}
     assert live.live_power_active
     assert coord.client.stream_live_power.await_count == 2
-    direction, updated = runtime._commanded_charging[RANDOM_SERIAL]
+    direction, updated = runtime._commanded_charging[RANDOM_SERIAL][-1]
     assert direction is charging
     assert updated >= sent
 
@@ -545,8 +547,8 @@ async def test_confirmed_change_after_command_window(command_site):
     runtime = command_site
     await _command(runtime.coordinator, True)
     await runtime.live_status.async_stop()
-    charging, sent = runtime._commanded_charging[RANDOM_SERIAL]
-    runtime._commanded_charging[RANDOM_SERIAL] = (
+    charging, sent = runtime._commanded_charging[RANDOM_SERIAL][-1]
+    runtime._commanded_charging[RANDOM_SERIAL][-1] = (
         charging,
         sent - timedelta(minutes=15),
     )
@@ -631,14 +633,18 @@ async def test_blocked_command_leaves_confirmed_start(command_site, monkeypatch,
     assert live.live_power_active
 
 
-async def test_opposite_command_replaces_the_pending_change(command_site):
+@pytest.mark.parametrize("off_before_reports", [True, False])
+async def test_opposite_commands_share_live_power(command_site, off_before_reports):
     runtime = command_site
     coord = runtime.coordinator
     await _command(coord, True)
     await _command(coord, False)
-    # The delayed Start report arrives before the user ends the session.
+    if off_before_reports:
+        await runtime.live_status.async_stop()
     await refresh(runtime, True, pluggedIn=True)
-    await runtime.live_status.async_stop()
+    assert runtime.live_status.live_power_active == (not off_before_reports)
+    if not off_before_reports:
+        await runtime.live_status.async_stop()
     await refresh(runtime, False, pluggedIn=True)
     assert not runtime.live_status.live_power_active
     await refresh(runtime, True, pluggedIn=True)
@@ -678,3 +684,43 @@ async def test_live_power_precedes_control_stream(command_site, charging):
     assert not live.live_power_active
     await refresh(runtime, charging, pluggedIn=True)
     assert not live.live_power_active
+
+
+async def test_disabling_auto_live_power_resets_pending_commands(hass, command_site):
+    runtime = command_site
+    coord = runtime.coordinator
+    entry = coord.config_entry
+    runtime.applied_data = dict(entry.data)
+    runtime.applied_options = dict(entry.options)
+    object.__setattr__(entry, "state", ConfigEntryState.LOADED)
+    coord.async_apply_config_entry_options = AsyncMock()
+    await _command(coord, True)
+    await runtime.live_status.async_stop()
+
+    hass.config_entries.async_update_entry(entry, options={})
+    await _async_update_listener(hass, entry)
+    await _command(coord, False)
+    assert not runtime.live_status.live_power_active
+
+    hass.config_entries.async_update_entry(entry, options={OPTION: True})
+    await _async_update_listener(hass, entry)
+    await _command(coord, True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("gap", [True, False])
+async def test_later_confirmation_after_missing_start(command_site, gap):
+    runtime = command_site
+    coord = runtime.coordinator
+    await _command(coord, True)
+    await _command(coord, False)
+    await runtime.live_status.async_stop()
+    if gap:
+        runtime.observe_evse_charging(None)
+    else:
+        pending = runtime._commanded_charging[RANDOM_SERIAL]
+        pending[0] = (True, pending[0][1] - timedelta(minutes=16))
+    await refresh(runtime, False, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active

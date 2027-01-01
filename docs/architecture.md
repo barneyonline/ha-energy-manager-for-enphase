@@ -2322,7 +2322,10 @@ With the optional automatic start enabled, Live Power opens after Enphase accept
 a start or stop command from Home Assistant, or after fresh status confirms
 a change made elsewhere. An accepted command is not a charging report. Its later
 confirmation within 15 minutes does not reopen a session that ended or was
-turned off. A running session keeps its deadline. If provider backoff, an outage
+turned off. Pending Start and Stop confirmations are tracked in order per
+charger. Changing the automatic start option clears pending confirmations and
+the previous charging baseline. A running session keeps its deadline.
+If provider backoff, an outage
 or an unconfirmed route blocks the command, the confirmed change can still start it.
 
 The per-inverter Lifetime Energy and Power feature switches independently gate

@@ -51,7 +51,7 @@ class EnphaseRuntimeData:
     _charging_reports: dict[str, tuple[bool, datetime]] = field(
         default_factory=dict, init=False
     )
-    _commanded_charging: dict[str, tuple[bool, datetime]] = field(
+    _commanded_charging: dict[str, list[tuple[bool, datetime]]] = field(
         default_factory=dict, init=False
     )
     activity_publisher: ActivityPublisher | None = None
@@ -206,6 +206,21 @@ class EnphaseRuntimeData:
             frozenset({"grid_w"}) if self.standalone_live_serial() else required
         )
 
+    def reset_auto_live_power(self) -> None:
+        """Forget pending confirmations and the baseline when the option changes."""
+        self._charging_reports.clear()
+        self._commanded_charging.clear()
+
+    def _pending_charging_commands(
+        self, serial: str, now: datetime
+    ) -> list[tuple[bool, datetime]]:
+        """Return unexpired commands in acceptance order."""
+        return [
+            command
+            for command in self._commanded_charging.get(serial, [])
+            if now - command[1] < _COMMAND_LIVE_POWER_WINDOW
+        ]
+
     def observe_evse_charging(
         self,
         reports: dict[str, tuple[bool, datetime]] | None,
@@ -229,12 +244,20 @@ class EnphaseRuntimeData:
                 self._charging_reports[serial] = prior
                 continue
             self._charging_reports[serial] = (charging, observed)
-            command = self._commanded_charging.get(serial)
-            if command is not None and command[0] == charging:
-                # A confirmation can also restore the baseline after a gap.
-                del self._commanded_charging[serial]
-                if now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
-                    continue
+            pending = self._pending_charging_commands(serial, now)
+            # A polling gap can hide an intermediate transition. A repeated
+            # baseline alone cannot confirm a later command out of order.
+            if prior is None and len(pending) > 1 and pending[0][0] != charging:
+                pending.pop(0)
+            confirmed = bool(pending) and pending[0][0] == charging
+            if confirmed:
+                pending.pop(0)
+            if pending:
+                self._commanded_charging[serial] = pending
+            else:
+                self._commanded_charging.pop(serial, None)
+            if confirmed:
+                continue
             if prior is not None and prior[1] > cutoff and prior[0] != charging:
                 changed = True
         if changed:
@@ -244,18 +267,17 @@ class EnphaseRuntimeData:
         self, serial: str, charging: bool, *, accepted: bool
     ) -> None:
         """Show power early, without treating acceptance as confirmed charging."""
-        command = self._commanded_charging.get(serial)
         now = dt_util.utcnow()
-        if command is not None:
-            if command[0] != charging:
-                del self._commanded_charging[serial]
-            elif now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
-                return
-        # A no-op can supersede the opposite intent without opening a session.
-        if accepted and (
-            self.live_status.live_power_active or self._start_automatic_live_power()
-        ):
-            self._commanded_charging[serial] = (charging, now)
+        pending = self._pending_charging_commands(serial, now)
+        if pending and pending[-1][0] == charging:
+            return
+        if not accepted:
+            # An inactive Stop or already-active Start supersedes the old intent.
+            self._commanded_charging.pop(serial, None)
+            return
+        if self.live_status.live_power_active or self._start_automatic_live_power():
+            pending.append((charging, now))
+            self._commanded_charging[serial] = pending
 
     def _start_automatic_live_power(
         self,
