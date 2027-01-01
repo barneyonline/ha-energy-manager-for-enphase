@@ -486,6 +486,34 @@ async def test_accepted_command_starts_live_power_once(command_site, charging):
     assert coord.client.stream_live_power.await_count == 2
 
 
+@pytest.mark.parametrize("source", ["external", "command"])
+async def test_command_confirmation_restores_baseline(command_site, source):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await _command(coord, True)
+    await live.async_stop()
+
+    pending = runtime._commanded_charging[RANDOM_SERIAL]
+    runtime.observe_evse_charging(None)
+    assert runtime._commanded_charging[RANDOM_SERIAL] == pending
+    stale = datetime.now(timezone.utc) - timedelta(days=1)
+    runtime.observe_evse_charging({RANDOM_SERIAL: (True, stale)})
+    assert runtime._commanded_charging[RANDOM_SERIAL] == pending
+
+    await refresh(runtime, True, pluggedIn=True)
+    assert not live.live_power_active
+    await refresh(runtime, False, pluggedIn=True)
+    assert live.live_power_active
+    await live.async_stop()
+
+    if source == "external":
+        await refresh(runtime, True, pluggedIn=True)
+    else:
+        assert await _command(coord, True) == {"status": "ok"}
+    assert live.live_power_active
+
+
 @pytest.mark.parametrize(
     ("charging", "marker_age"),
     [

@@ -229,13 +229,13 @@ class EnphaseRuntimeData:
                 self._charging_reports[serial] = prior
                 continue
             self._charging_reports[serial] = (charging, observed)
+            command = self._commanded_charging.get(serial)
+            if command is not None and command[0] == charging:
+                # A confirmation can also restore the baseline after a gap.
+                del self._commanded_charging[serial]
+                if now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
+                    continue
             if prior is not None and prior[1] > cutoff and prior[0] != charging:
-                command = self._commanded_charging.get(serial)
-                if command is not None and command[0] == charging:
-                    # Live Power already ran for this change. Do not reopen it.
-                    del self._commanded_charging[serial]
-                    if now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
-                        continue
                 changed = True
         if changed:
             self._start_automatic_live_power(charger_data=charger_data)
