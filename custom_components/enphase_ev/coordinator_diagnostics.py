@@ -83,6 +83,10 @@ def affects_service_status(
         family in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
         or (family in _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES and status == 429)
         or (family == "current_power" and coord.mqtt_power_readings_available)
+        or (
+            family == "battery_settings"
+            and coord.battery_runtime.standalone_settings_fields_absent()
+        )
     )
 
 
@@ -1234,6 +1238,10 @@ class CoordinatorDiagnostics:
             for family, state in endpoint_family_health.items()
             if isinstance(state, dict)
             and is_visible_endpoint_failure(family, state.get("last_error"))
+            and not (
+                family == "battery_settings"
+                and coord.battery_runtime.standalone_settings_fields_absent()
+            )
         }
 
         degraded_services = [
@@ -1331,7 +1339,10 @@ class CoordinatorDiagnostics:
                 schedule[service] = dt_util.as_utc(deadline).isoformat()
         live = coord.live_status_runtime
         degraded = set(services).union(stale)
-        if coord.battery_runtime.settings_read_failed:
+        if (
+            coord.battery_runtime.settings_read_failed
+            and not coord.battery_runtime.standalone_settings_fields_absent()
+        ):
             degraded.add("battery_settings")
         if coord.battery_runtime.schedules_read_failed:
             degraded.add("battery_schedules")

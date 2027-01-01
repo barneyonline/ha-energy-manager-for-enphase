@@ -421,6 +421,7 @@ class BatteryRuntime:
         self._latest_settings_profile_response = 0
         # Some denied reads (e.g. HTTP 403) do not trigger endpoint cooldown.
         self.settings_read_failed = False
+        self._settings_fields_missing = False
         self.schedules_read_failed = False
         self._reserve_reads_due: set[str] = set()
         self._settings_refresh_lock = asyncio.Lock()
@@ -1978,6 +1979,42 @@ class BatteryRuntime:
                     and update.submitting
                 ):
                     runtime.invalidate_observations(control)
+
+    def standalone_settings_fields_absent(self) -> bool:
+        """Only missing battery fields can be expected on a standalone charger."""
+        if not self._settings_fields_missing:
+            return False
+        coord = self.coordinator
+        state = self.battery_state
+        until = state._battery_site_settings_cache_until
+        if not until or time.monotonic() >= until:
+            return False
+        # A non-object refresh can renew the cache while retaining old flags.
+        payload = state._battery_site_settings_payload or {}
+        data = payload.get("data", payload)
+        inventory = coord.inventory_runtime
+        return (
+            isinstance(data, dict)
+            and data.get("hasEncharge") is False
+            and data.get("hasAcb") is False
+            and state._battery_has_encharge is False
+            and state._battery_has_acb is False
+            and not self._schedule_response_failed(payload)
+            and state._battery_has_enpower is not True
+            and not coord.endpoint_family_has_failures("battery_site_settings")
+            and not coord.endpoint_family_has_failures("inventory_topology")
+            and not coord.reload_core_refresh_pending
+            and coord.has_authoritative_evse_status()
+            and bool(coord._status_charger_data_serials)
+            and inventory.gateway_inventory_ready
+            and inventory.gateway_inventory_empty
+            and not inventory.gateway_inventory_expired
+            and not inventory.unverified_gateway_serials
+            and not coord.inventory_view.has_type("envoy")
+            and not coord.inventory_view.has_type("encharge")
+            and not self._storage_discovery.discoverable_serials
+            and not coord.iter_battery_serials()
+        )
 
     def battery_settings_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
@@ -6883,24 +6920,23 @@ class BatteryRuntime:
         self._settings_read_sequence += 1
         request_sequence = self._settings_read_sequence
         self._settings_reads_in_flight += 1
+        fields_missing = False
         try:
             payload = await fetcher()
             data = payload.get("data", payload) if isinstance(payload, dict) else None
-            if (
-                self._schedule_response_failed(payload)
-                or not isinstance(data, dict)
-                or not any(
-                    data.get(field) is not None for field in _BATTERY_SETTINGS_FIELDS
-                )
-                or (
-                    capture is not None
-                    and not any(
-                        key in data
-                        for key in (
-                            "chargeFromGridScheduleEnabled",
-                            "dtgControl",
-                            "rbdControl",
-                        )
+            if self._schedule_response_failed(payload) or not isinstance(data, dict):
+                raise ValueError("Invalid battery settings readback")
+            fields_missing = not any(
+                data.get(field) is not None for field in _BATTERY_SETTINGS_FIELDS
+            )
+            if fields_missing or (
+                capture is not None
+                and not any(
+                    key in data
+                    for key in (
+                        "chargeFromGridScheduleEnabled",
+                        "dtgControl",
+                        "rbdControl",
                     )
                 )
             ):
@@ -6916,6 +6952,9 @@ class BatteryRuntime:
                 and ev_generation % 2 == 0
             ):
                 self.ev_preferences.value = None
+            # Discovery can complete after this GET. Re-evaluate applicability
+            # at publication without renewing control data or changing retries.
+            self._settings_fields_missing = fields_missing and not force
             self.settings_read_failed = True
             # An older in-flight GET cannot clear a newer failed read.
             self._latest_settings_profile_response = request_sequence
@@ -6966,6 +7005,7 @@ class BatteryRuntime:
             else BATTERY_IDLE_SETTINGS_TTL
         )
         self.settings_read_failed = False
+        self._settings_fields_missing = False
         state._battery_settings_cache_until = now + success_ttl
         self.health.note_endpoint_family_success(family, success_ttl_s=success_ttl)
         if capture is not None:
