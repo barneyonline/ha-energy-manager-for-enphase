@@ -1,0 +1,142 @@
+"""Run the published IQ EV Charger automations in Home Assistant."""
+
+import re
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
+
+GUIDE = Path(__file__).parents[3] / "docs/ev-charger-automations.md"
+SWITCH = "switch.garage_charging"
+PLUG = "binary_sensor.garage_vehicle_connection"
+CHARGING = "binary_sensor.garage_charging"
+SESSION = "sensor.garage_last_session"
+STATUS = "sensor.enphase_cloud_service_status"
+
+
+@pytest.fixture
+async def run(hass, freezer, tmp_path):
+    """Load one published example and record its actions."""
+    # Home Assistant copies its default blueprints into the config directory.
+    hass.config.config_dir = str(tmp_path)
+
+    async def setup(alias, at):
+        snippets = re.findall(r"```yaml\n(.*?)```", GUIDE.read_text("utf-8"), re.S)
+        config = {item["alias"]: item for item in map(yaml.safe_load, snippets)}
+        assert len(config) == 4
+        freezer.move_to(at)
+        calls = [
+            async_mock_service(hass, *service)
+            for service in (
+                ("persistent_notification", "create"),
+                ("switch", "turn_on"),
+                ("switch", "turn_off"),
+            )
+        ]
+        assert await async_setup_component(
+            hass, "automation", {"automation": [config[alias]]}
+        )
+        await hass.async_block_till_done()
+        assert len(hass.states.async_entity_ids("automation")) == 1
+        return calls
+
+    yield setup
+    await hass.services.async_call(
+        "automation", "turn_off", {"entity_id": "all"}, blocking=True
+    )
+
+
+@pytest.fixture
+def pass_time(hass, freezer):
+    async def advance(delta):
+        freezer.tick(delta)
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    return advance
+
+
+@pytest.fixture(autouse=True)
+async def utc(hass):
+    await hass.config.async_set_time_zone("UTC")
+
+
+@pytest.mark.parametrize(
+    ("plugged", "count"), [("off", 1), ("on", 0), ("unknown", 0), ("unavailable", 0)]
+)
+async def test_plug_in_reminder(hass, run, pass_time, plugged, count):
+    hass.states.async_set(PLUG, plugged)
+    notify, *_ = await run("Garage charger plug-in reminder", "2027-01-01 20:59:30")
+    await pass_time(timedelta(minutes=1))
+    assert len(notify) == count
+
+
+@pytest.mark.parametrize(
+    ("plugged", "switch", "count"),
+    [("on", "off", 1), ("on", "on", 0), ("off", "off", 0), ("unavailable", "off", 0)],
+)
+async def test_overnight_start(hass, run, pass_time, plugged, switch, count):
+    hass.states.async_set(PLUG, plugged)
+    hass.states.async_set(SWITCH, switch)
+    _, start, stop = await run("Garage overnight charging", "2027-01-01 21:59:30")
+    await pass_time(timedelta(minutes=1))
+    assert len(start) == count
+    assert not stop
+
+
+@pytest.mark.parametrize(
+    ("at", "before", "count"),
+    [
+        ("2027-01-01 23:30:00", "off", 1),
+        ("2027-01-02 05:30:00", "off", 1),
+        ("2027-01-01 12:00:00", "off", 0),
+        ("2027-01-01 23:30:00", "unavailable", 0),
+    ],
+)
+async def test_overnight_late_plug_in(hass, run, at, before, count):
+    hass.states.async_set(PLUG, before)
+    hass.states.async_set(SWITCH, "off")
+    _, start, _ = await run("Garage overnight charging", at)
+    hass.states.async_set(PLUG, "on")
+    await hass.async_block_till_done()
+    assert len(start) == count
+
+
+@pytest.mark.parametrize(("switch", "count"), [("on", 1), ("off", 0)])
+async def test_overnight_stop(hass, run, pass_time, switch, count):
+    hass.states.async_set(PLUG, "on")
+    hass.states.async_set(SWITCH, switch)
+    _, start, stop = await run("Garage overnight charging", "2027-01-02 05:59:30")
+    await pass_time(timedelta(minutes=1))
+    assert len(stop) == count
+    assert not start
+
+
+async def test_charging_finished(hass, run, pass_time):
+    hass.states.async_set(CHARGING, "on")
+    hass.states.async_set(SESSION, "7.5", {"unit_of_measurement": "kWh"})
+    notify, *_ = await run("Garage charging finished", "2027-01-01 12:00:00")
+    hass.states.async_set(CHARGING, "off")
+    await pass_time(timedelta(minutes=5))
+    hass.states.async_set(CHARGING, "on")
+    await pass_time(timedelta(minutes=10))
+    assert not notify
+    hass.states.async_set(CHARGING, "off")
+    await pass_time(timedelta(minutes=10, seconds=1))
+    assert len(notify) == 1
+    assert "Last session: 7.5 kWh" in notify[0].data["message"]
+
+
+async def test_service_problem(hass, run, pass_time):
+    hass.states.async_set(STATUS, "ok")
+    notify, *_ = await run("Enphase service problem", "2027-01-01 12:00:00")
+    hass.states.async_set(STATUS, "degraded", {"degraded_services": ["tariff", "x"]})
+    await pass_time(timedelta(minutes=29))
+    assert not notify
+    await pass_time(timedelta(minutes=2))
+    assert len(notify) == 1
+    assert "degraded. tariff, x" in notify[0].data["message"].replace("\n", " ")
