@@ -273,6 +273,14 @@ class EnphaseRuntimeData:
             confirmed = bool(pending) and pending[0][0] == charging
             if confirmed:
                 pending.pop(0)
+            # Match a final Stop before retiring the rest of this connection.
+            if (
+                not charging
+                and charger_data is not None
+                and charger_data.get(serial, {}).get("mqtt_plugged") is False
+            ):
+                pending.clear()
+                coord.evse_runtime.retire_live_power_commands(serial)
             if pending:
                 self._commanded_charging[serial] = pending
             else:

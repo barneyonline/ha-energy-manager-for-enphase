@@ -2415,6 +2415,9 @@ confirmation within 15 minutes does not reopen a session that ended or was
 turned off. Pending Start and Stop confirmations are tracked in order per
 charger. A report for an earlier Start cannot confirm another Start after an
 intervening Stop. The same rule applies when the directions are reversed.
+A fresh unplugged, idle report ends that charger's pending confirmations,
+including commands still awaiting a response. Reconnecting starts a new
+session for command tracking.
 If a report reaches an active session or opens one before the command
 response arrives, the matching response cannot reopen Live Power. Changing
 the automatic start option clears pending confirmations and the previous

@@ -2253,6 +2253,11 @@ class EvseRuntime:
         if (reports := self._live_power_reports.get(sn)) is not None:
             reports.add(charging)
 
+    def retire_live_power_commands(self, sn: str) -> None:
+        """Prevent a late Start or Stop response from restoring a disconnected session."""
+        if (reports := self._live_power_reports.get(sn)) is not None:
+            reports.update((True, False))
+
     def _charging_command_active(self, sn: str) -> bool:
         lock = self._charging_command_locks.get(sn)
         return lock is not None and lock.locked()

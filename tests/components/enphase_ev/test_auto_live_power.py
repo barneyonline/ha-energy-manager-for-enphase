@@ -867,3 +867,72 @@ async def test_confirmation_during_same_direction_retry(command_site, charging):
     assert not runtime.live_status.live_power_active
     await refresh(runtime, not charging, pluggedIn=True)
     assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("source", ["command", "external"])
+async def test_disconnect_retires_unconfirmed_start(command_site, source):
+    runtime = command_site
+    coord = runtime.coordinator
+    # Allow a real second Start without waiting for the optimistic UI hold.
+    await _command(coord, True, hold_seconds=0)
+    await refresh(runtime, False, pluggedIn=False)
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, False, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
+    if source == "command":
+        assert await _command(coord, True) == {"status": "ok"}
+        assert coord.client.start_charging.await_count == 2
+    else:
+        await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+    assert coord.client.stream_live_power.await_count == 2
+
+
+async def test_disconnect_confirms_stop_and_discards_later_start(command_site):
+    runtime = command_site
+    coord = runtime.coordinator
+    await refresh(runtime, True, pluggedIn=True)
+    await _command(coord, False)
+    await _command(coord, True)
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, False, pluggedIn=False)
+    assert not runtime.live_status.live_power_active
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+async def test_only_fresh_disconnect_retires_start(command_site):
+    runtime = command_site
+    await _command(runtime.coordinator, True, hold_seconds=0)
+    await runtime.live_status.async_stop()
+    _, observed = runtime._charging_reports[RANDOM_SERIAL]
+    runtime.observe_evse_charging(
+        {RANDOM_SERIAL: (False, observed)},
+        charger_data={RANDOM_SERIAL: {"mqtt_plugged": False}},
+    )
+    await refresh(runtime, False, pluggedIn=True)
+    await refresh(runtime, False)
+    runtime.observe_evse_charging(
+        {"other": (False, datetime.now(timezone.utc))},
+        charger_data={"other": {"mqtt_plugged": False}},
+    )
+    await refresh(runtime, False, pluggedIn=True)
+    assert await _command(runtime.coordinator, True) == {"status": "ok"}
+    assert not runtime.live_status.live_power_active
+
+
+async def test_disconnect_before_start_acknowledgement(command_site):
+    runtime = command_site
+    coord = runtime.coordinator
+
+    async def delayed_response(*args, **kwargs):
+        await refresh(runtime, False, pluggedIn=False)
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = delayed_response
+    await _command(coord, True, hold_seconds=0)
+    assert not runtime.live_status.live_power_active
+    coord.client.start_charging.side_effect = None
+    await refresh(runtime, False, pluggedIn=True)
+    assert await _command(coord, True) == {"status": "ok"}
+    assert runtime.live_status.live_power_active
