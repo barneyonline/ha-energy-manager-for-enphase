@@ -231,14 +231,34 @@ class ControlUpdates:
         if key == ("system_profile", None):
             self.coordinator.evse_runtime.schedule_profile_charge_mode_refresh()
 
-    def capture_acknowledgement(self, control: str, serial: str) -> Callable[[], bool]:
+    def pending_default_level(self, serial: str) -> ControlUpdate | None:
+        """Capture only an outstanding default current write for this charger."""
+        update = self.updates.get(("default_charge_level", serial))
+        return update if update and update.status == "pending" else None
+
+    def require_default_level(self, serial: str, update: ControlUpdate) -> int:
+        """Reject an interrupted or replaced write before starting a session."""
+        if self.updates.get(
+            ("default_charge_level", serial)
+        ) is not update or update.status not in ("pending", "confirmed"):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="default_charge_level_unavailable",
+            )
+        return cast(int, update.requested["amps"])
+
+    def capture_acknowledgement(
+        self, control: str, serial: str
+    ) -> Callable[[dict[str, object] | None], bool]:
         """Bind an acknowledgement to this submission, pending a later read."""
         key = (control, serial)
         update = self.updates[key]
 
-        def accept() -> bool:
+        def accept(accepted: dict[str, object] | None = None) -> bool:
             if not self.is_submitting(key, update):
                 return False
+            if accepted is not None:
+                update.requested = deepcopy(accepted)
             self.invalidate_observations(control, serial)
             self.finish(key, update)
             return True
@@ -451,7 +471,9 @@ class ControlUpdates:
     def prune(self, serials: set[str]) -> None:
         for key in list(self.updates):
             if key[1] is not None and key[1] not in serials:
-                self._cancel_timeout(self.updates.pop(key))
+                removed = self.updates.pop(key)
+                removed.submission_done.set()
+                self._cancel_timeout(removed)
                 self.values.pop(key, None)
         for key in list(self.held_by):
             if key[1] is not None and key[1] not in serials:
