@@ -1922,14 +1922,6 @@ class EvseRuntime:
             if isinstance(result, dict) and result.get("status") == "not_ready":
                 coord.set_desired_charging(sn_str, False)
                 return result
-            coord.observe_charging_command(
-                sn_str,
-                True,
-                accepted=not (
-                    isinstance(result, dict)
-                    and result.get("status") in _START_NOOP_STATUSES
-                ),
-            )
             await coord.async_start_streaming(
                 manual=False, serial=sn_str, expected_state=True
             )
@@ -2110,16 +2102,23 @@ class EvseRuntime:
             result = await dispatch(False, True)
         if getattr(coord, "runtime_active", True) is False:
             return result
-        if expected_token is not None and not self._charging_command_is_current(
-            sn_str, expected_token
-        ):
+        superseded = (
+            expected_token is not None
+            and not self._charging_command_is_current(sn_str, expected_token)
+        )
+        result = self._charging_command_result(
+            sn_str,
+            result,
+            level=amps if level_dispatched else None,
+            connector=connector,
+            superseded=superseded,
+            observe=expected_token is not None and expected_status_revision is None,
+        )
+        if superseded:
             # A dispatched Start may have taken effect before the newer
             # command acquired the lock. Never resume the previous limit.
             self._session_starts.pop(sn_str, None)
             return {"status": "superseded"}
-        result = _charging_result(
-            result, level=amps if level_dispatched else None, connector=connector
-        )
         if used_no_level_fallback:
             if not isinstance(fallback_cache, dict):
                 fallback_cache = {}
@@ -2192,20 +2191,16 @@ class EvseRuntime:
                 ) from err
             except _ChargingCommandSuperseded:
                 return {"status": "superseded"}
-            if not self._charging_command_is_current(sn_str, token):
+            superseded = not self._charging_command_is_current(sn_str, token)
+            result = self._charging_command_result(
+                sn_str, raw_result, superseded=superseded, observe=coord.runtime_active
+            )
+            if superseded:
                 return self._charging_result_after_command_change(raw_result)
-            result = _charging_result(raw_result)
             self._session_starts.pop(sn_str, None)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
                 runtime.invalidate_observations("charging", sn_str)
-            coord.observe_charging_command(
-                sn_str,
-                False,
-                accepted=not (
-                    isinstance(result, dict) and result.get("status") == "not_active"
-                ),
-            )
             await coord.async_start_streaming(
                 manual=False, serial=sn_str, expected_state=False
             )
@@ -2244,6 +2239,33 @@ class EvseRuntime:
             getattr(self.coordinator, "runtime_active", True) is not False
             and self._charging_command_tokens.get(sn) is token
         )
+
+    def _charging_command_result(
+        self,
+        sn: str,
+        raw_result: object,
+        *,
+        superseded: bool,
+        observe: bool,
+        level: int | None = None,
+        connector: int | None = None,
+    ) -> object:
+        """Track transport acknowledgements independently of command ownership."""
+        try:
+            result = _charging_result(raw_result, level=level, connector=connector)
+        except HomeAssistantError:
+            if superseded:
+                return raw_result
+            raise
+        status = result.get("status") if isinstance(result, dict) else None
+        if observe and status != "superseded":
+            # A not-ready retry retires a pending Start just like an inactive Stop.
+            self.coordinator.observe_charging_command(
+                sn,
+                connector is not None and status != "not_ready",
+                accepted=status not in (*_START_NOOP_STATUSES, "not_active"),
+            )
+        return result
 
     def _charging_result_after_command_change(self, result: object) -> object:
         if getattr(self.coordinator, "runtime_active", True) is False:

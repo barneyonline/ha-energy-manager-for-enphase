@@ -724,3 +724,52 @@ async def test_later_confirmation_after_missing_start(command_site, gap):
     assert not runtime.live_status.live_power_active
     await refresh(runtime, True, pluggedIn=True)
     assert runtime.live_status.live_power_active
+
+
+async def test_not_ready_retry_allows_new_start(command_site):
+    runtime = command_site
+    coord = runtime.coordinator
+    await _command(coord, True)
+    await runtime.live_status.async_stop()
+    coord.client.start_charging.return_value = {"status": "not_ready"}
+    await _command(coord, True)
+    assert not runtime.live_status.live_power_active
+    coord.client.start_charging.return_value = {"status": "ok"}
+    await _command(coord, True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize("status", ["ok", "rejected"])
+async def test_superseded_command_confirmation(command_site, charging, status):
+    runtime = command_site
+    coord = runtime.coordinator
+    await refresh(runtime, not charging, pluggedIn=True)
+    await runtime.live_status.async_stop()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_response(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return {"status": status}
+
+    first = coord.client.start_charging if charging else coord.client.stop_charging
+    first.side_effect = delayed_response
+    older = asyncio.create_task(_command(coord, charging))
+    await asyncio.wait_for(entered.wait(), 5)
+    token = coord.charging_command_token(RANDOM_SERIAL)
+    newer = asyncio.create_task(_command(coord, not charging))
+    await asyncio.sleep(0)
+    release.set()
+    assert coord.charging_command_token(RANDOM_SERIAL) is not token
+    assert await older == {"status": "superseded"}
+    assert await newer == {"status": "ok"}
+    assert runtime.live_status.live_power_active
+    await runtime.live_status.async_stop()
+    await refresh(runtime, charging, pluggedIn=True)
+    # Only accepted commands can suppress a subsequent transition.
+    assert runtime.live_status.live_power_active == (status == "rejected")
+    await runtime.live_status.async_stop()
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
