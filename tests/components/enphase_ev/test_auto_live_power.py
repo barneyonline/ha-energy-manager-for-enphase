@@ -811,3 +811,59 @@ async def test_report_before_command_acknowledgement(
         await live.async_stop()
         await refresh(runtime, charging, pluggedIn=True)
         assert live.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize("both_reports_early", [True, False])
+async def test_queued_report_belongs_to_earlier_command(
+    command_site, charging, both_reports_early
+):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await refresh(runtime, not charging, pluggedIn=True)
+    await live.async_stop()
+    coord.client.stream_live_power.reset_mock()
+    await _command(coord, charging)
+    await _command(coord, not charging)
+
+    async def delayed_response(*args, **kwargs):
+        await refresh(runtime, charging, pluggedIn=True)
+        if both_reports_early:
+            await refresh(runtime, not charging, pluggedIn=True)
+        return {"status": "ok"}
+
+    command = coord.client.start_charging if charging else coord.client.stop_charging
+    command.side_effect = delayed_response
+    assert await _command(coord, charging) == {"status": "ok"}
+    await LivePowerSwitch(runtime).async_turn_off()
+    if not both_reports_early:
+        await refresh(runtime, not charging, pluggedIn=True)
+    await refresh(runtime, charging, pluggedIn=True)
+    assert not live.live_power_active
+    coord.client.stream_live_power.assert_awaited_once()
+
+    # A subsequent external change must still start a new session.
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert live.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+async def test_confirmation_during_same_direction_retry(command_site, charging):
+    runtime = command_site
+    coord = runtime.coordinator
+    await refresh(runtime, not charging, pluggedIn=True)
+    await runtime.live_status.async_stop()
+    await _command(coord, charging)
+    await LivePowerSwitch(runtime).async_turn_off()
+
+    async def delayed_retry(*args, **kwargs):
+        await refresh(runtime, charging, pluggedIn=True)
+        return {"status": "ok"}
+
+    command = coord.client.start_charging if charging else coord.client.stop_charging
+    command.side_effect = delayed_retry
+    assert await _command(coord, charging) == {"status": "ok"}
+    assert not runtime.live_status.live_power_active
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert runtime.live_status.live_power_active

@@ -278,7 +278,10 @@ class EnphaseRuntimeData:
             else:
                 self._commanded_charging.pop(serial, None)
             if confirmed:
-                coord.evse_runtime.record_live_power_report(serial, charging)
+                # Only the most recent command can have a same-direction retry
+                # in flight. An intervening command makes it a new transition.
+                if not pending:
+                    coord.evse_runtime.record_live_power_report(serial, charging)
             elif prior is not None and prior[1] > cutoff and prior[0] != charging:
                 changed.append((serial, charging))
         if changed and (
