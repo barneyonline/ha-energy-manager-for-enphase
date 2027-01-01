@@ -266,7 +266,7 @@ class EnphaseRuntimeData:
         if serial is None:
             return False
         if source == "standalone_evse":
-            return self.live_status.start_live_power(
+            started = self.live_status.start_live_power(
                 hass,
                 partial(
                     stream_standalone_evse,
@@ -277,6 +277,9 @@ class EnphaseRuntimeData:
                 serial,
                 freshness_s=EVSE_LIVE_FRESHNESS_S,
             )
+            if started:
+                self._displayed_session_serial()
+            return started
         stream = coordinator.client.stream_live_power
         if chargers := self.live_status.charger_serials:
             stream = partial(
@@ -345,9 +348,23 @@ class EnphaseRuntimeData:
             gateway, interval_s=interval.total_seconds() if interval else 0.0
         )
 
+    def _displayed_session_serial(self) -> str | None:
+        """Track the current inventory proof even before renewal begins."""
+        source, serial = self.displayed_live_power_route()
+        if self.live_status.live_power_active:
+            self.live_status.schedule_route_check(
+                (
+                    self.coordinator.inventory_runtime.gateway_inventory_display_deadline
+                    if source == "standalone_evse"
+                    else None
+                ),
+                self._displayed_session_serial,
+            )
+        return serial
+
     def sync_live_status_gateway(self) -> None:
         """Refresh the source identity for live and scheduled readings."""
-        self.live_status.sync_gateway(lambda: self.displayed_live_power_route()[1])
+        self.live_status.sync_gateway(self._displayed_session_serial)
 
     async def async_stop_weather(self) -> None:
         """Stop and release the optional weather child coordinator."""

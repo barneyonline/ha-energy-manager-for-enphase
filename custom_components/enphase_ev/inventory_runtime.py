@@ -510,6 +510,16 @@ class InventoryRuntime:
         return deadline is not None and time.monotonic() >= deadline
 
     @property
+    def gateway_inventory_display_deadline(self) -> float | None:
+        """Return the monotonic limit for displaying the last verified inventory."""
+        deadline = self._gateway_inventory_verified_until
+        if deadline is None:
+            return None
+        return renewal_display_deadline(
+            deadline, self.coordinator.update_interval, DEVICES_INVENTORY_CACHE_TTL
+        )
+
+    @property
     def gateway_inventory_display_expired(self) -> bool:
         """Bridge one scheduled renewal for display, never for control routing."""
         deadline = self._gateway_inventory_verified_until
@@ -522,9 +532,9 @@ class InventoryRuntime:
             or (self._devices_inventory_cache_until or 0) > deadline
         ):
             return True
-        return time.monotonic() >= renewal_display_deadline(
-            deadline, coord.update_interval, DEVICES_INVENTORY_CACHE_TTL
-        )
+        display_deadline = self.gateway_inventory_display_deadline
+        assert display_deadline is not None
+        return time.monotonic() >= display_deadline
 
     @property
     def gateway_phase_map_expired(self) -> bool:
