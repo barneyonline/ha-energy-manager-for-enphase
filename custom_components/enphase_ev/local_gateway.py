@@ -16,6 +16,7 @@ import aiohttp
 from homeassistant.util import dt as dt_util
 
 from .availability import deadline, expired
+from .cloud_retry import is_transport_failure
 from .api_client.export_limit_surface import OwnerAccessDenied, SiteLimit
 from .api_client.errors import EnlightenReadSuperseded, OptionalEndpointUnavailable
 from xml.etree.ElementTree import ParseError
@@ -985,10 +986,16 @@ class LocalGateway:
                     ):
                         return
                     if resource == "inverter_power":
+                        if not previous.power:
+                            return
                         remaining = replace(previous, power={})
                     elif resource == "inverter_inventory":
+                        if not previous.reports:
+                            return
                         remaining = replace(previous, reports={})
                     else:
+                        if previous.energy is None:
+                            return
                         remaining = replace(previous, energy=None)
                     display.set_local_inverters(remaining)
 
@@ -1417,15 +1424,15 @@ class LocalGateway:
                         meter_fault = fault
                         frame = None
                     reader.stage = "session_validation"
-            except (
-                OSError,
-                aiohttp.ClientError,
-                ValueError,
-            ):
+            except (OSError, aiohttp.ClientError, ValueError) as err:
                 # Invalidated credentials are renewed by the existing gateway cycle.
                 if not self._owner.usable:
                     return
-                reader.invalidate()
+                # A dropped connection says nothing about meter configuration.
+                # Identity failures and invalid parsed readings require rediscovery.
+                reader.invalidate(
+                    keep_metadata=type(err) is OSError or is_transport_failure(err)
+                )
                 if time.monotonic() < self._access_retry["power"]:
                     continue
             else:

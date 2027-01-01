@@ -2249,26 +2249,126 @@ async def test_gateway_power_duplicate(iq_gateway_power_monitor, http, state):
     assert display.has_local_power == (state != "expired")
 
 
-async def _assert_iq_gateway_recovery(monitor, http):
+async def test_local_power_transport_retries(iq_gateway_power_monitor, http):
+    """Keep successful discovery and charge data through lost readings."""
+    monitor = iq_gateway_power_monitor
+    monitor.display._set_live_power_active(True)
+    monitor.coord.iter_battery_serials = lambda: ["a"]
+    monitor.display.configure_fields(
+        frozenset({"solar_w", "battery_w", "battery_charge_pct"})
+    )
+    paths = []
+
+    def fail_reading(url, **kwargs):
+        path = url.rsplit("/", 1)[-1]
+        paths.append(path)
+        if path == "meters":
+            return response(monitor.meters)
+        if path == "secctrl":
+            return response('{"agg_soc": 28}')
+        if path == "power":
+            return response('{"devices:":[{"serial_num":"a","real_power_mw":0}]}')
+        assert path == "readings"
+        raise aiohttp.ServerDisconnectedError()
+
+    http.side_effect = fail_reading
+    for _ in range(6):
+        assert await monitor.advance() == 5
+        assert not monitor.display.has_local_power
+    assert paths == ["secctrl"] + ["power", "readings"] * 6
+
+
+async def test_gateway_write_during_stalled_power_read(hass):
+    """Foreground preflight, dispatch and confirmation never await telemetry."""
+    from custom_components.enphase_ev.const import OPT_LOCAL_GATEWAY_ENABLED
+    from custom_components.enphase_ev.live_status import LiveStatusRuntime
+
+    device = await _prepared_gateway(hass)
+    gateway, coord = device.gateway, device.coordinator
+    coord.config_entry = SimpleNamespace(
+        options={OPT_LOCAL_GATEWAY_ENABLED: True, OPT_LOCAL_GATEWAY_PIN: PIN}
+    )
+    coord.runtime_active = True
+    _set_iq_gateway_inventory(coord)
+    coord.iter_battery_serials = lambda: []
+    coord.live_status_runtime = LiveStatusRuntime()
+    coord.live_status_runtime.configure_fields(frozenset({"solar_w"}))
+    pending = asyncio.Event()
+    original_get = device.session.get
+    stalled = response()
+
+    async def wait_for_cancel():
+        pending.set()
+        await asyncio.Event().wait()
+
+    stalled.__aenter__.side_effect = wait_for_cancel
+
+    def get(url, **kwargs):
+        if url.endswith("/ivp/meters"):
+            return stalled
+        return original_get(url, **kwargs)
+
+    device.session.get = get
+    gateway._start_monitors(coord, gateway._scope)
+    try:
+        async with asyncio.timeout(2):
+            await pending.wait()
+            result = await gateway.write(
+                device.client,
+                device.baseline,
+                device.watts,
+                6980.0,
+                Mock(),
+                AsyncMock(),
+            )
+        assert result is LocalWriteResult.CONFIRMED
+        device.session.post.assert_called_once()
+        assert not gateway._power_task.done()
+    finally:
+        gateway.clear()
+        await gateway.drain()
+
+
+async def _assert_iq_gateway_recovery(monitor, http, *, rediscover=True):
     assert monitor.gateway.diagnostics()["power_status"] == "unavailable"
     assert monitor.gateway._owner.usable
     assert monitor.seen == ["local_gateway", "polling"]
-    http.side_effect = [response(monitor.meters), response(monitor.fresh)]
+    before = http.call_count
+    discovery = [response(monitor.meters)] if rediscover else []
+    http.side_effect = [*discovery, response(monitor.fresh)]
     assert await monitor.advance() == 30
+    expected = ["https://envoy.local/ivp/meters"] if rediscover else []
+    expected.append("https://envoy.local/ivp/meters/readings")
+    assert [call.args[0] for call in http.call_args_list[before:]] == expected
     assert monitor.seen == ["local_gateway", "polling", "local_gateway"]
     assert monitor.gateway.diagnostics()["power_status"] == "active"
 
 
-@pytest.mark.parametrize("status", [None, 503])
+@pytest.mark.parametrize(
+    ("failure", "rediscover"),
+    [
+        (TimeoutError(), False),
+        (OSError(), False),
+        (aiohttp.ClientPayloadError(), False),
+        (PermissionError(), True),
+        (aiohttp.ServerFingerprintMismatch(b"a", b"b", "host", 443), True),
+    ],
+)
 async def test_iq_gateway_power_network_recovery(
-    iq_gateway_power_monitor, http, status
+    iq_gateway_power_monitor, http, failure, rediscover
 ):
     monitor = iq_gateway_power_monitor
-    http.side_effect = [response(status=status) if status else TimeoutError()]
+    http.side_effect = [failure]
     assert await monitor.advance() == 30
-    if status == 503:
-        assert await monitor.advance() > 590
-        monitor.gateway._device_after = 0
+    await _assert_iq_gateway_recovery(monitor, http, rediscover=rediscover)
+
+
+async def test_iq_gateway_power_retry_after(iq_gateway_power_monitor, http):
+    monitor = iq_gateway_power_monitor
+    http.side_effect = [response(status=503)]
+    assert await monitor.advance() == 30
+    assert await monitor.advance() > 590
+    monitor.gateway._device_after = 0
     await _assert_iq_gateway_recovery(monitor, http)
 
 
@@ -3817,6 +3917,46 @@ async def test_local_inverter_monitor(
         http.side_effect = [response(status=500)]
         await clock.advance()
         assert display.local_inverters is None
+        listener = Mock()
+        unsubscribe = display.subscribe_local_inverters(listener)
+        for _ in range(2):
+            http.side_effect = [response(status=500)]
+            await clock.advance()
+            assert display.local_inverters is None
+        listener.assert_not_called()
+        gateway._access_retry["inverter_energy"] = 0
+        http.side_effect = [response(status=500), response("{}")]
+        await clock.advance()
+        assert display.local_inverters.energy is not None
+        assert not display.local_inverters.latest_by_serial
+        listener.reset_mock()
+        http.side_effect = [response(status=500), response(status=500)]
+        await clock.advance()
+        assert display.local_inverters is None
+        listener.assert_called_once_with()
+
+        # Only newly received documents should publish after recovery.
+        gateway._access_retry["inverter_power"] = 0
+        for _ in range(2):
+            listener.reset_mock()
+            http.side_effect = [
+                response(status=500),
+                response(inventory),
+                response(status=500),
+            ]
+            await clock.advance()
+            listener.assert_called_once_with()
+            assert display.local_inverters.reports["A"].communicating
+        for expected in (2, 1):  # Withdraw reports once, then only publish power.
+            listener.reset_mock()
+            http.side_effect = [
+                response(power),
+                response(status=500),
+                response(status=500),
+            ]
+            await clock.advance()
+            assert listener.call_count == expected
+        unsubscribe()
         if stop == "expired":
             gateway._owner = replace(gateway._owner, expires=0)
         else:
@@ -3826,7 +3966,7 @@ async def test_local_inverter_monitor(
     assert display.local_inverters is None
     if stop == "roster":
         coord.inventory_runtime.inverter_roster = lambda: frozenset({"A"})
-        http.side_effect = [response(inventory)]
+        http.side_effect = [response(power), response(inventory), response("{}")]
         gateway.resume_monitor(coord)
         assert gateway._inverter_task is not task
         await asyncio.wait_for(clock.intervals.get(), 2)
@@ -3838,7 +3978,8 @@ async def test_enphase_meter_recovery_with_repeated_power_timestamp(
 ):
     monitor = iq_gateway_power_monitor
     display = monitor.display
-    http.side_effect = [TimeoutError()]
+    # Incompatible readings require immediate meter rediscovery.
+    http.side_effect = [response("[]")]
     await monitor.advance()
     config = json.loads(monitor.meters)
     config[0]["statusFlags"] = ["phase_loss"]
@@ -3861,7 +4002,7 @@ async def test_meter_fault_withdraws_power_and_recovers(iq_gateway_power_monitor
     monitor = iq_gateway_power_monitor
     display = monitor.display
     assert display.local_meters[0].healthy
-    http.side_effect = [TimeoutError()]
+    http.side_effect = [response("[]")]
     assert await monitor.advance() == 30
     assert not display.local_meters
     config = json.loads(monitor.meters)
@@ -5110,7 +5251,9 @@ async def test_local_power_failure_stage(iq_gateway_power_monitor, http, stage):
     health = monitor.gateway.diagnostics()
     assert health["power_failure_stage"] == stage
     assert health["live_power"]["source"] == "polling"
-    await _assert_iq_gateway_recovery(monitor, http)
+    await _assert_iq_gateway_recovery(
+        monitor, http, rediscover=stage == "meter_readings"
+    )
     assert monitor.gateway.diagnostics()["power_failure_stage"] is None
 
 

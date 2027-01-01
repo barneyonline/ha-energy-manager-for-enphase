@@ -373,9 +373,11 @@ class LiveStatusRuntime:
 
     def set_local_inverters(self, sample: LocalInverters | None) -> None:
         """Preserve diagnostics until the poll confirms a complete failure."""
-        self.local_inverters = (
-            replace(sample, previous=self.local_inverters) if sample else None
-        )
+        if sample is not None:
+            sample = sample.for_display(self.local_inverters)
+        if sample is None and self.local_inverters is None:
+            return
+        self.local_inverters = sample
         for listener in tuple(self._inverter_listeners):
             listener()
 
