@@ -420,7 +420,7 @@ class BatteryRuntime:
         self._latest_settings_profile_response = 0
         # Some denied reads (e.g. HTTP 403) do not trigger endpoint cooldown.
         self.settings_read_failed = False
-        self._settings_fields_missing = False
+        self.settings_fields_missing = False
         self.schedules_read_failed = False
         self._reserve_reads_due: set[str] = set()
         self._settings_refresh_lock = asyncio.Lock()
@@ -1981,7 +1981,7 @@ class BatteryRuntime:
 
     def standalone_settings_fields_absent(self) -> bool:
         """Only missing battery fields can be expected on a standalone charger."""
-        if not self._settings_fields_missing:
+        if not self.settings_fields_missing:
             return False
         coord = self.coordinator
         state = self.battery_state
@@ -6953,7 +6953,7 @@ class BatteryRuntime:
                 self.ev_preferences.value = None
             # Discovery can complete after this GET. Re-evaluate applicability
             # at publication without renewing control data or changing retries.
-            self._settings_fields_missing = fields_missing and not force
+            self.settings_fields_missing = fields_missing and not force
             self.settings_read_failed = True
             # An older in-flight GET cannot clear a newer failed read.
             self._latest_settings_profile_response = request_sequence
@@ -7004,7 +7004,7 @@ class BatteryRuntime:
             else BATTERY_IDLE_SETTINGS_TTL
         )
         self.settings_read_failed = False
-        self._settings_fields_missing = False
+        self.settings_fields_missing = False
         state._battery_settings_cache_until = now + success_ttl
         self.health.note_endpoint_family_success(family, success_ttl_s=success_ttl)
         if capture is not None:

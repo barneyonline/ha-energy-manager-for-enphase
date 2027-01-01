@@ -135,6 +135,7 @@ class ReloadCooldowns:
     timeseries: tuple[tuple[str, ReadCooldown], ...] = ()
     charger_config: tuple[tuple[str, float], ...] = ()
     charge_mode: tuple[tuple[str, float], ...] = ()
+    battery_settings_fields_missing: bool = False
 
 
 @dataclass(frozen=True, slots=True)

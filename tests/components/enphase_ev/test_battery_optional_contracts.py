@@ -698,3 +698,42 @@ async def test_standalone_metrics_share_one_freshness_decision(
             "endpoint_failure_details",
         ):
             assert ("battery_settings" in metrics[key]) is expired
+
+
+@pytest.mark.parametrize("failure", ["missing", "forced", "timeout"])
+async def test_reload_preserves_battery_settings_failure_kind(
+    coordinator_factory, failure
+):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    source = coordinator_factory()
+    source.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"devices": {}}},
+        side_effect=TimeoutError() if failure == "timeout" else None,
+    )
+    await source._async_refresh_battery_settings(force=failure == "forced")
+    deadline = source.endpoint_family_next_retry_mono("battery_settings")
+    assert deadline is not None
+
+    restored = coordinator_factory()
+    restored.restore_reload_cooldowns(source.capture_reload_cooldowns())
+    assert "battery_settings" in restored.collect_site_metrics()["degraded_services"]
+    _confirm_standalone(restored)
+    restored.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    await restored._async_refresh_battery_site_settings()
+    restored.client.battery_settings_details = AsyncMock()
+    await restored._async_refresh_battery_settings()
+    restored.client.battery_settings_details.assert_not_awaited()
+    assert restored.endpoint_family_next_retry_mono("battery_settings") == deadline
+    assert restored.endpoint_family_last_success_mono("battery_settings") is None
+    assert restored.battery_settings_read_failed
+    assert restored.battery_runtime.ev_preferences.value is None
+    metrics = restored.collect_site_metrics()
+    for key in ("degraded_services", "degraded_endpoint_families"):
+        assert ("battery_settings" in metrics[key]) is (failure != "missing")
+
+    restored.client.battery_site_settings.return_value = {"data": {"hasEncharge": True}}
+    await restored._async_refresh_battery_site_settings(force=True)
+    assert "battery_settings" in restored.collect_site_metrics()["degraded_services"]
