@@ -5,12 +5,15 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 
-from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING, DOMAIN
 from custom_components.enphase_ev.number import (
     ChargingAmpsNumber,
     DefaultChargeLevelNumber,
+    async_setup_entry,
 )
+from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor import EnphaseChargingLevelSensor
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
@@ -732,3 +735,180 @@ async def test_session_current_skips_empty_alias(
     row.update(charge_mode_pref="MANUAL_CHARGING", charging=False, plugged=True)
     assert sensor.native_value == default
     coord.client.set_default_charge_level.assert_not_awaited()
+
+
+def _charger_number_registry(hass, config_entry, coord):
+    """Bind the charger coordinator and identify the original automation target."""
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    return er.async_get(hass), f"{DOMAIN}_{RANDOM_SERIAL}_default_charge_level_number"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default_registration", ["new", "existing", "removed"])
+async def test_native_charging_amps_is_the_only_visible_control(
+    hass, config_entry, coordinator_factory, default_registration, monkeypatch
+):
+    """Keep custom automation targets live without duplicating the slider."""
+    from homeassistant.components import number
+    from homeassistant.setup import async_setup_component
+
+    coord = _native_current_coordinator(coordinator_factory, charging=True)
+    registry, default_uid = _charger_number_registry(hass, config_entry, coord)
+    if default_registration != "new":
+        registry.async_get_or_create(
+            "number",
+            DOMAIN,
+            default_uid,
+            config_entry=config_entry,
+            suggested_object_id="garage_limit",
+        )
+        if default_registration == "removed":
+            registry.async_remove("number.garage_limit")
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.async_setup_entry", AsyncMock(return_value=True)
+    )
+    assert await async_setup_component(hass, "number", {})
+    await number.async_setup_entry(hass, config_entry)
+    try:
+        slider = registry.async_get_entity_id(
+            "number", DOMAIN, f"{DOMAIN}_{RANDOM_SERIAL}_amps_number"
+        )
+        assert slider and not registry.async_get(slider).hidden
+        coord.client.set_default_charge_level = AsyncMock(return_value={})
+        coord.async_request_refresh = AsyncMock()
+        coord.schedule_amp_restart = MagicMock()
+
+        async def set_amps(target, amps):
+            await hass.services.async_call(
+                "number",
+                "set_value",
+                {"entity_id": target, "value": amps},
+                blocking=True,
+            )
+
+        await set_amps(slider, 10)
+        coord.client.set_default_charge_level.assert_awaited_once_with(
+            RANDOM_SERIAL, 10
+        )
+        coord.client.charger_config = AsyncMock(
+            return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": "10"}]
+        )
+        await coord.evse_runtime.async_get_charger_config(
+            RANDOM_SERIAL, keys=[DEFAULT_CHARGE_LEVEL_SETTING]
+        )
+        coord.async_set_updated_data(
+            {
+                RANDOM_SERIAL: {
+                    **coord.data[RANDOM_SERIAL],
+                    "default_charge_level": 10,
+                    "charge_mode_pref": "GREEN_CHARGING",
+                }
+            }
+        )
+        await set_amps(slider, 11)
+        assert coord.last_set_amps[RANDOM_SERIAL] == 11
+        coord.schedule_amp_restart.assert_not_called()
+        assert coord.client.set_default_charge_level.await_count == 1
+        if default_registration == "new":
+            assert registry.async_get_entity_id("number", DOMAIN, default_uid) is None
+            return
+        entry = registry.async_get("number.garage_limit")
+        assert entry.hidden_by is er.RegistryEntryHider.INTEGRATION
+        assert not entry.disabled
+        await set_amps(entry.entity_id, 12)
+        coord.client.set_default_charge_level.assert_awaited_with(RANDOM_SERIAL, 12)
+    finally:
+        await number.async_unload_entry(hass, config_entry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_hidden", [False, True])
+async def test_default_visibility_tracks_late_capability(
+    hass, config_entry, coordinator_factory, user_hidden
+):
+    """Preserve the registry entry through discovery and respect user hiding."""
+
+    coord = _native_current_coordinator(
+        coordinator_factory, gen1=None, default_charge_level_supported=None
+    )
+    coord._devices_inventory_ready = True
+    registry, default_uid = _charger_number_registry(hass, config_entry, coord)
+    original = er.RegistryEntryHider.USER if user_hidden else None
+    target = registry.async_get_or_create(
+        "number",
+        DOMAIN,
+        default_uid,
+        config_entry=config_entry,
+        hidden_by=original,
+    )
+    added = []
+    await async_setup_entry(
+        hass, config_entry, lambda entities, **_: added.extend(entities)
+    )
+    assert registry.async_get(target.entity_id) is target
+    coord.data[RANDOM_SERIAL]["default_charge_level_supported"] = True
+    for gen1, hidden in [
+        (None, original),
+        (False, original or er.RegistryEntryHider.INTEGRATION),
+        (True, original),
+    ]:
+        coord._parse_evse_feature_flags_payload(
+            {"data": {RANDOM_SERIAL: {"evse_charge_level_gen1": gen1}}}
+        )
+        coord.async_update_listeners()
+        assert registry.async_get(target.entity_id).hidden_by is hidden
+    assert sum(isinstance(item, DefaultChargeLevelNumber) for item in added) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disabled", [False, True])
+@pytest.mark.parametrize("restoring", [False, True])
+async def test_upgrade_preserves_only_visible_current_control(
+    hass, config_entry, coordinator_factory, disabled, restoring
+):
+    coord = _native_current_coordinator(coordinator_factory)
+    registry, default_uid = _charger_number_registry(hass, config_entry, coord)
+    primary = registry.async_get_or_create(
+        "number",
+        DOMAIN,
+        f"{DOMAIN}_{RANDOM_SERIAL}_amps_number",
+        config_entry=config_entry,
+        disabled_by=er.RegistryEntryDisabler.USER if disabled else None,
+        hidden_by=None if disabled else er.RegistryEntryHider.USER,
+    )
+    default = registry.async_get_or_create(
+        "number",
+        DOMAIN,
+        default_uid,
+        config_entry=config_entry,
+    )
+    if restoring:
+        registry.async_remove(primary.entity_id)
+        registry.async_remove(default.entity_id)
+    await async_setup_entry(hass, config_entry, lambda entities, **_: None)
+    if restoring:
+        # Home Assistant registers Charging Amps after the platform callback.
+        primary = registry.async_get_or_create(
+            "number", DOMAIN, primary.unique_id, config_entry=config_entry
+        )
+    assert primary.disabled is disabled
+    assert primary.hidden is not disabled
+    assert not registry.async_get(default.entity_id).hidden
+    registry.async_update_entity(primary.entity_id, disabled_by=None, hidden_by=None)
+    coord.async_update_listeners()
+    assert registry.async_get(default.entity_id).hidden
+
+
+@pytest.mark.asyncio
+async def test_default_visibility_leaves_other_entries_alone(
+    hass, config_entry, coordinator_factory
+):
+    coord = _native_current_coordinator(coordinator_factory)
+    registry, default_uid = _charger_number_registry(hass, config_entry, coord)
+    target = registry.async_get_or_create("number", DOMAIN, default_uid)
+    added = []
+    await async_setup_entry(
+        hass, config_entry, lambda entities, **_: added.extend(entities)
+    )
+    assert registry.async_get(target.entity_id) is target
+    assert not any(isinstance(item, DefaultChargeLevelNumber) for item in added)
