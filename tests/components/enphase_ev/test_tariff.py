@@ -5509,3 +5509,133 @@ async def test_invalid_numeric_rate_never_submitted(coordinator_factory, value):
         )
     assert err.value.translation_key == "tariff_rate_invalid"
     coord.client.site_tariff_update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.no_enphase_session_stubs
+@pytest.mark.parametrize("empty_billing", [False, True], ids=["configured", "empty"])
+async def test_standalone_import_rate_without_gateway(
+    coordinator_factory, empty_billing: bool, caplog
+) -> None:
+    """A missing billing cycle must not discard an independent import price."""
+    from .api_test_helpers import FakeResponse, FakeSession, make_client
+
+    coord = coordinator_factory()
+    cloud = {"identifiers": {(DOMAIN, "cloud_type")}}
+    coord.inventory_view.type_device_info = lambda key: (
+        cloud if key == "cloud" else None
+    )
+    billing = FakeResponse(
+        status=200,
+        json_body=(
+            aiohttp.ContentTypeError(None, (), status=200)
+            if empty_billing
+            else {"billingFrequency": "MONTH", "billingIntervalValue": 1}
+        ),
+    )
+    # Replay the anonymized app tariff fields through the existing tariff GET.
+    purchase = _write_test_branch("0.2979")
+    purchase["source"] = "manual"
+    season = purchase["seasons"][0]
+    season.update(startMonth="1", endMonth="12")
+    season["days"][0]["days"] = [1, 2, 3, 4, 5, 6, 7]
+    rates = FakeResponse(
+        status=200,
+        json_body={
+            "country": "DE",
+            "currency": "EUR",
+            "hasAcb": False,
+            "showBatteryConfig": False,
+            "purchase": purchase,
+            "buyback": {},
+        },
+    )
+    session = FakeSession([billing, rates])
+    coord.client = make_client(session)
+
+    await coord.tariff_runtime.async_refresh(force=True)
+
+    assert [url.split("/")[-1] for _, url, _ in session.calls] == [
+        "billing-details",
+        "tariff",
+    ]
+    assert (coord.tariff_billing is None) is empty_billing
+    assert coord.tariff_runtime.diagnostics()["import_rate_available"]
+    sensor = EnphaseCurrentTariffRateSensor(coord, is_import=True)
+    assert sensor.native_value == pytest.approx(0.2979)
+    assert coord.tariff_import_rate.currency == "EUR"
+    assert coord.tariff_export_rate is None
+    assert coord.collect_site_metrics()["tariff_service_status"] == "available"
+    assert not any("Invalid payload for site" in msg for msg in caplog.messages)
+    assert sensor.device_info is cloud
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("buyback", "expected"),
+    [
+        pytest.param(None, None, id="absent"),
+        pytest.param({}, None, id="empty"),
+        pytest.param(_write_test_branch("0"), 0.0, id="explicit-zero"),
+        pytest.param(_write_test_branch("unknown"), None, id="invalid"),
+    ],
+)
+async def test_flat_import_without_billing_cycle(
+    coordinator_factory, buyback, expected
+) -> None:
+    """An empty JSON object for billing is distinct from a zero-byte response."""
+    coord = coordinator_factory()
+    payload = {"purchase": _write_test_branch("0.31")}
+    if buyback is not None:
+        payload["buyback"] = buyback
+    coord.client.site_tariff_bundle = AsyncMock(return_value=({}, payload))
+    coord.client.site_tariff_rates = AsyncMock(return_value={"data": {"buyback": []}})
+
+    await coord.tariff_runtime.async_refresh(force=True)
+
+    assert coord.tariff_billing is None
+    assert EnphaseCurrentTariffRateSensor(coord, is_import=True).native_value == 0.31
+    assert (
+        EnphaseCurrentTariffRateSensor(coord, is_import=False).native_value == expected
+    )
+    assert not coord.endpoint_family_has_failures(TARIFF_ENDPOINT_FAMILY)
+    if buyback and expected is None:
+        coord.client.site_tariff_rates.assert_awaited_once()
+        assert coord.endpoint_family_has_failures(TARIFF_DATED_RATES_ENDPOINT_FAMILY)
+    else:
+        coord.client.site_tariff_rates.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.no_enphase_session_stubs
+async def test_tariff_billing_failure_and_recovery(coordinator_factory, caplog) -> None:
+    """Keep the last price during a billing failure and accept a fresh read."""
+    from .api_test_helpers import FakeResponse, FakeSession, make_client
+
+    coord = coordinator_factory()
+    coord.tariff_import_rate = parse_tariff_rate(
+        {"purchase": _write_test_branch("0.31")}, "purchase"
+    )
+    sensor = EnphaseCurrentTariffRateSensor(coord, is_import=True)
+    session = FakeSession([])
+    coord.client = make_client(session)
+    rates = {"purchase": _write_test_branch("0.32")}
+    for _ in range(2):
+        session._responses = [
+            FakeResponse(
+                status=200, json_body=ValueError("truncated JSON"), text_body="{"
+            ),
+            FakeResponse(status=200, json_body=rates),
+        ]
+        await coord.tariff_runtime.async_refresh(force=True)
+        assert sensor.native_value == 0.31
+        assert coord.collect_site_metrics()["tariff_service_status"] == "degraded"
+    assert sum("Invalid payload for site" in msg for msg in caplog.messages) == 1
+
+    session._responses = [
+        FakeResponse(status=200, json_body={"billingFrequency": "MONTH"}),
+        FakeResponse(status=200, json_body=rates),
+    ]
+    await coord.tariff_runtime.async_refresh(force=True)
+    assert sensor.native_value == 0.32
+    assert coord.collect_site_metrics()["tariff_service_status"] == "available"

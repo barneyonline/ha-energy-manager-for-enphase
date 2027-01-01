@@ -315,7 +315,25 @@ async def site_tariff_billing_details(self: EnphaseEVClient) -> JsonDict:
     """Return site tariff billing-cycle details."""
 
     url = f"{BASE_URL}/service/tariff/tariff-ms/systems/{self._site}/billing-details"
-    return cast(JsonDict, await self._json("GET", url, headers=self._tariff_headers))
+    try:
+        data = await self._json(
+            "GET", url, headers=self._tariff_headers, log_invalid_payload=False
+        )
+    except InvalidPayloadError as err:
+        # An unset billing cycle can return an empty 200 without a media type.
+        # Keep the independent tariff read alive only for that response.
+        signature = err.signature
+        if (
+            signature.status == 200
+            and signature.content_type is None
+            and signature.body_length == 0
+            and signature.failure_kind == "content_type"
+        ):
+            self._mark_payload_healthy(signature.endpoint)
+            return {}
+        self._log_invalid_payload(err)
+        raise
+    return cast(JsonDict, data)
 
 
 async def site_tariff_billing_update(

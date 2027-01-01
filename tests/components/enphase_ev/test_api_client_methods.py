@@ -10972,3 +10972,53 @@ async def test_set_rfid_authentication_passes_single_setting(enabled) -> None:
     expected_headers = client._today_json_headers()
     expected_headers.update(client._control_headers())
     assert kwargs["headers"] == expected_headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 503])
+async def test_tariff_billing_http_failure_is_not_an_unset_cycle(status) -> None:
+    client = _make_client(_FakeSession([_FakeResponse(status=status, json_body={})]))
+    if status == 401:
+        with pytest.raises(api.Unauthorized):
+            await client.site_tariff_billing_details()
+    else:
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await client.site_tariff_billing_details()
+        assert exc.value.status == status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "media_type", "body", "error"),
+    [
+        (202, None, "", aiohttp.ContentTypeError(None, ())),
+        (200, "text/html", "", aiohttp.ContentTypeError(None, ())),
+        (200, None, " ", aiohttp.ContentTypeError(None, ())),
+        (200, None, "", ValueError("invalid JSON")),
+    ],
+)
+async def test_tariff_billing_rejects_other_invalid_payloads(
+    status, media_type, body, error, caplog
+) -> None:
+    response = _FakeResponse(status=status, json_body=error, text_body=body)
+    if media_type:
+        response.headers["Content-Type"] = media_type
+    client = _make_client(_FakeSession([response]))
+    with pytest.raises(api.InvalidPayloadError):
+        await client.site_tariff_billing_details()
+    assert any("Invalid payload for site" in msg for msg in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_unset_billing_does_not_hide_invalid_tariff(caplog) -> None:
+    session = _FakeSession(
+        [
+            _FakeResponse(status=200, json_body=aiohttp.ContentTypeError(None, ()))
+            for _ in range(2)
+        ]
+    )
+    client = _make_client(session)
+    with pytest.raises(api.InvalidPayloadError) as exc:
+        await client.site_tariff_bundle()
+    assert exc.value.signature.endpoint.endswith("/tariff")
+    assert sum("Invalid payload for site" in msg for msg in caplog.messages) == 1
