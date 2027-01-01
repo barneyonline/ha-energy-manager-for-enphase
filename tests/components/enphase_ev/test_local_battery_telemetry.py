@@ -180,7 +180,13 @@ async def test_local_battery_display(
         }
     )
     cache.accept_scheduler(
-        {"Num_of_enc": 2, "Charge From Grid Allowed": True, "Force Discharge": False}
+        {
+            "Num_of_enc": 2,
+            "Charge From Grid Allowed": True,
+            "Force Discharge": False,
+            "acb_current_mode": 0,
+            "acb_debug_mode": -1,
+        }
     )
     sample = cache.sample(
         measurements(28, 23), StoredEnergy(2.55, 2, datetime.now(UTC), 100)
@@ -210,6 +216,8 @@ async def test_local_battery_display(
         "state_of_health_pct": 100,
         "force_discharge": False,
         "charge_from_grid_allowed": True,
+        "acb_current_mode": 0,
+        "acb_debug_mode": -1,
     }
     assert (
         hass.states.get(energy.entity_id).attributes["backup_reserved_energy_kwh"] == 2
@@ -239,6 +247,28 @@ async def test_local_battery_display(
         )
         display.set_local_power("gateway", replace(frame, gateway_batteries=modified))
 
+    # A throttled cloud status read can leave the aggregate unset after startup.
+    coord._battery_aggregate_status = None
+    update(led=14)
+    state = hass.states.get(overall.entity_id)
+    assert state.state == "normal"
+    assert state.attributes["source"] == "local_gateway"
+    assert state.attributes["local_gateway"]["rated_power_w"] == 7040
+    update(led=7)
+    assert hass.states.get(overall.entity_id).state == "error"
+    update(led=None)
+    assert not overall.available
+    update(reported_at=now - timedelta(minutes=31))
+    assert not overall.available
+    records["a"]["status_normalized"] = "warning"
+    update(led=12)
+    assert not overall.available
+    records["a"].pop("status_normalized")
+    coord._battery_aggregate_status = "warning"
+    update(led=13)
+    assert hass.states.get(overall.entity_id).state == "warning"
+    assert "source" not in hass.states.get(overall.entity_id).attributes
+    coord._battery_aggregate_status = "normal"
     update(watts=100, reported_at=now + timedelta(seconds=1))
     assert (
         last.extra_state_attributes["latest_reported_device"]["status"] == "discharging"
@@ -334,6 +364,9 @@ def test_enphase_optional_diagnostics_invalid():
     ]:
         cache.accept_status({"inventory": {"serial_nums": items}})
     cache.accept_scheduler({"Num_of_enc": True, "Force Discharge": True})
+    cache.accept_scheduler(
+        {"Num_of_enc": 1, "acb_current_mode": True, "acb_debug_mode": 256}
+    )
     sample = cache.sample(
         {"a": BatteryPower(1, 1)}, StoredEnergy(None, None, datetime.now(UTC))
     )
@@ -418,3 +451,82 @@ async def test_enphase_local_power_match_fallback(coordinator_factory, freezer):
     display._clear_site_sample()
     assert "power_match" not in updates[-1]
     display.clear_local_power()
+
+
+async def test_battery_diagnostic_history(
+    hass, coordinator_factory, monkeypatch, freezer
+):
+    from homeassistant.core import State
+    from custom_components.enphase_ev import sensor_battery as sb
+
+    now = dt_util.utcnow()
+    coord = coordinator_factory()
+    coord.last_success_utc = now
+    coord._battery_storage_data = {"a": {"serial_number": "a"}}
+    monkeypatch.setattr(sb, "_type_available", lambda *_: True)
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.sensor_base.inventory_type_available",
+        lambda *_: True,
+    )
+    health = sensor.EnphaseBatteryStorageHealthSensor(coord, "a")
+    cycles = sensor.EnphaseBatteryStorageCycleCountSensor(coord, "a")
+    for entity, value in ((health, "98.5"), (cycles, "291")):
+        entity.hass = hass
+        entity.entity_id = "sensor.test_battery"
+
+        def row(state, age=1, **attrs):
+            when = now - timedelta(days=age)
+            return State(
+                entity.entity_id, state, attrs, last_updated=when, last_changed=when
+            )
+
+        rows = [
+            row("85", 8),
+            row("90", 4),
+            row(value),
+            row("unavailable", 0),
+            row("99", 0, source="recorder"),
+            row("-1", 0),
+            row("nan", 0),
+            row("101" if entity is health else "1.2", 0),
+        ]
+        entity._restore_diagnostic(rows, now - timedelta(days=3))
+        assert entity.available
+        assert entity.native_value == float(value)
+        assert entity.extra_state_attributes["source"] == "recorder"
+        assert (
+            entity.extra_state_attributes["recorded_at_utc"]
+            == (now - timedelta(days=1)).isoformat()
+        )
+        assert entity.state_class is None
+    coord._battery_storage_data = {"a": {"soh": 97, "cycle_count": 292}}
+    assert health.native_value == 97 and cycles.native_value == 292
+    assert "source" not in cycles.extra_state_attributes
+    coord._battery_storage_data = {"a": {"serial_number": "a"}}
+    freezer.move_to(now + timedelta(days=7))
+    assert not cycles.available and not health.available
+
+
+async def test_diagnostic_recorder_startup(hass, coordinator_factory, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from homeassistant.components import recorder
+    from custom_components.enphase_ev import sensor_battery as sb
+
+    coord = coordinator_factory()
+    coord._battery_storage_data = {"a": {"serial_number": "a"}}
+    entity = sensor.EnphaseBatteryStorageHealthSensor(coord, "a")
+    entity.hass = hass
+    entity.entity_id = "sensor.test_history"
+    monkeypatch.setattr(sb.LocalBatterySensor, "async_added_to_hass", AsyncMock())
+    monkeypatch.setattr(
+        type(entity), "registry_entry", Mock(created_at=dt_util.utcnow())
+    )
+    monkeypatch.setattr(hass.config, "components", {"recorder"})
+    executor = AsyncMock(side_effect=[RuntimeError, {}])
+    monkeypatch.setattr(
+        recorder, "get_instance", lambda _: Mock(async_add_executor_job=executor)
+    )
+    for _ in range(2):
+        await entity.async_added_to_hass()
+        assert entity.native_value is None
+    assert executor.await_count == 2

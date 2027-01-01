@@ -47,6 +47,8 @@ class BatteryDiagnostics:
 class SchedulerFlags:
     charge_from_grid_allowed: bool | None = None
     force_discharge: bool | None = None
+    acb_current_mode: int | None = None
+    acb_debug_mode: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,10 +87,7 @@ class GatewayBatteries:
             attrs["rated_power_w"] = sum(w for w in ratings if w is not None)
         if self.energy.health_pct is not None:
             attrs["state_of_health_pct"] = self.energy.health_pct
-        if self.scheduler.charge_from_grid_allowed is not None:
-            attrs["charge_from_grid_allowed"] = self.scheduler.charge_from_grid_allowed
-        if self.scheduler.force_discharge is not None:
-            attrs["force_discharge"] = self.scheduler.force_discharge
+        attrs.update({k: v for k, v in asdict(self.scheduler).items() if v is not None})
         return attrs
 
     @property
@@ -214,9 +213,13 @@ class BatteryInventory:
             and type(payload.get("Num_of_enc")) is int
             and payload["Num_of_enc"] == len(self._reports)
         ):
+            current = payload.get("acb_current_mode")
+            override = payload.get("acb_debug_mode")
             self._scheduler = SchedulerFlags(
                 _flag(payload.get("Charge From Grid Allowed")),
                 _flag(payload.get("Force Discharge")),
+                current if type(current) is int and 0 <= current <= 255 else None,
+                override if type(override) is int and -1 <= override <= 255 else None,
             )
 
     def sample(

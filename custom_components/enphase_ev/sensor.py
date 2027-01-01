@@ -150,7 +150,7 @@ from .serial_discovery import (
     active_battery_serials_for_cleanup,
     active_charger_serials_for_cleanup,
     active_inverter_serials_for_cleanup,
-    battery_storage_discovery,
+    monitored_batteries,
     monitored_inverters,
 )
 from .sensor_control_updates import (
@@ -1178,7 +1178,7 @@ async def async_setup_entry(
         current_battery_serials = confirmed_battery_serials
         if current_battery_serials is None:
             current_battery_serials = (
-                set(battery_storage_discovery(coord).discoverable_serials)
+                monitored_batteries(coord)
                 if _type_available(coord, "encharge")
                 else set()
             )
@@ -3931,18 +3931,42 @@ class EnphaseBatteryOverallStatusSensor(LocalBatterySensor):
             type_key="encharge",
         )
 
+    def _local_status(self) -> str | None:
+        """Fill a missing cloud aggregate only from a complete, fresh roster."""
+        if self._coord.battery_aggregate_status is not None:
+            return None
+        sample = self._local_site()
+        if not sample or not sample.members:
+            return None
+        leds = {member.led for member in sample.members.values()}
+        if 7 in leds:
+            return "error"
+        for serial in sample.members:
+            snapshot = self._coord.battery_storage(serial) or {}
+            if (
+                snapshot.get("status_normalized") in ("warning", "error")
+                or snapshot.get("led_status") == 7
+            ):
+                return None
+        return "normal" if leds.issubset(BATTERY_LED_STATUS_STATE_MAP) else None
+
     @property
     def available(self) -> bool:
-        if not super().available:
-            return False
-        return self._coord.battery_aggregate_status is not None
+        if self._local_status() is not None:
+            return True
+        return super().available and self._coord.battery_aggregate_status is not None
 
     @property
     def native_value(self) -> Any:
-        return self._coord.battery_aggregate_status
+        return self._coord.battery_aggregate_status or self._local_status()
 
     @property
     def extra_state_attributes(self) -> Any:
+        if self._gateway_sample and self._local_status() is not None:
+            return {
+                "source": "local_gateway",
+                "local_gateway": self._gateway_sample.diagnostics(),
+            }
         summary = self._coord.battery_status_summary
         return {
             **(
@@ -3977,7 +4001,7 @@ class EnphaseBatteryCfgScheduleStatusSensor(_SiteBaseEntity):
     def available(self) -> bool:
         if not super().available:
             return False
-        return self._coord.charge_from_grid_control_available
+        return self._coord.battery_cfg_schedule_status_available
 
     @property
     def native_value(self) -> Any:

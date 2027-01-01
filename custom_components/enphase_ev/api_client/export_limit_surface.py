@@ -777,7 +777,12 @@ async def gateway_owner_body(
             params={"serial_num": serial},
             trace_request_ctx=require_current,
             middlewares=(_single_attempt_middleware(),),
-            headers={"Cookie": client._cookie},
+            headers={
+                "Accept": "application/json",
+                "X-Requested-With": client._h["X-Requested-With"],
+                "User-Agent": client._h["User-Agent"],
+                "Cookie": client._cookie,
+            },
             allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=client._timeout),
         ) as response:

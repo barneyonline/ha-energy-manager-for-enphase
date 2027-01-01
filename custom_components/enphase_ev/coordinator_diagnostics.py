@@ -811,7 +811,7 @@ class CoordinatorDiagnostics:
             ),
             "battery_cfg_schedule_status_sensor_available": (
                 battery_sensor_base_available
-                and coord.charge_from_grid_control_available
+                and coord.battery_cfg_schedule_status_available
             ),
             "battery_available_energy_sensor_available": (
                 battery_sensor_base_available and battery_available_energy is not None

@@ -57,6 +57,7 @@ class EndpointFamilyPolicy:
     service_group: str | None = None
     success_jitter_s: float = 0.0
     shared_rate_limit: bool = False
+    defer_during_rate_limit: bool = False
     track_all_http_errors: bool = False
     additional_transient_statuses: tuple[int, ...] = ()
 
@@ -203,6 +204,8 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "battery_backup_history": EndpointFamilyPolicy(
+            shared_rate_limit=True,
+            defer_during_rate_limit=True,
             service_group="battery",
             success_ttl_s=300.0,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
@@ -338,6 +341,8 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_dashboard_inventory": EndpointFamilyPolicy(
+            shared_rate_limit=True,
+            defer_during_rate_limit=True,
             service_group="inverter",
             retry_first_disconnect_early=True,
             success_ttl_s=21600.0,
@@ -349,6 +354,8 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_parameter_catalog": EndpointFamilyPolicy(
+            shared_rate_limit=True,
+            defer_during_rate_limit=True,
             service_group="inverter",
             retry_first_disconnect_early=True,
             success_ttl_s=21600.0,
@@ -360,6 +367,8 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             support_state_on_success=True,
         ),
         "inverter_parameter_telemetry": EndpointFamilyPolicy(
+            shared_rate_limit=True,
+            defer_during_rate_limit=True,
             service_group="inverter",
             retry_first_disconnect_early=True,
             success_ttl_s=900.0,

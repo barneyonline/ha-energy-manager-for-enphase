@@ -159,7 +159,12 @@ async def test_scoped_reads_and_renewal(http):
         assert call.kwargs["allow_redirects"] is False
         if index in (1, 6):
             assert call.args == (BASE_URL + "/entrez-auth-token",)
-            assert call.kwargs["headers"] == {"Cookie": "session"}
+            assert call.kwargs["headers"] == {
+                "Accept": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+                "User-Agent": http.client._h["User-Agent"],
+                "Cookie": "session",
+            }
             assert call.kwargs["params"] == {"serial_num": SERIAL}
             assert "ssl" not in call.kwargs
         else:

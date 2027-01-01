@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import logging
 from dataclasses import dataclass, field
 import math
 from typing import Any, TypedDict, cast
@@ -13,6 +14,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.util import dt as dt_util
 
 from .api_models import LiveStatusFrame
 from .availability import battery_deadline, deadline, expired, family_deadline
@@ -447,7 +449,90 @@ class EnphaseBatteryStorageStatusSensor(_EnphaseBatteryStorageBaseSensor):
         return attrs
 
 
-class EnphaseBatteryStorageHealthSensor(_EnphaseBatteryStorageBaseSensor):
+class _BatteryDiagnostic(_EnphaseBatteryStorageBaseSensor):
+    """Recover slow-changing diagnostics only, never charge or control inputs."""
+
+    _recorded: tuple[datetime, float | int] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        entry = self.registry_entry
+        if (
+            entry is None
+            or self._cloud_value() is not None
+            or "recorder" not in self.hass.config.components
+        ):
+            return
+        from homeassistant.components.recorder import get_instance, history
+
+        try:
+            records = await get_instance(self.hass).async_add_executor_job(
+                history.get_last_state_changes, self.hass, 32, self.entity_id
+            )
+        except Exception:  # Recorder is optional and may be starting or offline.
+            logging.getLogger(__name__).debug("Battery diagnostic history unavailable")
+            return
+        self._restore_diagnostic(records.get(self.entity_id, []), entry.created_at)
+        self._schedule_freshness_expiry()
+
+    def _restore_diagnostic(self, rows: list[Any], created: datetime) -> None:
+        now = dt_util.utcnow()
+        for row in sorted(rows, key=lambda item: item.last_updated, reverse=True):
+            if (
+                not max(created, now - timedelta(days=7)) < row.last_updated <= now
+                or row.attributes.get("source") == "recorder"
+            ):
+                continue
+            try:
+                value = float(row.state)
+            except ValueError:
+                continue
+            if not math.isfinite(value) or value < 0:
+                continue
+            if self.device_class == SensorDeviceClass.BATTERY:
+                if value > 100:
+                    continue
+            elif not value.is_integer():
+                continue
+            self._recorded = (
+                row.last_updated,
+                value if self.device_class else int(value),
+            )
+            return
+
+    def _freshness_deadline(self) -> datetime | None:
+        if self._recorded and self._cloud_value() is None:
+            return self._recorded[0] + timedelta(days=7)
+        return None
+
+    @property
+    def state_class(self) -> SensorStateClass | None:
+        # Don't feed historical readings back into current statistics.
+        return None if self._freshness_deadline() else SensorStateClass.MEASUREMENT
+
+    @property
+    def extra_state_attributes(self) -> Any:
+        if self._recorded and self._cloud_value() is None:
+            return {
+                "source": "recorder",
+                "recorded_at_utc": self._recorded[0].isoformat(),
+            }
+        return super().extra_state_attributes
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    @property
+    def native_value(self) -> Any:
+        value = self._cloud_value()
+        return self._recorded[1] if value is None and self._recorded else value
+
+    def _cloud_value(self) -> float | int | None:
+        return self._as_int((self._snapshot() or {}).get("cycle_count"))
+
+
+class EnphaseBatteryStorageHealthSensor(_BatteryDiagnostic):
     _attr_translation_key = "battery_storage_health"
     _attr_device_class = SensorDeviceClass.BATTERY
     _attr_native_unit_of_measurement = "%"
@@ -495,19 +580,14 @@ class EnphaseBatteryStorageHealthSensor(_EnphaseBatteryStorageBaseSensor):
                 return parsed
         return None
 
-    @property
-    def available(self) -> bool:
-        return bool(super().available and self._health_value() is not None)
-
-    @property
-    def native_value(self) -> Any:
+    def _cloud_value(self) -> float | None:
         value = self._health_value()
         if value is None:
             return None
         return round(value, 1)
 
 
-class EnphaseBatteryStorageCycleCountSensor(_EnphaseBatteryStorageBaseSensor):
+class EnphaseBatteryStorageCycleCountSensor(_BatteryDiagnostic):
     _attr_translation_key = "battery_storage_cycle_count"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -515,11 +595,6 @@ class EnphaseBatteryStorageCycleCountSensor(_EnphaseBatteryStorageBaseSensor):
     def __init__(self, coord: EnphaseCoordinator, serial: str) -> None:
         super().__init__(coord, serial, "_cycle_count")
         self._attr_translation_placeholders = {"serial": self._sn}
-
-    @property
-    def native_value(self) -> Any:
-        snapshot = self._snapshot() or {}
-        return self._as_int(snapshot.get("cycle_count"))
 
 
 class EnphaseBatteryStorageLastReportedSensor(_EnphaseBatteryStorageBaseSensor):

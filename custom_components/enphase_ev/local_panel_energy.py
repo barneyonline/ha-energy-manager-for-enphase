@@ -170,6 +170,9 @@ def parse_energy(payload: Any, roster: frozenset[str]) -> dict[str, PanelEnergy]
     result = {}
     seen: set[str] = set()
     for device in payload.values():
+        # Some gateways interleave integer metadata with device records.
+        if type(device) is int:
+            continue
         if not isinstance(device, dict):
             raise ValueError
         serial = device.get("sn")

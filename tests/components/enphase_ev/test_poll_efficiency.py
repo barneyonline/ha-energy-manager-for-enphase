@@ -270,3 +270,65 @@ async def test_edit_shares_pending_profile_read(coordinator_factory):
         coord.note_endpoint_family_success("storm_guard")
     await waiting
     fetch.assert_not_awaited()
+
+
+def test_throttled_background_reads_yield_to_site_recovery(
+    coordinator_factory, monkeypatch
+):
+    from .test_grid_profile_restart import _activation_error
+
+    coord = coordinator_factory()
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    for family, delay in (
+        ("inverter_parameter_telemetry", 1800),
+        ("inverter_dashboard_inventory", 2100),
+        ("battery_backup_history", 1200),
+    ):
+        coord.note_endpoint_family_failure(
+            family, _activation_error(429, retry_after=delay)
+        )
+    assert not coord.endpoint_family_should_run("battery_status")
+    now += 1201
+    assert not coord.endpoint_family_should_run("battery_backup_history")
+    assert not coord.endpoint_family_should_run("inverter_parameter_catalog")
+    now += 600
+    assert not coord.endpoint_family_should_run("inverter_parameter_telemetry")
+    assert not coord.endpoint_family_should_run("inverter_dashboard_inventory")
+    assert not coord.endpoint_family_should_run("battery_backup_history")
+    for family in (
+        "storm_alert",
+        "system_events",
+        "battery_settings",
+        "battery_status",
+        "battery_schedules",
+    ):
+        assert coord.endpoint_family_should_run(family)
+    now += 300
+    assert coord.endpoint_family_should_run("battery_backup_history")
+    assert coord.endpoint_family_should_run("inverter_parameter_telemetry")
+
+
+@pytest.mark.parametrize("status", ["active", "pending"])
+def test_read_only_cfg_schedule_status(coordinator_factory, freezer, status):
+    from custom_components.enphase_ev.sensor import (
+        EnphaseBatteryCfgScheduleStatusSensor,
+    )
+
+    coord = coordinator_factory()
+    coord._battery_has_encharge = True
+    coord._battery_cfg_control_locked = True
+    coord.last_update_success = True
+    coord.parse_battery_schedules_payload({"cfg": {"scheduleStatus": status}})
+    sensor = EnphaseBatteryCfgScheduleStatusSensor(coord)
+    assert not coord.charge_from_grid_control_available
+    assert not sensor.available
+    coord.note_endpoint_family_success("battery_schedules")
+    assert sensor.available and sensor.native_value == status
+    assert coord.collect_site_metrics()["battery_cfg_schedule_status_sensor_available"]
+    assert not coord.charge_from_grid_control_available
+    coord.note_endpoint_family_failure("battery_schedules", TimeoutError())
+    assert not sensor.available
+    coord.note_endpoint_family_success("battery_schedules")
+    freezer.tick(1801)
+    assert not sensor.available

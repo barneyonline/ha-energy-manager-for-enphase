@@ -324,6 +324,20 @@ report is missing, stale or older than Enlighten, the sensor falls back
 to the cloud. Available power, individual battery health and cycle counts
 continue to use Enlighten.
 
+When the cloud battery inventory is rate-limited at startup, a paired gateway
+can use previously discovered battery identities to resume individual charge
+and status readings. If health or cycle count is missing at startup, the
+sensor checks the last 32 Recorder state changes for the same entity and
+uses a valid reading less than seven days old from its current registration.
+Historical readings show `source: recorder` and `recorded_at_utc`, expire
+after seven days and do not contribute new measurement statistics. Current
+cloud values take precedence. Without suitable history these diagnostics
+stay unavailable.
+
+The charge-from-grid schedule status can show **Active** or **Pending**
+from a fresh, successful schedule read even when editing is locked.
+This diagnostic does not grant permission to edit the schedule.
+
 With **Local gateway access**, check these existing attributes on supported
 IQ Battery systems.
 
@@ -333,7 +347,15 @@ IQ Battery systems.
 - **Battery Overall Status** adds a `local_gateway` section with total
   rated watts, aggregate state of health (%), permission to charge from
   the grid and the forced discharge flag. These flags describe the gateway
-  scheduler. Actual power flow is shown on **Battery Power**.
+  scheduler. When reported, `acb_current_mode` is the executing mode code
+  and `acb_debug_mode` is the override code (−1 means released). Both
+  are available without enabling local battery control. The saved system
+  profile still comes from Enlighten. **Battery Power** shows actual flow.
+  When Enlighten supplies no aggregate status, fresh reports from every
+  battery can supply a display-only status marked `source: local_gateway`.
+  A fault LED reports **Error**. **Normal** requires recognized non-fault
+  LEDs on every battery and no conflicting cloud fault or warning.
+  This fallback does not authorize battery controls.
 - **Battery Overall Charge** shows PowerMatch status and the number of
   running and total battery microinverters in `power_match`. When the local
   reading is missing, `power_match_source` identifies a fresh MQTT fallback.
