@@ -1075,9 +1075,19 @@ Downloading diagnostics makes no additional charger requests.
 
 For chargers with configuration-confirmed Default Charge Level support and an
 explicit false `evse_charge_level_gen1` flag, Manual mode uses the native
-persistent current setting. Charging Current retains its entity ID, but mirrors
-Default Charge Level and writes the same configuration without restarting the
-charging session. An implicit start omits `chargingLevel`; an explicit start
+persistent current setting. Charging Amps retains its entity ID and writes
+Default Charge Level without restarting the charging session. Once native
+support is confirmed, new chargers expose only Charging Amps. Home Assistant
+keeps any existing Default Charge Level entity hidden and callable under its
+original ID, including custom IDs. If the user hid or disabled Charging Amps,
+an existing visible Default Charge Level stays visible. This preserves access
+to the control. Automations can still write the persistent default in any
+mode by targeting the original entity ID directly. Home Assistant excludes
+hidden entities from device, area, floor and label targets. Charging Amps
+keeps its existing mode-specific behaviour for those targets.
+If Gen1 is confirmed later, the integration
+removes its own visibility restriction and respects user-hidden entities.
+An implicit start omits `chargingLevel`; an explicit start
 service argument still requests the supplied current. The runtime keeps an
 accepted connector and explicit limit together, separate from the transport
 cache, and reuses both when automatically resuming the same intent. A

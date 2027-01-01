@@ -159,6 +159,44 @@ async def async_setup_entry(
     def _default_charge_level_number_unique_id(sn: str) -> str:
         return f"{DOMAIN}_{sn}_default_charge_level_number"
 
+    def _sync_default_charge_level(sn: str, unique_id: str) -> bool:
+        """Keep automation targets, but avoid a second visible native control."""
+        native = coord.evse_runtime.native_default_charge_control(sn)
+        entity_id = ent_reg.async_get_entity_id("number", DOMAIN, unique_id)
+        if entity_id is None:
+            # Home Assistant remembers custom IDs after capability loss.
+            deleted = ent_reg.deleted_entities.get(("number", DOMAIN, unique_id))
+            if deleted is None or deleted.config_entry_id != entry.entry_id:
+                return not native
+            registered = ent_reg.async_get_or_create(
+                "number", DOMAIN, unique_id, config_entry=entry
+            )
+        else:
+            registered = ent_reg.async_get(entity_id)
+        if registered.config_entry_id != entry.entry_id:
+            return False
+        if registered.hidden_by is er.RegistryEntryHider.USER:
+            return True
+
+        # An upgrade must not hide the only control the user left visible.
+        primary_uid = _charger_number_unique_id(sn)
+        primary_id = ent_reg.async_get_entity_id("number", DOMAIN, primary_uid)
+        # The platform may still be restoring Charging Amps after discovery.
+        primary = (
+            ent_reg.async_get(primary_id)
+            if primary_id
+            else ent_reg.deleted_entities.get(("number", DOMAIN, primary_uid))
+        )
+        primary_unavailable = primary is not None and (
+            isinstance(primary.disabled_by, er.RegistryEntryDisabler)
+            or isinstance(primary.hidden_by, er.RegistryEntryHider)
+        )
+        hide = native and not primary_unavailable
+        hidden_by = er.RegistryEntryHider.INTEGRATION if hide else None
+        if registered.hidden_by != hidden_by:
+            ent_reg.async_update_entity(registered.entity_id, hidden_by=hidden_by)
+        return True
+
     def _site_number_entities_by_unique_id(
         retained_site_number_unique_ids: set[str],
     ) -> dict[str, NumberEntity]:
@@ -259,12 +297,23 @@ async def async_setup_entry(
             entities = []
             for sn in serials:
                 entities.append(ChargingAmpsNumber(coord, sn))
+        active_charger_unique_ids = {
+            _charger_number_unique_id(sn) for sn in current_serials
+        }
         for sn in current_serials:
             data = coord.data.get(sn, {}) if isinstance(coord.data, dict) else {}
             unique_id = _default_charge_level_number_unique_id(sn)
+            # Unknown support during startup must not erase custom entity IDs.
             if (
-                isinstance(data, dict)
-                and data.get("default_charge_level_supported") is True
+                not isinstance(data, dict)
+                or data.get("default_charge_level_supported") is False
+            ):
+                continue
+            active_charger_unique_ids.add(unique_id)
+            if data.get("default_charge_level_supported") is not True:
+                continue
+            if (
+                _sync_default_charge_level(sn, unique_id)
                 and unique_id not in added_default_charge_level_unique_ids
             ):
                 entities.append(DefaultChargeLevelNumber(coord, sn))
@@ -301,23 +350,9 @@ async def async_setup_entry(
             }
         else:
             loaded_site_number_unique_ids = set()
-        active_charger_unique_ids = {
-            _charger_number_unique_id(sn) for sn in current_serials
-        }
-        for sn in current_serials:
-            data = coord.data.get(sn, {}) if isinstance(coord.data, dict) else {}
-            unique_id = _default_charge_level_number_unique_id(sn)
-            if isinstance(data, dict) and (
-                data.get("default_charge_level_supported") is True
-                or (
-                    (
-                        unique_id in added_default_charge_level_unique_ids
-                        or getattr(coord, "cached_reload", False) is True
-                    )
-                    and data.get("default_charge_level_supported") is not False
-                )
-            ):
-                active_charger_unique_ids.add(unique_id)
+        added_default_charge_level_unique_ids.intersection_update(
+            active_charger_unique_ids
+        )
         prune_managed_entities(
             ent_reg,
             entry.entry_id,
