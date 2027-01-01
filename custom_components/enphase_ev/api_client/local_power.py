@@ -14,6 +14,7 @@ from typing import Any
 from ..api_models import GatewayEnergy, LiveStatusFrame, LiveStatusPowerMatch
 from ..local_battery_telemetry import (
     BATTERY_CACHE_SECONDS,
+    SCHEDULER,
     BatteryInventory,
     BatteryPower,
     StoredEnergy,
@@ -21,6 +22,7 @@ from ..local_battery_telemetry import (
 )
 from ..local_meters import GatewayMeter, discover_meters
 from ..power_validation import valid_meter_number
+from .local_gateway_surface import GatewayResourceMissing
 
 METERS = "/ivp/meters"
 READINGS = "/ivp/meters/readings"
@@ -81,8 +83,20 @@ def _meter_ids(meters: dict[str, GatewayMeter]) -> dict[str, int]:
     return {kind: meter.eid for kind, meter in meters.items()}
 
 
+def _validate_battery_report(payload: Any, expected_count: int) -> None:
+    """Never combine a reported error or another battery count with this sample."""
+    if not isinstance(payload, dict) or payload.get("err") or payload.get("error"):
+        raise ValueError
+    count = payload.get("Num_of_enc", expected_count)
+    if type(count) is not int or count != expected_count:
+        raise ValueError
+
+
 def _battery_power(payload: Any, expected: frozenset[str]) -> dict[str, BatteryPower]:
-    devices = payload["devices:"]
+    _validate_battery_report(payload, len(expected))
+    if "devices:" in payload and "devices" in payload:
+        raise ValueError
+    devices = payload["devices:"] if "devices:" in payload else payload["devices"]
     readings = {
         device["serial_num"]: BatteryPower(
             _number(device["real_power_mw"]), device.get("soc")
@@ -120,6 +134,7 @@ class PowerReader:
     battery_inventory: BatteryInventory = field(default_factory=BatteryInventory)
     charge: _CachedCharge | None = None
     last_timestamp: float = 0
+    stage: str = "inventory"
     # Shared by consecutive samples from the same meter and battery roster.
     epoch: object = field(default_factory=object)
     gateway: str = field(default="", repr=False)
@@ -138,12 +153,14 @@ class PowerReader:
         started: float | None = None,
         refresh_inventory: Callable[[], Awaitable[None]] | None = None,
     ) -> LiveStatusFrame | None:
+        self.stage = "inventory"
         fields, batteries = inventory.fields, inventory.batteries
         if batteries and "home_w" in fields and "battery_w" not in fields:
             raise ValueError
         now = time.monotonic() if started is None else started
         needs_grid = bool(fields & {"grid_w", "home_w"})
         if now >= self.rediscover_at or needs_grid != ("consumption" in self.meters):
+            self.stage = "meter_discovery"
             meters = await read(METERS)
             with _gateway_payload():
                 discovered = discover_meters(meters, needs_grid)
@@ -158,7 +175,19 @@ class PowerReader:
         battery = charge = None
         if "battery_w" in fields:
             if self.charge is None or now >= self.charge.expires_at or roster_changed:
-                aggregate = await read(AGGREGATE)
+                self.stage = "battery_aggregate"
+                try:
+                    aggregate = await read(AGGREGATE)
+                except GatewayResourceMissing:
+                    aggregate = {}
+                # A controller-free gateway may expose aggregate SOC only on
+                # the scheduler. Do not infer charge or energy from power.
+                _validate_battery_report(aggregate, len(batteries))
+                if "agg_soc" not in aggregate:
+                    self.stage = "scheduler_charge"
+                    scheduler = await read(SCHEDULER)
+                    _validate_battery_report(scheduler, len(batteries))
+                    aggregate = {"agg_soc": scheduler.get("agg_soc")}
                 with _gateway_payload():
                     soc = _number(aggregate["agg_soc"])
                 if not 0 <= soc <= 100:
@@ -180,12 +209,14 @@ class PowerReader:
                     batteries,
                 )
             charge = self.charge.percent
+            self.stage = "battery_power"
             devices = await read(BATTERIES)
             with _gateway_payload():
                 power_by_serial = _battery_power(devices, batteries)
                 battery = (
                     math.fsum(row.milliwatts for row in power_by_serial.values()) / 1000
                 )
+        self.stage = "meter_readings"
         payload = await read(READINGS)
         with _gateway_payload():
             meter_ids = {m.eid for m in self.meters.values()}
@@ -202,16 +233,33 @@ class PowerReader:
                 raise ValueError
             production = rows[self.meters["production"].eid]
             net = rows[self.meters["consumption"].eid] if needs_grid else {}
-            solar = _number(production["activePower"])
-            grid = _number(net["activePower"]) if needs_grid else None
             stamp = stamps.pop()
+            self.stage = "meter_timestamp"
             # Gateway clocks may lag HA. Require recent AND advancing measurements.
             if stamp < self.last_timestamp or not -5 <= time.time() - stamp <= 60:
                 raise ValueError
+            self.stage = "meter_power"
+            samples = tuple(
+                m.with_reading(rows[m.eid], stamp) for m in self.meters.values()
+            )
+
+            def watts(kind: str) -> float:
+                row = rows[self.meters[kind].eid]
+                if "activePower" in row:
+                    return _number(row["activePower"])
+                # with_reading rejects missing, duplicate and mixed-time phases.
+                meter = next(m for m in samples if m.kind == kind)
+                if len(meter.channels) != 3:
+                    raise ValueError
+                return math.fsum(channel.active_power_w for channel in meter.channels)
+
+            solar = watts("production")
+            grid = watts("consumption") if needs_grid else None
             if stamp == self.last_timestamp:
                 if roster_changed:
                     raise ValueError
                 return None
+            self.stage = "power_balance"
             home = None
             if "home_w" in fields:
                 assert grid is not None
@@ -232,9 +280,7 @@ class PowerReader:
                 power_by_serial,
                 self.charge.energy,
             )
-        self.meter_samples = tuple(
-            m.with_reading(rows[m.eid], stamp) for m in self.meters.values()
-        )
+        self.meter_samples = samples
         self.last_timestamp = stamp
         return LiveStatusFrame(
             solar,

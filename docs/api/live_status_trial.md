@@ -11,10 +11,14 @@ require production and any discovered consumption and grid channels.
 Battery sites still require all five sensors. The switch shows when the
 session is running and provides its expiry to the dashboard card. A session
 honors the authorizer duration and expires after at most 15 minutes. An
-authorizer without a valid duration is limited to 60 seconds. The live overlay
-ends if the connection closes or no valid frame arrives for five seconds after
-the first complete frame. The switch cancels a connection that hasn't delivered
-a complete frame within 25 seconds.
+authorizer without a valid duration is limited to 60 seconds. The switch waits
+up to 25 seconds for the first complete MQTT frame. After that first frame,
+MQTT readings expire after five seconds without another complete frame.
+
+At either timeout, fresh local power from the same gateway keeps the session
+running while the integration waits for MQTT. Expired MQTT readings are
+cleared. If neither source is fresh, Live Power stops. Local readings cannot
+extend the authorizer deadline or keep a closed connection open.
 
 **Enable MQTT Readings** is off by default. When enabled, the integration
 requests one fresh sample at the active fast or slow polling interval.

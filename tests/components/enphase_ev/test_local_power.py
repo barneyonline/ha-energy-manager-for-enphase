@@ -124,6 +124,7 @@ async def test_iq_gateway_without_battery(iq_gateway_power_reports, fields):
         lambda r: r[BATTERIES]["devices:"][1].update(serial_num="a"),
         lambda r: r[BATTERIES]["devices:"][1].update(real_power_mw=float("nan")),
         lambda r: r[AGGREGATE].update(agg_soc=101),
+        lambda r: r[AGGREGATE].update(error="unavailable"),
     ],
 )
 async def test_iq_gateway_discard_invalid_frame(iq_gateway_power_reports, bad):
@@ -679,3 +680,112 @@ async def test_meter_publication_deferred_during_unload(iq_gateway_power_frame):
         write.assert_not_called()
         raise RuntimeError
     write.assert_called_once()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_three_phase_without_controller(iq_gateway_power_reports, missing):
+    from custom_components.enphase_ev.api_client.local_gateway_surface import (
+        GatewayResourceMissing,
+    )
+    from custom_components.enphase_ev.local_battery_telemetry import SCHEDULER
+
+    reports = iq_gateway_power_reports
+    reports[AGGREGATE] = {}
+    reports[SCHEDULER] = {"agg_soc": 57, "Num_of_enc": 2}
+    reports[BATTERIES]["devices"] = reports[BATTERIES].pop("devices:")
+    reports[METERS][1]["phaseCount"] = 3
+    grid = reports[READINGS][0]
+    del grid["activePower"]
+    grid["channels"] = [
+        _phase(grid["timestamp"], eid=i, activePower=w)
+        for i, w in enumerate((1100, -500, 80))
+    ]
+
+    async def read(path):
+        if missing and path == AGGREGATE:
+            raise GatewayResourceMissing
+        return reports[path]
+
+    reader = PowerReader()
+    frame = await reader.sample(read, BATTERY_SITE)
+    assert frame.battery_charge_pct == 57
+    assert frame.grid_w == 680
+    assert reader.charge.energy.available_kwh is None
+    grid["channels"][0]["timestamp"] -= 1
+    with pytest.raises(ValueError):
+        await PowerReader().sample(read, BATTERY_SITE)
+
+
+async def test_live_power_accepts_only_fresh_matching_local_frames(
+    hass, iq_gateway_power_frame
+):
+    runtime = LiveStatusRuntime()
+    runtime.configure_fields(frozenset({"solar_w"}))
+    runtime.subscribe("current_production_power", Mock(), Mock())
+
+    async def silent(*args):
+        await asyncio.Event().wait()
+
+    assert runtime.start_live_power(hass, silent, "site")
+    await asyncio.sleep(0)
+    runtime.set_local_power("site", iq_gateway_power_frame)
+    runtime._expire_display()
+    assert runtime.live_power_active
+    assert runtime.source == "local_gateway"
+    assert runtime._expiry.when() == runtime._local_expiry.when()
+    runtime._local_received_at -= 11
+    runtime._schedule_local_expiry()
+    runtime._expire_display()
+    assert not runtime.has_local_power
+    assert not runtime.live_power_active
+    assert runtime.session_health["status"] == "stale"
+    await runtime.async_stop()
+
+
+@pytest.mark.parametrize(
+    "scheduler",
+    [
+        {"err": "unavailable", "agg_soc": 60},
+        {"error": "unavailable", "agg_soc": 60},
+        {"agg_soc": 60, "Num_of_enc": 1},
+        {"agg_soc": 60, "Num_of_enc": True},
+        {},
+        {"agg_soc": -1},
+    ],
+)
+async def test_invalid_scheduler_cannot_supply_charge(
+    iq_gateway_power_reports, scheduler
+):
+    from custom_components.enphase_ev.local_battery_telemetry import SCHEDULER
+
+    reports = iq_gateway_power_reports
+    reports[AGGREGATE] = {}
+    reports[SCHEDULER] = scheduler
+    reader = PowerReader()
+    with pytest.raises(ValueError):
+        await reader.sample(AsyncMock(side_effect=reports.__getitem__), BATTERY_SITE)
+    assert reader.stage == "scheduler_charge"
+    assert reader.charge is None
+
+
+@pytest.mark.parametrize("key", ["devices", "devices:"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"err": True},
+        {"error": "unavailable"},
+        {"Num_of_enc": 1},
+        {"devices": [], "devices:": []},
+    ],
+)
+async def test_battery_power_rejects_conflicting_report(
+    iq_gateway_power_reports, key, failure
+):
+    reports = iq_gateway_power_reports
+    devices = reports[BATTERIES]["devices:"]
+    reports[BATTERIES] = {key: devices, **failure}
+    reader = PowerReader()
+    with pytest.raises(ValueError):
+        await reader.sample(AsyncMock(side_effect=reports.__getitem__), BATTERY_SITE)
+    assert reader.stage == "battery_power"
+    assert reader.last_timestamp == 0

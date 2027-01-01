@@ -155,6 +155,7 @@ class LocalGateway:
         self._display: LiveStatusRuntime | None = None
         self._power_status: Literal["waiting", "unavailable", "active"] = "waiting"
         self._power_success: int | None = None
+        self._power_failure_stage: str | None = None
         self._meter_gateway: str | None = None
         self._meter_timestamp = 0.0
         self._owner = surface.OwnerCredential()
@@ -276,6 +277,8 @@ class LocalGateway:
                 else self._power_status
             ),
             "power_last_success": self._power_success,
+            "power_failure_stage": self._power_failure_stage,
+            "live_power": self._display.session_health if self._display else None,
             "last_failure": self._last_failure,
             "consecutive_failures": self._failures,
             "next_check_in_seconds": max(0, int(self._next_observation - now)),
@@ -389,6 +392,7 @@ class LocalGateway:
             self._display.clear_local_power()
             self._power_status = "waiting"
             self._power_success = None
+            self._power_failure_stage = None
         self._display = None
         if self._task is not None:
             self.retire_observation(self._task)
@@ -1281,6 +1285,7 @@ class LocalGateway:
             )
 
         def withdraw_power() -> None:
+            self._power_failure_stage = reader.stage
             display.clear_local_power()
             self._power_status = "unavailable"
 
@@ -1330,6 +1335,18 @@ class LocalGateway:
                 except (OSError, aiohttp.ClientError, ValueError):
                     return None
 
+            # Both aggregate charge and optional battery flags can need the
+            # scheduler. Share a single guarded request for this sample only.
+            scheduler_sample: object = None
+
+            async def read_power(path: str) -> object:
+                nonlocal scheduler_sample
+                if path != SCHEDULER:
+                    return await read(path)
+                if scheduler_sample is None:
+                    scheduler_sample = await diagnostic("battery_flags", SCHEDULER)
+                return scheduler_sample
+
             async def refresh_inventory() -> None:
                 remaining = read_budget("inventory", _INVENTORY_TIMEOUT)
                 if remaining <= 0:
@@ -1350,10 +1367,9 @@ class LocalGateway:
                 reader.battery_inventory.accept_status(
                     await diagnostic("battery_status", STATUS)
                 )
-                reader.battery_inventory.accept_scheduler(
-                    await diagnostic("battery_flags", SCHEDULER)
-                )
+                reader.battery_inventory.accept_scheduler(await read_power(SCHEDULER))
 
+            reader.stage = "session_open"
             try:
                 async with self._optional_reader(
                     client,
@@ -1366,7 +1382,7 @@ class LocalGateway:
                     meter_fault: MeterFault | None = None
                     try:
                         frame = await reader.sample(
-                            read,
+                            read_power,
                             inventory,
                             started=started,
                             refresh_inventory=refresh_inventory,
@@ -1383,6 +1399,7 @@ class LocalGateway:
                         # Complete the final session guard before publishing faults.
                         meter_fault = fault
                         frame = None
+                    reader.stage = "session_validation"
             except (
                 OSError,
                 aiohttp.ClientError,
@@ -1396,6 +1413,7 @@ class LocalGateway:
                     continue
             else:
                 if meter_fault:
+                    self._power_failure_stage = "meter_health"
                     reader.invalidate()
                     self._power_status = "unavailable"
                     display.gateway_health.equipment.retire_meters(
@@ -1405,6 +1423,7 @@ class LocalGateway:
                 elif frame is not None:
                     self._meter_gateway = scope.serial
                     self._meter_timestamp = reader.last_timestamp
+                    self._power_failure_stage = None
                     self._power_status = "active"
                     self._power_success = int(frame.received_at.timestamp())
                     display.set_local_power(scope.serial, frame, reader.meter_samples)
@@ -1417,6 +1436,15 @@ class LocalGateway:
                         scope.serial, None, tuple(reader.meters.values())
                     )
             await display.wait_for_local_poll(started)
+
+        # The loop can retire before a sample starts. Keep a retired reader
+        # from changing the health of a replacement gateway.
+        if self._power_task is asyncio.current_task():
+            self._power_failure_stage = (
+                "inventory"
+                if self._monitor_current(coordinator, scope)
+                else "session_retired"
+            )
 
     @asynccontextmanager
     async def _verified_gateway(

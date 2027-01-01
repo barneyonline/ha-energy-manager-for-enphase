@@ -264,6 +264,13 @@ class LiveStatusRuntime:
             self.clear_local_relay(publish=publish)
 
     def _set_live_power_active(self, active: bool) -> None:
+        # Local and MQTT timers can expire on the same loop tick. Never
+        # extend an already expired live sample to the slower polling interval.
+        if (
+            self._local_expiry is not None
+            and self._local_expiry.when() <= asyncio.get_running_loop().time()
+        ):
+            self.clear_local_power()
         self._live_power_active = active
         self._local_interval_changed.set()
         self._schedule_local_expiry()
@@ -1225,8 +1232,32 @@ class LiveStatusRuntime:
         if live_power and (defer_fallback or source == self.source):
             self.notify_session()
 
+    @property
+    def session_health(self) -> dict[str, object]:
+        """Expose only bounded session metadata, never frames or identifiers."""
+        return {
+            "status": self._status,
+            "source": self.source,
+            "complete_mqtt_frames": self._received,
+            "rejected_mqtt_frames": self._rejected,
+        }
+
     def _expire_display(self) -> None:
         if self.live_power_active:
+            # MQTT can be silent while the same gateway delivers current power.
+            # Drop expired MQTT data and recheck at local expiry. The transport
+            # still owns the session deadline and explicit stop.
+            if (
+                self.has_local_power
+                and self._local_gateway == self._session_gateway
+                and self._local_expiry is not None
+                and self._local_expiry.when() > asyncio.get_running_loop().time()
+            ):
+                self._clear_snapshot()
+                self._expiry = asyncio.get_running_loop().call_at(
+                    self._local_expiry.when(), self._expire_display
+                )
+                return
             if self._task is not None and not self._task.cancelling():
                 self._task.cancel()
             self._end_session("stale")

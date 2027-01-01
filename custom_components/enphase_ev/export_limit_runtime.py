@@ -1077,6 +1077,11 @@ class ExportLimitRuntime:
                 {
                     "local_health": {
                         **self._local.diagnostics(),
+                        "grid_charge_block_reason": (
+                            self.local_battery.charge_block_reason
+                            if self.local_battery
+                            else "local_control_disabled"
+                        ),
                         "write_enabled": self.controls_enabled,
                         "request_status": self.reported_status,
                         "cloud_sync_status": self.cloud_sync_status,
