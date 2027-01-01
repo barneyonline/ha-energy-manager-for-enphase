@@ -70,7 +70,7 @@ from .battery_runtime_dry_contact import (
     normalize_dry_contact_schedule_windows,
     parse_dry_contact_settings_payload,
 )
-from .ev_battery_preferences import EVBatteryPreferences
+from .ev_battery_preferences import EVBatteryPreferences, has_valid_ev_preference
 from .gateway_profile import GatewayProfileTransition
 from .api_client.common import (
     check_enlighten_read_current,
@@ -179,7 +179,6 @@ _BATTERY_SETTINGS_FIELDS = frozenset(
         "chargeEndTime",
         "chargeFromGrid",
         "chargeFromGridScheduleEnabled",
-        "devices",
         "cfgControl",
         "dtgControl",
         "rbdControl",
@@ -6928,7 +6927,7 @@ class BatteryRuntime:
                 raise ValueError("Invalid battery settings readback")
             fields_missing = not any(
                 data.get(field) is not None for field in _BATTERY_SETTINGS_FIELDS
-            )
+            ) and not has_valid_ev_preference(data)
             if fields_missing or (
                 capture is not None
                 and not any(

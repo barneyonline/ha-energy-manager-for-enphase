@@ -76,17 +76,20 @@ _ENTRY_REPAIR_ISSUE_IDS = _DEGRADED_SERVICE_REPAIR_ISSUE_IDS | {
 
 
 def affects_service_status(
-    coord: EnphaseCoordinator, family: str, status: object
+    coord: EnphaseCoordinator,
+    family: str,
+    status: object,
+    *,
+    standalone_absence: bool | None = None,
 ) -> bool:
     """Ignore optional reads and the idle cloud fallback while MQTT is live."""
+    if family == "battery_settings" and standalone_absence is None:
+        standalone_absence = coord.battery_runtime.standalone_settings_fields_absent()
     return not (
         family in _NON_DEGRADING_OPTIONAL_ENDPOINT_FAMILIES
         or (family in _NON_DEGRADING_RATE_LIMITED_ENDPOINT_FAMILIES and status == 429)
         or (family == "current_power" and coord.mqtt_power_readings_available)
-        or (
-            family == "battery_settings"
-            and coord.battery_runtime.standalone_settings_fields_absent()
-        )
+        or (family == "battery_settings" and standalone_absence)
     )
 
 
@@ -1206,10 +1209,22 @@ class CoordinatorDiagnostics:
         if evse_timeseries is not None:
             metrics["evse_timeseries"] = evse_timeseries.diagnostics()
 
+        # Keep one decision across the snapshot if inventory expires mid-collection.
+        battery_runtime = getattr(coord, "battery_runtime", None)
+        standalone_absence = (
+            battery_runtime is not None
+            and battery_runtime.standalone_settings_fields_absent()
+        )
+
         def _endpoint_family_degraded(family: str, state: object) -> bool:
             if not isinstance(state, dict):
                 return False
-            if not affects_service_status(coord, family, state.get("last_status")):
+            if not affects_service_status(
+                coord,
+                family,
+                state.get("last_status"),
+                standalone_absence=standalone_absence,
+            ):
                 return False
             degraded = state.get("degraded")
             if isinstance(degraded, bool):
@@ -1238,10 +1253,7 @@ class CoordinatorDiagnostics:
             for family, state in endpoint_family_health.items()
             if isinstance(state, dict)
             and is_visible_endpoint_failure(family, state.get("last_error"))
-            and not (
-                family == "battery_settings"
-                and coord.battery_runtime.standalone_settings_fields_absent()
-            )
+            and not (family == "battery_settings" and standalone_absence)
         }
 
         degraded_services = [
@@ -1299,7 +1311,10 @@ class CoordinatorDiagnostics:
         if hasattr(coord, "cloud_incident"):
             metrics.update(
                 self.incident_metrics(
-                    degraded_services, hems.service_retry_utc, export_retry
+                    degraded_services,
+                    hems.service_retry_utc,
+                    export_retry,
+                    standalone_absence=standalone_absence,
                 )
             )
         return metrics
@@ -1309,6 +1324,8 @@ class CoordinatorDiagnostics:
         services: list[str],
         hems_retry: datetime | None,
         export_retry: datetime | None,
+        *,
+        standalone_absence: bool,
     ) -> dict[str, object]:
         """Publish the same identifier-free incident details for Repairs and Service Status."""
         coord = self.coordinator
@@ -1339,10 +1356,7 @@ class CoordinatorDiagnostics:
                 schedule[service] = dt_util.as_utc(deadline).isoformat()
         live = coord.live_status_runtime
         degraded = set(services).union(stale)
-        if (
-            coord.battery_runtime.settings_read_failed
-            and not coord.battery_runtime.standalone_settings_fields_absent()
-        ):
+        if coord.battery_runtime.settings_read_failed and not standalone_absence:
             degraded.add("battery_settings")
         if coord.battery_runtime.schedules_read_failed:
             degraded.add("battery_schedules")

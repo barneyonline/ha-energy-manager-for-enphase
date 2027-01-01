@@ -650,3 +650,51 @@ async def test_standalone_site_settings_freshness(coordinator_factory, replaceme
     await coord._async_refresh_battery_site_settings(force=True)
     assert "battery_settings" not in coord.collect_site_metrics()["degraded_services"]
     coord.client.battery_settings_details.assert_awaited_once()
+
+
+@pytest.mark.parametrize("storage", [False, True])
+@pytest.mark.parametrize(
+    "devices", [{}, {"iqEvse": {}}, {"iqEvse": {"batteryLimit": 20}}]
+)
+async def test_incomplete_devices_do_not_confirm_settings(
+    coordinator_factory, storage, devices
+):
+    from .test_standalone_evse_live_power import _confirm_standalone
+
+    coord = coordinator_factory()
+    _confirm_standalone(coord)
+    coord.client.battery_site_settings.return_value = {
+        "data": {"hasEncharge": storage, "hasAcb": False}
+    }
+    await coord._async_refresh_battery_site_settings()
+    coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"devices": devices, "userDetails": {"isHost": True}}}
+    )
+    await coord._async_refresh_battery_settings()
+    assert coord.battery_settings_read_failed
+    assert coord.endpoint_family_last_success_mono("battery_settings") is None
+    assert coord.endpoint_family_next_retry_mono("battery_settings") is not None
+    coord.observe_cloud_incident({})
+    metrics = coord.collect_site_metrics()
+    assert ("battery_settings" in metrics["degraded_services"]) is storage
+    assert ("battery_settings" in metrics["endpoint_failure_details"]) is storage
+
+
+async def test_standalone_metrics_share_one_freshness_decision(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    coord.client.battery_settings_details = AsyncMock(return_value={"data": {}})
+    await coord._async_refresh_battery_settings()
+    decision = Mock(side_effect=[True, False])
+    monkeypatch.setattr(
+        coord.battery_runtime, "standalone_settings_fields_absent", decision
+    )
+    for expired in (False, True):
+        metrics = coord.collect_site_metrics()
+        for key in (
+            "degraded_services",
+            "degraded_endpoint_families",
+            "endpoint_failure_details",
+        ):
+            assert ("battery_settings" in metrics[key]) is expired
