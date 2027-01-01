@@ -19,7 +19,7 @@ STATUS = "sensor.enphase_cloud_service_status"
 
 
 @pytest.fixture
-async def run(hass, freezer, tmp_path):
+async def load_enphase_example(hass, freezer, tmp_path):
     """Load one published example and record its actions."""
     # Home Assistant copies its default blueprints into the config directory.
     hass.config.config_dir = str(tmp_path)
@@ -51,7 +51,7 @@ async def run(hass, freezer, tmp_path):
 
 
 @pytest.fixture
-def pass_time(hass, freezer):
+def advance_enphase_time(hass, freezer):
     async def advance(delta):
         freezer.tick(delta)
         async_fire_time_changed(hass, dt_util.utcnow())
@@ -61,17 +61,21 @@ def pass_time(hass, freezer):
 
 
 @pytest.fixture(autouse=True)
-async def utc(hass):
+async def enphase_utc(hass):
     await hass.config.async_set_time_zone("UTC")
 
 
 @pytest.mark.parametrize(
     ("plugged", "count"), [("off", 1), ("on", 0), ("unknown", 0), ("unavailable", 0)]
 )
-async def test_plug_in_reminder(hass, run, pass_time, plugged, count):
+async def test_plug_in_reminder(
+    hass, load_enphase_example, advance_enphase_time, plugged, count
+):
     hass.states.async_set(PLUG, plugged)
-    notify, *_ = await run("Garage charger plug-in reminder", "2027-01-01 20:59:30")
-    await pass_time(timedelta(minutes=1))
+    notify, *_ = await load_enphase_example(
+        "Garage charger plug-in reminder", "2027-01-01 20:59:30"
+    )
+    await advance_enphase_time(timedelta(minutes=1))
     assert len(notify) == count
 
 
@@ -79,11 +83,15 @@ async def test_plug_in_reminder(hass, run, pass_time, plugged, count):
     ("plugged", "switch", "count"),
     [("on", "off", 1), ("on", "on", 0), ("off", "off", 0), ("unavailable", "off", 0)],
 )
-async def test_overnight_start(hass, run, pass_time, plugged, switch, count):
+async def test_overnight_start(
+    hass, load_enphase_example, advance_enphase_time, plugged, switch, count
+):
     hass.states.async_set(PLUG, plugged)
     hass.states.async_set(SWITCH, switch)
-    _, start, stop = await run("Garage overnight charging", "2027-01-01 21:59:30")
-    await pass_time(timedelta(minutes=1))
+    _, start, stop = await load_enphase_example(
+        "Garage overnight charging", "2027-01-01 21:59:30"
+    )
+    await advance_enphase_time(timedelta(minutes=1))
     assert len(start) == count
     assert not stop
 
@@ -97,46 +105,74 @@ async def test_overnight_start(hass, run, pass_time, plugged, switch, count):
         ("2027-01-01 23:30:00", "unavailable", 0),
     ],
 )
-async def test_overnight_late_plug_in(hass, run, at, before, count):
+async def test_overnight_late_plug_in(hass, load_enphase_example, at, before, count):
     hass.states.async_set(PLUG, before)
     hass.states.async_set(SWITCH, "off")
-    _, start, _ = await run("Garage overnight charging", at)
+    _, start, _ = await load_enphase_example("Garage overnight charging", at)
     hass.states.async_set(PLUG, "on")
     await hass.async_block_till_done()
     assert len(start) == count
 
 
-@pytest.mark.parametrize(("switch", "count"), [("on", 1), ("off", 0)])
-async def test_overnight_stop(hass, run, pass_time, switch, count):
-    hass.states.async_set(PLUG, "on")
+@pytest.mark.parametrize(
+    ("plugged", "switch", "count"),
+    [
+        ("on", "on", 1),
+        ("on", "off", 1),  # A suspended EVSE can resume unless explicitly stopped.
+        ("off", "off", 0),
+        ("unknown", "off", 0),
+        ("on", "unknown", 0),
+        ("on", "unavailable", 0),
+    ],
+)
+async def test_overnight_stop(
+    hass, load_enphase_example, advance_enphase_time, plugged, switch, count
+):
+    hass.states.async_set(PLUG, plugged)
     hass.states.async_set(SWITCH, switch)
-    _, start, stop = await run("Garage overnight charging", "2027-01-02 05:59:30")
-    await pass_time(timedelta(minutes=1))
+    _, start, stop = await load_enphase_example(
+        "Garage overnight charging", "2027-01-02 05:59:30"
+    )
+    await advance_enphase_time(timedelta(minutes=1))
     assert len(stop) == count
+    for call in stop:
+        assert call.data["entity_id"] == [SWITCH]
     assert not start
 
 
-async def test_charging_finished(hass, run, pass_time):
+async def test_charging_finished(hass, load_enphase_example, advance_enphase_time):
     hass.states.async_set(CHARGING, "on")
     hass.states.async_set(SESSION, "7.5", {"unit_of_measurement": "kWh"})
-    notify, *_ = await run("Garage charging finished", "2027-01-01 12:00:00")
+    notify, *_ = await load_enphase_example(
+        "Garage charging finished", "2027-01-01 12:00:00"
+    )
     hass.states.async_set(CHARGING, "off")
-    await pass_time(timedelta(minutes=5))
+    await advance_enphase_time(timedelta(minutes=5))
     hass.states.async_set(CHARGING, "on")
-    await pass_time(timedelta(minutes=10))
+    await advance_enphase_time(timedelta(minutes=10))
     assert not notify
     hass.states.async_set(CHARGING, "off")
-    await pass_time(timedelta(minutes=10, seconds=1))
+    await advance_enphase_time(timedelta(minutes=10, seconds=1))
     assert len(notify) == 1
     assert "Last session: 7.5 kWh" in notify[0].data["message"]
 
 
-async def test_service_problem(hass, run, pass_time):
+@pytest.mark.parametrize("status", ["degraded", "outage"])
+async def test_service_problem(
+    hass, load_enphase_example, advance_enphase_time, status
+):
     hass.states.async_set(STATUS, "ok")
-    notify, *_ = await run("Enphase service problem", "2027-01-01 12:00:00")
-    hass.states.async_set(STATUS, "degraded", {"degraded_services": ["tariff", "x"]})
-    await pass_time(timedelta(minutes=29))
+    notify, *_ = await load_enphase_example(
+        "Enphase service problem", "2027-01-01 12:00:00"
+    )
+    hass.states.async_set(STATUS, status, {"degraded_services": ["tariff"]})
+    await advance_enphase_time(timedelta(minutes=29))
     assert not notify
-    await pass_time(timedelta(minutes=2))
+    hass.states.async_set(
+        STATUS, status, {"degraded_services": ["charger_status", "scheduler"]}
+    )
+    await advance_enphase_time(timedelta(minutes=2))
     assert len(notify) == 1
-    assert "degraded. tariff, x" in notify[0].data["message"].replace("\n", " ")
+    message = notify[0].data["message"].replace("\n", " ")
+    assert f"{status}. charger_status, scheduler" in message
+    assert "tariff" not in message

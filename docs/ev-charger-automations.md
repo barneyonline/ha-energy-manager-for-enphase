@@ -2,8 +2,8 @@
 
 Four complete automations for one charger. They also work without an IQ Gateway,
 solar or a battery. Paste **one** at a time into the YAML editor of a new
-automation and replace the example entity IDs with those on your charger's
-device page.
+automation and replace the example entity IDs. Find **Service Status** on the
+**Enphase Cloud** device page and the other entities on your charger's device page.
 
 | Example entity | Name on the device page |
 | --- | --- |
@@ -81,14 +81,28 @@ actions:
       - conditions:
           - condition: trigger
             id: stop
-          - condition: state
-            entity_id: switch.garage_charging
-            state: "on"
+          - condition: or
+            conditions:
+              - condition: state
+                entity_id: switch.garage_charging
+                state: "on"
+              - condition: and
+                conditions:
+                  - condition: state
+                    entity_id: switch.garage_charging
+                    state: "off"
+                  - condition: state
+                    entity_id: binary_sensor.garage_vehicle_connection
+                    state: "on"
         sequence:
           - action: switch.turn_off
             target:
               entity_id: switch.garage_charging
 ```
+
+At 06:00 a connected charger can show `off` while paused. The automation still
+sends a stop command to clear the request to resume charging. If the switch is
+unknown or unavailable, the stop is skipped.
 
 If Home Assistant is down at 22:00 or 06:00, that step is skipped. Use the
 Enphase schedule instead when charging must stop without Home Assistant.
@@ -135,9 +149,8 @@ actions:
     data:
       notification_id: enphase_service
       message: >-
-        {% set s = trigger.to_state %}
-        Enphase service status is {{ s.state }}.
-        {{ (s.attributes.get('degraded_services') or []) | join(', ') }}
+        Enphase service status is {{ states(trigger.entity_id) }}.
+        {{ (state_attr(trigger.entity_id, 'degraded_services') or []) | join(', ') }}
 ```
 
 See also [charging modes](charging-modes.md),
