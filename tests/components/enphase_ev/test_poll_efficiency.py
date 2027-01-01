@@ -332,3 +332,233 @@ def test_read_only_cfg_schedule_status(coordinator_factory, freezer, status):
     coord.note_endpoint_family_success("battery_schedules")
     freezer.tick(1801)
     assert not sensor.available
+
+
+@pytest.fixture
+def local_battery_site(coordinator_factory, monkeypatch):
+    """One known battery with a replaceable gateway frame and a controlled clock."""
+    from types import SimpleNamespace
+    from homeassistant.util import dt as dt_util
+    from custom_components.enphase_ev.local_battery_telemetry import (
+        BatteryReading,
+        GatewayBatteries,
+        StoredEnergy,
+    )
+
+    coord = coordinator_factory()
+    stamp = dt_util.utcnow()
+    sample = GatewayBatteries(
+        {"A": BatteryReading(stamp, 60, 14, 200)}, StoredEnergy(3, 1, stamp)
+    )
+    live = SimpleNamespace(
+        has_local_power=True, snapshot=SimpleNamespace(gateway_batteries=sample)
+    )
+    clock = SimpleNamespace(now=time.monotonic())
+    monkeypatch.setattr(time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(type(coord), "live_status_runtime", property(lambda self: live))
+    monkeypatch.setattr(coord, "iter_battery_serials", lambda: ["A"])
+    return coord, live, clock
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("profile", ["self-consumption", "ai_optimisation"])
+@pytest.mark.asyncio
+async def test_hour_of_idle_battery_reads(local_battery_site, local, profile):
+    coord, live, clock = local_battery_site
+    live.has_local_power = local
+    runtime = coord.battery_runtime
+    client = coord.client
+    client.battery_status = AsyncMock(return_value={})
+    client.battery_settings_details = AsyncMock(
+        return_value={"data": {"batteryBackupPercentage": 20, "profile": profile}}
+    )
+    client.battery_backup_history = AsyncMock(return_value={"histories": []})
+    calls = (
+        client.battery_status,
+        client.battery_settings_details,
+        client.battery_backup_history,
+    )
+    for _ in range(60):
+        if runtime.battery_status_refresh_due():
+            await runtime.async_refresh_battery_status()
+        if runtime.battery_settings_refresh_due():
+            await runtime.async_refresh_battery_settings()
+        if runtime.battery_backup_history_refresh_due():
+            await runtime.async_refresh_battery_backup_history()
+        clock.now += 60
+    # v6.2.0 made twelve reads per family for this sixty-poll trace.
+    assert tuple(call.await_count for call in calls) == (
+        6 if local else 12,
+        12 if profile == "ai_optimisation" else 6,
+        4,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["startup", "family", "site", "reload"])
+async def test_cloud_spacing_and_immediate_confirmation(
+    coordinator_factory, monkeypatch, phase
+):
+    from unittest.mock import Mock
+
+    from custom_components.enphase_ev import refresh_runner
+    from custom_components.enphase_ev.api_client import common
+    from .test_grid_profile_restart import _activation_error
+
+    coord = coordinator_factory()
+    runner = coord.refresh_runner
+    assert not coord.pace_background_reads()
+    if phase == "startup":
+        coord.begin_warmup_tracking()
+    elif phase == "site":
+        from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+        async def confirm_background_poll(self):
+            assert self.pace_background_reads("tariff")
+            assert not self.endpoint_manual_bypass_active()
+            assert not self.endpoint_family_should_run("battery_settings")
+
+        coord.note_endpoint_family_success("battery_settings")
+        monkeypatch.setattr(
+            DataUpdateCoordinator, "async_request_refresh", confirm_background_poll
+        )
+        coord._schedule_backoff_timer(0)
+        await asyncio.gather(*coord._backoff_refresh_tasks)
+    else:
+        coord.note_endpoint_family_failure("battery_status", _activation_error(429))
+        assert coord.pace_background_reads()
+        if phase == "reload":
+            previous = coord.capture_reload_cooldowns()
+            coord = coordinator_factory()
+            coord.restore_reload_cooldowns(previous)
+            runner = coord.refresh_runner
+        health = coord._endpoint_family_state("battery_status")
+        health.next_retry_mono = time.monotonic() - 1
+        assert coord.endpoint_family_should_run("battery_status")
+        coord.note_endpoint_family_success("battery_status")
+    assert coord.pace_background_reads()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    reads = []
+
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(refresh_runner, "time", Mock(monotonic=clock))
+
+    async def wait(delay):
+        assert delay == 0.25
+        entered.set()
+        await release.wait()
+
+    async def read(label):
+        async with common._enlighten_read_request_guard(
+            "GET", f"{common.BASE_URL}/pv/settings/example"
+        ):
+            reads.append(label)
+
+    async def run(label, family):
+        await runner.async_run_refresh_call(
+            label, label, lambda: read(label), endpoint_family=family
+        )
+
+    monkeypatch.setattr(common, "asyncio", Mock(wraps=asyncio, sleep=wait))
+    # Hold both optional slots so concurrent reads have to queue first.
+    slots = asyncio.Semaphore(0)
+    monkeypatch.setattr(common, "_get_enlighten_optional_read_semaphore", lambda: slots)
+    first = asyncio.create_task(run("first", "system_events"))
+    queued = asyncio.create_task(run("queued", "tariff"))
+    await asyncio.sleep(0)
+    assert not reads and not entered.is_set()
+    slots.release()
+    slots.release()
+    await first
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await run("power", "current_power")
+        coord.control_updates.updates["system_profile", None] = ControlUpdate(
+            "battery_profile", {}, time.monotonic()
+        )
+        assert coord.pace_background_reads("tariff")
+        await asyncio.wait_for(run("confirmation", "battery_status"), 1)
+        assert reads == ["first", "power", "confirmation"]
+    finally:
+        clock.return_value += 0.25
+        release.set()
+        await queued
+    assert reads[-1] == "queued"
+    coord.control_updates.updates.clear()
+    coord._endpoint_manual_bypass_active = True
+    assert not coord.pace_background_reads()
+
+
+@pytest.mark.asyncio
+async def test_local_status_yields_to_fallback_and_control(
+    local_battery_site, monkeypatch
+):
+    from datetime import timedelta
+    from custom_components.enphase_ev.local_battery_telemetry import BatteryReading
+    from .test_grid_profile_restart import _activation_error
+
+    coord, live, clock = local_battery_site
+    runtime = coord.battery_runtime
+    frame = live.snapshot
+    members = frame.gateway_batteries.members
+    stamp = members["A"].reported_at
+    coord.client.battery_status = AsyncMock(return_value={})
+    await runtime.async_refresh_battery_status()
+    clock.now += 301
+    assert not runtime.battery_status_refresh_due()
+    coord._battery_aggregate_status = "warning"
+    assert runtime.battery_status_refresh_due()
+    coord._battery_aggregate_status = None
+    with monkeypatch.context() as patch:
+        patch.setattr(coord, "battery_storage", lambda serial: {"led_status": 7})
+        assert runtime.battery_status_refresh_due()
+    live.snapshot = None
+    assert runtime.battery_status_refresh_due()
+    live.snapshot = frame
+    members["B"] = members["A"]
+    assert runtime.battery_status_refresh_due()
+    members.pop("B")
+    members["A"] = BatteryReading(stamp, 60, 7, 200)
+    assert runtime.battery_status_refresh_due()
+    members["A"] = BatteryReading(stamp - timedelta(minutes=6), 60, 14, 200)
+    assert runtime.battery_status_refresh_due()
+    members["A"] = BatteryReading(stamp, 60, 14, 200)
+    assert not runtime.battery_status_refresh_due()
+    coord.control_updates.updates["system_profile", None] = ControlUpdate(
+        "battery_profile", {}, clock.now
+    )
+    await runtime.async_refresh_battery_status()
+    assert coord.client.battery_status.await_count == 2
+    coord.control_updates.updates.clear()
+    coord.note_endpoint_family_failure("battery_status", _activation_error(429))
+    assert not runtime.battery_status_refresh_due()
+    clock.now = coord.endpoint_family_next_retry_mono("battery_status")
+    assert runtime.battery_status_refresh_due()
+
+
+@pytest.mark.asyncio
+async def test_idle_settings_yield_to_grid_control_and_ai(
+    coordinator_factory, monkeypatch
+):
+    coord = coordinator_factory()
+    runtime = coord.battery_runtime
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    fetch = coord.client.battery_settings_details = AsyncMock(
+        return_value={"data": {"profile": "self-consumption", "chargeFromGrid": False}}
+    )
+    await runtime.async_refresh_battery_settings()
+    now += 301
+    assert not runtime.battery_settings_refresh_due()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            type(runtime), "ai_grid_controls_managed", property(lambda self: True)
+        )
+        assert runtime.battery_settings_refresh_due()
+    coord.control_updates.updates["charge_from_grid", None] = ControlUpdate(
+        "battery_settings", {}, now
+    )
+    assert runtime.battery_settings_refresh_due()
+    await runtime.async_refresh_battery_settings()
+    assert fetch.await_count == 2

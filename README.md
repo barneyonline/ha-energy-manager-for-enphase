@@ -189,7 +189,7 @@ two energy reports. Neither state means zero, off or disconnected.
 | Firmware updates disappear | Check the version lookup. Chargers use their own firmware details for this check. |
 | Controls are greyed out | Check permissions and the relevant settings or charger status. A displayed measurement alone cannot authorise a change. |
 
-Backup History allows five minutes from the last successful read, then one
+Backup History allows fifteen minutes from the last successful read, then one
 slow polling interval plus 30 seconds for the next refresh. Firmware updates
 allow the same extra time after the version cache expires.
 A failed read ends this allowance immediately.

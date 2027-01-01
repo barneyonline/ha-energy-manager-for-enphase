@@ -23,7 +23,7 @@ from .local_battery_telemetry import (
     BatteryReading,
     GatewayBatteries,
 )
-from .const import DOMAIN
+from .const import BATTERY_LED_STATUS_STATE_MAP as BATTERY_LED_STATUS_STATE_MAP, DOMAIN
 from .coordinator import EnphaseCoordinator
 from .sensor_base import EnphaseSiteSensorEntity
 from .runtime_helpers import (
@@ -34,16 +34,6 @@ from .sensor_battery_helpers import (
     battery_parse_timestamp as _battery_parse_timestamp,
     battery_snapshot_last_reported as _battery_snapshot_last_reported,
 )
-
-BATTERY_LED_STATUS_STATE_MAP: dict[int, str] = {
-    7: "error",
-    12: "charging",
-    13: "discharging",
-    14: "idle",
-    15: "idle",
-    16: "idle",
-    17: "idle",
-}
 
 
 def battery_fault_deadline(coord: EnphaseCoordinator) -> datetime:

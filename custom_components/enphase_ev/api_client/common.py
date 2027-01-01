@@ -184,6 +184,10 @@ _evse_write_authority: ContextVar[_EvseWriteAuthority | None] = ContextVar(
 )
 
 
+_background_read_pacer: ContextVar[Callable[[], float] | None] = ContextVar(
+    "enphase_ev_background_read_pacer", default=None
+)
+
 _enlighten_read_limiter_bypass: ContextVar[bool] = ContextVar(
     "enphase_ev_enlighten_read_limiter_bypass", default=False
 )
@@ -816,14 +820,18 @@ def _get_enlighten_optional_read_semaphore() -> asyncio.Semaphore:
 
 
 @contextmanager
-def enlighten_optional_read_scope(*, optional: bool = True) -> Iterator[None]:
+def enlighten_optional_read_scope(
+    *, optional: bool = True, pace: Callable[[], float] | None = None
+) -> Iterator[None]:
     """Select whether reads also use the optional-work concurrency limit."""
 
+    pacing_token = _background_read_pacer.set(pace or _background_read_pacer.get())
     token = _enlighten_optional_read.set(optional)
     try:
         yield
     finally:
         _enlighten_optional_read.reset(token)
+        _background_read_pacer.reset(pacing_token)
 
 
 @contextmanager
@@ -1091,10 +1099,17 @@ async def _enlighten_read_request_guard(
         yield
         return
     if _enlighten_optional_read.get():
-        async with _get_enlighten_optional_read_semaphore():
-            async with _get_enlighten_read_semaphore():
-                yield
-        return
+        pace = _background_read_pacer.get()
+        while True:
+            async with _get_enlighten_optional_read_semaphore():
+                async with _get_enlighten_read_semaphore():
+                    delay = pace() if pace else 0.0
+                    if delay <= 0:
+                        yield
+                        return
+            # Never hold either HTTP slot while waiting for a site deadline.
+            # Recheck after queueing so a backlog cannot dispatch as a burst.
+            await asyncio.sleep(delay)
     async with _get_enlighten_read_semaphore():
         yield
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .const import (
+    BATTERY_BACKUP_HISTORY_CACHE_TTL,
     BATTERY_SCHEDULES_CACHE_TTL,
     CURRENT_POWER_CACHE_TTL_S,
     PRODUCTION_POWER_STALE_AFTER_S,
@@ -207,7 +208,7 @@ def build_endpoint_family_policies() -> dict[str, EndpointFamilyPolicy]:
             shared_rate_limit=True,
             defer_during_rate_limit=True,
             service_group="battery",
-            success_ttl_s=300.0,
+            success_ttl_s=BATTERY_BACKUP_HISTORY_CACHE_TTL,
             failure_backoff_schedule_s=(300.0, 900.0, 1800.0, 3600.0),
             max_backoff_s=3600.0,
             support_state_on_success=True,

@@ -60,6 +60,15 @@ def server_error(status=500, headers=None):
 
 @pytest.fixture
 def status_clock(monkeypatch):
+    from itertools import count
+
+    from custom_components.enphase_ev import refresh_runner
+
+    # The status clock freezes the event loop between explicit advances.
+    # Give each simulated background admission its own 250 ms slot.
+    monkeypatch.setattr(
+        refresh_runner, "time", SimpleNamespace(monotonic=count(0.0, 0.25).__next__)
+    )
     timers = []
     clock = SimpleNamespace(now=NOW, mono=100.0)
     monkeypatch.setattr(health_mod.dt_util, "utcnow", lambda: clock.now)
@@ -792,7 +801,7 @@ def test_diagnostics_tolerate_unavailable_battery_capabilities(
 
 @pytest.mark.asyncio
 async def test_degraded_startup_publishes_battery_without_gateway_power(
-    coordinator_factory, config_entry, status_clock
+    coordinator_factory, config_entry
 ):
     coord = coordinator_factory(data={})
     coord.config_entry = config_entry

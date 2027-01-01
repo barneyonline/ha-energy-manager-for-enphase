@@ -2943,7 +2943,7 @@ def test_schedule_backoff_timer_zero_delay(monkeypatch, hass):
     coord.hass = hass
     coord._backoff_cancel = None
     coord._backoff_until = 123.0
-    coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
 
     monkeypatch.setattr(
         coord_mod, "async_call_later", lambda *args, **kwargs: lambda: None
@@ -2951,7 +2951,7 @@ def test_schedule_backoff_timer_zero_delay(monkeypatch, hass):
 
     coord._schedule_backoff_timer(0)
 
-    coord.async_request_refresh.assert_called_once()
+    coord.async_request_background_refresh.assert_called_once()
     assert coord._backoff_until is None
     assert coord.backoff_ends_utc is None
 
@@ -2962,7 +2962,7 @@ def test_schedule_backoff_timer_sets_callback(monkeypatch, hass):
 
     coord = EnphaseCoordinator.__new__(EnphaseCoordinator)
     coord.hass = hass
-    coord.async_request_refresh = AsyncMock()
+    coord.async_request_background_refresh = AsyncMock()
     callbacks: list = []
 
     monkeypatch.setattr(

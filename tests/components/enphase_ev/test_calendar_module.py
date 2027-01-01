@@ -750,7 +750,7 @@ async def test_backup_history_no_poll_preserves_only_covered_ranges(
     coord.note_endpoint_family_success("battery_backup_history")
     now = dt_util.utcnow()
     assert entity.available
-    freezer.tick(timedelta(minutes=5))
+    freezer.tick(timedelta(minutes=15))
     assert entity.available
     freezer.tick(coord.configured_slow_poll_interval + 30)
     assert not entity.available
@@ -759,7 +759,7 @@ async def test_backup_history_no_poll_preserves_only_covered_ranges(
         await entity.async_get_events(None, now, dt_util.utcnow())
 
 
-@pytest.mark.parametrize("interval", [60, 299, 300, 600])
+@pytest.mark.parametrize("interval", [60, 300, 600, 899, 900])
 async def test_backup_history_waits_for_regular_refresh(
     coordinator_factory, freezer, interval
 ):
@@ -772,7 +772,7 @@ async def test_backup_history_waits_for_regular_refresh(
     await coord._async_refresh_battery_backup_history()
     verified = coord.battery_backup_history_events
     assert len(verified) == 1
-    freezer.tick(299)
+    freezer.tick(899)
     await coord._async_refresh_battery_backup_history()
     fetch.assert_awaited_once()
 
@@ -786,7 +786,7 @@ async def test_backup_history_waits_for_regular_refresh(
     freezer.tick(interval)
     await coord._async_refresh_battery_backup_history()
     assert fetch.await_count == 2
-    freezer.tick(300 + interval + 29)
+    freezer.tick(900 + interval + 29)
     assert calendar.available
     freezer.tick(1)
     assert not calendar.available
@@ -802,7 +802,7 @@ def test_backup_history_poll_change_cannot_revive_expired_read(
     calendar = BackupHistoryCalendarEntity(coord)
     coord.note_endpoint_family_success("battery_backup_history")
     before = coord._build_integration_snapshot(coord.data)
-    freezer.tick(400)
+    freezer.tick(1000)
     assert not calendar.available
     coord._configured_slow_poll_interval = 600
     assert not calendar.available
@@ -812,7 +812,7 @@ def test_backup_history_poll_change_cannot_revive_expired_read(
         dict(after.runtime_revisions)["freshness:battery_backup_history"]
         > dict(before.runtime_revisions)["freshness:battery_backup_history"]
     )
-    freezer.tick(929)
+    freezer.tick(1529)
     assert calendar.available
     freezer.tick(1)
     assert not calendar.available

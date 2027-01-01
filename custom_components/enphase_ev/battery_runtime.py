@@ -94,6 +94,9 @@ from .control_updates import (
 from .const import (
     BATTERY_BACKUP_HISTORY_CACHE_TTL,
     BATTERY_BACKUP_HISTORY_FAILURE_CACHE_TTL,
+    BATTERY_IDLE_SETTINGS_TTL,
+    BATTERY_LED_STATUS_STATE_MAP,
+    BATTERY_LOCAL_STATUS_TTL,
     BATTERY_MIN_SOC_FALLBACK,
     BATTERY_PROFILE_DEFAULT_RESERVE,
     BATTERY_PROFILE_PENDING_TIMEOUT_S,
@@ -1809,10 +1812,51 @@ class BatteryRuntime:
         return bool(
             not force
             and until
-            and now < until
             and not self.coordinator.control_updates.needs_readback("battery_status")
             and not self.plan_profile_recheck_if_due("battery_status")
+            and (now < until or self._local_status_covers_poll(now))
         )
+
+    def _local_status_covers_poll(self, now: float) -> bool:
+        """Skip one idle cloud interval only while every battery reports locally."""
+        coord = self.coordinator
+        seen = coord.endpoint_family_last_success_mono("battery_status")
+        if (
+            seen is None
+            or now - seen >= BATTERY_LOCAL_STATUS_TTL
+            or coord.battery_aggregate_status in ("warning", "error")
+            or coord.endpoint_family_has_failures("battery_status")
+            or self.profile_readback_fast
+            or coord.endpoint_manual_bypass_active()
+        ):
+            return False
+        live = coord.live_status_runtime
+        frame = live.snapshot if live and live.has_local_power else None
+        sample = frame.gateway_batteries if frame else None
+        if (
+            not sample
+            or not sample.members
+            or sample.members.keys() != set(coord.iter_battery_serials())
+        ):
+            return False
+        current = dt_util.utcnow()
+        for serial, member in sample.members.items():
+            cloud = coord.battery_storage(serial) or {}
+            cloud_led = cloud.get("led_status")
+            if (
+                member.charge_pct is None
+                or member.led is None
+                or BATTERY_LED_STATUS_STATE_MAP.get(member.led) in (None, "error")
+                or not 0 <= (current - member.reported_at).total_seconds() < 300
+                or cloud.get("excluded")
+                or cloud.get("status_normalized") in ("warning", "error")
+                or (
+                    isinstance(cloud_led, int)
+                    and BATTERY_LED_STATUS_STATE_MAP.get(cloud_led) == "error"
+                )
+            ):
+                return False
+        return True
 
     def battery_status_refresh_due(self, *, force: bool = False) -> bool:
         coord = self.coordinator
@@ -1882,6 +1926,14 @@ class BatteryRuntime:
                 if planned is not None:
                     planned.add(family)
                 return True
+        # AI grid controls require settings evidence no older than five minutes.
+        # Profile can reveal the change after an idle settings read.
+        if (
+            family == "battery_settings"
+            and self.ai_grid_controls_managed
+            and age >= BATTERY_SETTINGS_CACHE_TTL
+        ):
+            return True
         # Settings may have completed before Profile revealed the AI lock.
         return (
             family == "battery_settings"
@@ -6907,8 +6959,11 @@ class BatteryRuntime:
         )
         self.apply_battery_settings_readback(payload, requested_mono=now)
         self.sync_cfg_settings_pending()
+        # Keep command and locked-reserve evidence on its original deadline.
         success_ttl = self._battery_control_refresh_success_ttl_seconds(
             BATTERY_SETTINGS_CACHE_TTL
+            if self._locked_ai_profile or self.profile_readback_fast
+            else BATTERY_IDLE_SETTINGS_TTL
         )
         self.settings_read_failed = False
         state._battery_settings_cache_until = now + success_ttl

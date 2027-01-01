@@ -935,16 +935,16 @@ async def test_refresh_battery_settings_idle_cache_ttl(
     )
     monkeypatch.setattr(
         "custom_components.enphase_ev.battery_runtime.time.monotonic",
-        _MonotonicSequence(1000.0, 1299.0, 1301.0),
+        _MonotonicSequence(1000.0, 1599.0, 1601.0),
     )
 
     await coord.battery_runtime.async_refresh_battery_settings(force=True)
 
     assert coord.client.battery_settings_details.await_count == 1
-    assert coord._battery_settings_cache_until == 1300.0  # noqa: SLF001
+    assert coord._battery_settings_cache_until == 1600.0  # noqa: SLF001
     coord._note_endpoint_family_success.assert_called_once_with(  # noqa: SLF001
         "battery_settings",
-        success_ttl_s=300.0,
+        success_ttl_s=600.0,
     )
 
     await coord.battery_runtime.async_refresh_battery_settings()
