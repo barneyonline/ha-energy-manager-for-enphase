@@ -654,7 +654,7 @@ def test_battery_cfg_schedule_status_sensor_states():
         ),
         site_id="site",
         battery_cfg_schedule_status="pending",
-        charge_from_grid_control_available=True,
+        battery_cfg_schedule_status_available=True,
         last_success_utc=None,
         last_failure_utc=None,
         last_failure_status=None,
@@ -674,10 +674,10 @@ def test_battery_cfg_schedule_status_sensor_states():
     coord.battery_cfg_schedule_status = None
     assert sensor.native_value == "none"
 
-    coord.charge_from_grid_control_available = False
+    coord.battery_cfg_schedule_status_available = False
     assert sensor.available is False
 
-    coord.charge_from_grid_control_available = True
+    coord.battery_cfg_schedule_status_available = True
     coord.last_update_success = False
     assert sensor.available is False
 

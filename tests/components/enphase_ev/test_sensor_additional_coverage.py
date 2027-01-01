@@ -19,6 +19,8 @@ from homeassistant.helpers.entity import EntityCategory
 from custom_components.enphase_ev import sensor as sensor_mod
 from custom_components.enphase_ev.const import (
     OPT_GRID_PROFILE_CONTROLS_ENABLED,
+    OPT_LOCAL_GATEWAY_ENABLED,
+    OPT_LOCAL_GATEWAY_PIN,
     OPT_MICROINVERTER_LIFETIME_ENERGY_ENABLED,
     OPT_MICROINVERTER_POWER_ENABLED,
 )
@@ -952,6 +954,44 @@ async def test_async_setup_entry_skips_battery_entities_without_battery(
     assert not any(isinstance(ent, EnphaseBatteryModeSensor) for ent in added)
     assert not any(isinstance(ent, EnphaseSystemProfileStatusSensor) for ent in added)
     assert not any(isinstance(ent, EnphaseStormGuardStateSensor) for ent in added)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paired", [False, True])
+async def test_battery_entities_when_cloud_status_throttled(
+    hass, config_entry, coordinator_factory, monkeypatch, paired
+):
+    coord = coordinator_factory(serials=[RANDOM_SERIAL])
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coordinator=coord)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={
+            OPT_LOCAL_GATEWAY_ENABLED: True,
+            OPT_LOCAL_GATEWAY_PIN: "ab" * 32 if paired else None,
+        },
+    )
+    coord._battery_storage_order = ["A", "B"]
+    coord._battery_storage_data = {s: {"serial_number": s} for s in ("A", "B")}
+    monkeypatch.setattr(sensor_mod, "_type_available", lambda *_: True)
+    monkeypatch.setattr(
+        type(coord.inventory_view), "monitor_gateway_serial", lambda _: "gateway"
+    )
+    assert sensor_mod.active_battery_serials_for_cleanup(coord) is None
+    added = []
+    await sensor_mod.async_setup_entry(
+        hass, config_entry, lambda entities, **kw: added.extend(entities)
+    )
+    for cls in (
+        sensor_mod.EnphaseBatteryStorageChargeSensor,
+        sensor_mod.EnphaseBatteryStorageStatusSensor,
+        sensor_mod.EnphaseBatteryStorageHealthSensor,
+        sensor_mod.EnphaseBatteryStorageCycleCountSensor,
+    ):
+        assert len([entity for entity in added if isinstance(entity, cls)]) == (
+            2 if paired else 0
+        )
+    assert sensor_mod.active_battery_serials_for_cleanup(coord) is None
 
 
 @pytest.mark.asyncio

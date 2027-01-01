@@ -2422,7 +2422,9 @@ class EnphaseCoordinator(
         if family in limited:
             # Preserve the existing manual retry for an isolated failure.
             return len(limited) == 1 and self.endpoint_manual_bypass_active()
-        if len(limited) >= 2:
+        # Let ordinary site reads recover before a background refresh can
+        # recreate a second overlapping 429 and block them again.
+        if len(limited) >= 2 or (limited and policy.defer_during_rate_limit):
             return False
         if self.battery_runtime.plan_profile_recheck_if_due(family):
             return self.endpoint_family_can_refresh_readback(family)
@@ -8937,6 +8939,17 @@ class EnphaseCoordinator(
     def battery_cfg_schedule_status(self) -> str | None:
         """Return the CFG schedule sync status (``pending`` or ``active``)."""
         return getattr(self, "_battery_cfg_schedule_status", None)
+
+    @property
+    def battery_cfg_schedule_status_available(self) -> bool:
+        """Allow verified schedule sync observations independently of writes."""
+        return self.charge_from_grid_control_available or (
+            self.battery_cfg_schedule_status in ("active", "pending")
+            and self.endpoint_family_last_success_utc("battery_schedules") is not None
+            and not self.battery_runtime.schedules_read_failed
+            and not self.endpoint_family_has_failures("battery_schedules")
+            and not expired(family_deadline(self, "battery_schedules"))
+        )
 
     @property
     def battery_cfg_schedule_pending(self) -> bool:

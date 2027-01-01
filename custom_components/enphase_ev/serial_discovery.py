@@ -146,6 +146,20 @@ def active_battery_serials_for_cleanup(coord: object) -> set[str] | None:
     return set(discovery.confirmed_serials)
 
 
+def monitored_batteries(coord: EnphaseCoordinator) -> set[str]:
+    """Include paired gateway identities for display without authorizing cleanup."""
+    serials = set(battery_storage_discovery(coord).discoverable_serials)
+    entry = getattr(coord, "config_entry", None)
+    if (
+        entry
+        and entry.options.get(OPT_LOCAL_GATEWAY_ENABLED)
+        and entry.options.get(OPT_LOCAL_GATEWAY_PIN)
+        and coord.inventory_view.monitor_gateway_serial()
+    ):
+        serials.update(coord.iter_battery_serials())
+    return serials
+
+
 def monitored_inverters(coord: EnphaseCoordinator) -> frozenset[str]:
     """Use restored membership for power only, never for cleanup or energy."""
     # Site-only entries forward sensors before the first settings poll.

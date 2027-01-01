@@ -2987,7 +2987,12 @@ cache under a lock. Two overlapping HTTP 429 cooldowns on one coordinator
 defer ordinary reads for these families and storm alerts until fewer than two
 remain. Confirmation reads can still run against healthy sources. Explicit
 forced reads have separate admission. This heuristic does not assume an
-account-wide Enphase quota.
+account-wide Enphase quota. Background backup history, inverter dashboard
+inventory, parameter catalog and parameter telemetry reads yield while even
+one other HTTP 429 cooldown remains. This gives site status, settings,
+schedules and alerts a chance to recover before a background retry can
+recreate a second overlapping throttle. Existing per-endpoint deadlines
+and provider Retry-After limits still apply.
 
 The site metric `http_attempts_last_hour` counts attempts through the client's
 JSON and text request paths, including retries. It retains up to 65,536

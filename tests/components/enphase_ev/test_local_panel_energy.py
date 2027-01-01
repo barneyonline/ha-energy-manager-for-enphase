@@ -19,10 +19,13 @@ def test_parse_panel_energy():
     stamp = int(dt_util.utcnow().timestamp())
     valid = panel_device("A", stamp)
     roster = frozenset(["A"])
+    mixed = {"meta1": 1, "1": valid, "meta2": stamp, "2": panel_device("B", stamp)}
+    assert set(parse_energy(mixed, frozenset(["A", "B"]))) == {"A", "B"}
     assert parse_energy({"1": valid, "2": {"sn": None}}, roster)["A"].today == 500
     for bad in (
         None,
         {"1": None},
+        {"1": valid, "2": True},
         {"1": valid, "2": valid},
         {"1": {"sn": "A"}, "2": valid},
     ):
