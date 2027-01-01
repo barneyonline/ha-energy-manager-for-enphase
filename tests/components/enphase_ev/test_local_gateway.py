@@ -4605,3 +4605,76 @@ async def test_enphase_concurrent_inventory_readers_share_request(
     with pytest.raises(ValueError):
         await read(first)
     assert not gateway._owner.usable
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_overall_status_tracks_scheduler_release(
+    hass, timed_battery, automatic, monkeypatch
+):
+    import logging
+    from homeassistant.helpers.entity_component import EntityComponent
+    from custom_components.enphase_ev.sensor import EnphaseBatteryOverallStatusSensor
+    from custom_components.enphase_ev.local_battery_telemetry import (
+        GatewayBatteries,
+        SchedulerFlags,
+        StoredEnergy,
+    )
+
+    control, session, profile, _ = timed_battery
+    coord = control.coord
+    coord._battery_aggregate_status = "normal"
+    coord.last_success_utc = datetime.now(UTC)
+    coord.note_endpoint_family_success("battery_status")
+    monkeypatch.setattr(
+        "custom_components.enphase_ev.sensor_base.inventory_type_available",
+        lambda *_: True,
+    )
+    sensor = EnphaseBatteryOverallStatusSensor(coord)
+    sensor.entity_id = "sensor.test_overall_status"
+    sensor._attr_entity_registry_enabled_default = True
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = coord.config_entry
+    session.get.side_effect = [_window_sample()]
+    await component.async_add_entities([sensor])
+    await hass.async_block_till_done()
+
+    def details():
+        return hass.states.get(sensor.entity_id).attributes.get("local_gateway", {})
+
+    try:
+        session.get.side_effect = [
+            _window_sample(),
+            _window_sample(),
+            _window_sample(4),
+        ]
+        session.post.return_value = response('{"acb_debug_mode":4}')
+        await control.start_timed_override(BatteryOverride.NO_DISCHARGE, 1, None)
+        cached = GatewayBatteries(
+            {},
+            StoredEnergy(2, 1, datetime.now(UTC), 99),
+            SchedulerFlags(acb_debug_mode=4, acb_current_mode=4),
+        )
+        monkeypatch.setattr(sensor, "_local_site", lambda: cached)
+        sensor.async_write_ha_state()
+        assert details()["acb_debug_mode"] == 4
+        _expect_release(session, 4)
+        if automatic:
+            control._window = replace(control._window, expires=time.time() - 1)
+            await control._monitor()
+        else:
+            session.get.side_effect = [_window_sample(4), _window_sample()]
+            await profile.async_select_option("Local · Release override")
+        assert control.released
+        assert details()["acb_debug_mode"] == -1
+        assert details()["acb_current_mode"] == 1
+        assert details()["state_of_health_pct"] == 99
+        sensor.async_write_ha_state()
+        assert details()["acb_debug_mode"] == -1
+        session.get.side_effect = [response(status=403)]
+        await control.refresh()
+        assert "acb_debug_mode" not in details()
+        assert "acb_current_mode" not in details()
+        assert session.post.call_count == 2
+    finally:
+        await component.async_remove_entity(sensor.entity_id)
+    assert not control._listeners

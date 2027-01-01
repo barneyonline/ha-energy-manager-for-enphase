@@ -349,7 +349,10 @@ IQ Battery systems.
   the grid and the forced discharge flag. These flags describe the gateway
   scheduler. When reported, `acb_current_mode` is the executing mode code
   and `acb_debug_mode` is the override code (−1 means released). Both
-  are available without enabling local battery control. The saved system
+  are available without enabling local battery control. With local battery
+  control enabled, both codes follow the control's scheduler readback
+  immediately after a command. A failed readback hides the codes until
+  the scheduler responds again. The saved system
   profile still comes from Enlighten. **Battery Power** shows actual flow.
   When Enlighten supplies no aggregate status, fresh reports from every
   battery can supply a display-only status marked `source: local_gateway`.

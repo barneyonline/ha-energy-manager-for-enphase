@@ -37,6 +37,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import DistanceConverter
 
 from .availability import battery_deadline, deadline
+from .local_battery import local_battery
 from .local_battery_telemetry import GatewayBatteries
 from .battery_schedule_editor import (
     BatteryScheduleRecord,
@@ -3917,6 +3918,25 @@ class EnphaseBatteryOverallStatusSensor(LocalBatterySensor):
     _attr_translation_key = "battery_overall_status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if control := local_battery(self._coord):
+            self.async_on_remove(control.subscribe(self.async_write_ha_state))
+
+    def _gateway_details(self) -> dict[str, object]:
+        sample = self._local_site()
+        details = sample.diagnostics() if sample else {}
+        if control := local_battery(self._coord):
+            # The inventory poll can finish after a newer command readback.
+            # Never resurrect its cached mode when confirmation is missing.
+            details.pop("acb_debug_mode", None)
+            details.pop("acb_current_mode", None)
+            if state := control.state:
+                details.update(
+                    acb_debug_mode=state.override, acb_current_mode=state.current
+                )
+        return details
+
     def _freshness_deadline(self) -> datetime | None:
         # The runtime normalizes "not reporting" to warning and faults to error.
         if self._coord.battery_aggregate_status in {"error", "warning"}:
@@ -3962,18 +3982,15 @@ class EnphaseBatteryOverallStatusSensor(LocalBatterySensor):
 
     @property
     def extra_state_attributes(self) -> Any:
+        details = self._gateway_details()
         if self._gateway_sample and self._local_status() is not None:
             return {
                 "source": "local_gateway",
-                "local_gateway": self._gateway_sample.diagnostics(),
+                "local_gateway": details,
             }
         summary = self._coord.battery_status_summary
         return {
-            **(
-                {"local_gateway": details}
-                if (sample := self._local_site()) and (details := sample.diagnostics())
-                else {}
-            ),
+            **({"local_gateway": details} if details else {}),
             "worst_storage_key": summary.get("worst_storage_key"),
             "worst_status": summary.get("worst_status"),
             "per_battery_status": summary.get("per_battery_status"),
