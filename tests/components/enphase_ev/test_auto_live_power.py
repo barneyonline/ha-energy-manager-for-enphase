@@ -1,4 +1,4 @@
-"""Automatic Live Power uses only fresh EVSE status transitions."""
+"""Automatic Live Power from accepted commands and fresh EVSE transitions."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -636,7 +636,45 @@ async def test_opposite_command_replaces_the_pending_change(command_site):
     coord = runtime.coordinator
     await _command(coord, True)
     await _command(coord, False)
-    assert not runtime._commanded_charging
+    # The delayed Start report arrives before the user ends the session.
+    await refresh(runtime, True, pluggedIn=True)
     await runtime.live_status.async_stop()
+    await refresh(runtime, False, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
     await refresh(runtime, True, pluggedIn=True)
     assert runtime.live_status.live_power_active
+
+
+async def test_inactive_stop_allows_new_start(command_site):
+    runtime = command_site
+    coord = runtime.coordinator
+    await _command(coord, True)
+    await runtime.live_status.async_stop()
+    coord.client.stop_charging.return_value = {"status": "not_active"}
+    await _command(coord, False)
+    assert not runtime.live_status.live_power_active
+    await _command(coord, True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+async def test_live_power_precedes_control_stream(command_site, charging):
+    runtime = command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await refresh(runtime, not charging, pluggedIn=True)
+    await live.async_stop()
+
+    async def start_control_stream():
+        await asyncio.sleep(0)
+        if live.live_power_active:
+            await LivePowerSwitch(runtime).async_turn_off()
+        return {}
+
+    coord.client.start_live_stream.side_effect = start_control_stream
+    coord.client.stream_live_power.reset_mock()
+    await _command(coord, charging)
+    coord.client.stream_live_power.assert_awaited_once()
+    assert not live.live_power_active
+    await refresh(runtime, charging, pluggedIn=True)
+    assert not live.live_power_active

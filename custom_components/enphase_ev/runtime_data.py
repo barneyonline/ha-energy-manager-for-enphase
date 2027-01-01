@@ -240,18 +240,21 @@ class EnphaseRuntimeData:
         if changed:
             self._start_automatic_live_power(charger_data=charger_data)
 
-    def observe_charging_command(self, serial: str, charging: bool) -> None:
+    def observe_charging_command(
+        self, serial: str, charging: bool, *, accepted: bool
+    ) -> None:
         """Show power early, without treating acceptance as confirmed charging."""
         command = self._commanded_charging.get(serial)
         now = dt_util.utcnow()
         if command is not None:
             if command[0] != charging:
                 del self._commanded_charging[serial]
-                if self.live_status.live_power_active:
-                    return
             elif now - command[1] < _COMMAND_LIVE_POWER_WINDOW:
                 return
-        if self.live_status.live_power_active or self._start_automatic_live_power():
+        # A no-op can supersede the opposite intent without opening a session.
+        if accepted and (
+            self.live_status.live_power_active or self._start_automatic_live_power()
+        ):
             self._commanded_charging[serial] = (charging, now)
 
     def _start_automatic_live_power(
