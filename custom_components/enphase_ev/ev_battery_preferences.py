@@ -64,6 +64,11 @@ def _parse_ev_preference(
     return EVBatteryPreference(enabled, limit, minimum)
 
 
+def has_valid_ev_preference(data: object) -> bool:
+    """Check a preference-only readback without publishing it."""
+    return _parse_ev_preference(_ev_preference_fields(data)) is not None
+
+
 class EVBatteryPreferences:
     """Keep site ownership once discovered, including during failed reads."""
 

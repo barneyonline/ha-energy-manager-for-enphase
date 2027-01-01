@@ -3298,6 +3298,7 @@ class EnphaseCoordinator(
             timeseries=timeseries.capture_cooldowns() if timeseries is not None else (),
             charger_config=self.evse_runtime.capture_config_cooldowns(),
             charge_mode=self.evse_runtime.capture_charge_mode_cooldowns(),
+            battery_settings_fields_missing=self.battery_runtime.settings_fields_missing,
         )
 
     def restore_reload_cooldowns(self, cooldowns: ReloadCooldowns) -> None:
@@ -3312,6 +3313,11 @@ class EnphaseCoordinator(
             health.next_retry_mono = family_cooldown.until
             health.next_retry_utc = family_cooldown.utc_deadline
             health.cooldown_active = True
+            if family == "battery_settings":
+                # Retain only the failure kind. Fresh discovery determines visibility.
+                self.battery_runtime.settings_fields_missing = (
+                    cooldowns.battery_settings_fields_missing
+                )
         self.schedule_sync.restore_read_cooldowns(cooldowns.schedule_reads)
         if cooldown := cooldowns.scheduler:
             self._scheduler_available = False
