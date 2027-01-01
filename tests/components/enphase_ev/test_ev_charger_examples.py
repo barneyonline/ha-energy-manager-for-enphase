@@ -3,12 +3,17 @@
 import re
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 import yaml
+from homeassistant.components.switch import DATA_COMPONENT
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
+
+from custom_components.enphase_ev.switch import ChargingSwitch
+from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
 GUIDE = Path(__file__).parents[3] / "docs/ev-charger-automations.md"
 SWITCH = "switch.garage_charging"
@@ -24,7 +29,7 @@ async def load_enphase_example(hass, freezer, tmp_path):
     # Home Assistant copies its default blueprints into the config directory.
     hass.config.config_dir = str(tmp_path)
 
-    async def setup(alias, at):
+    async def setup(alias, at, *, real_switch=False):
         snippets = re.findall(r"```yaml\n(.*?)```", GUIDE.read_text("utf-8"), re.S)
         config = {item["alias"]: item for item in map(yaml.safe_load, snippets)}
         assert len(config) == 4
@@ -36,6 +41,7 @@ async def load_enphase_example(hass, freezer, tmp_path):
                 ("switch", "turn_on"),
                 ("switch", "turn_off"),
             )
+            if not real_switch or service[0] != "switch"
         ]
         assert await async_setup_component(
             hass, "automation", {"automation": [config[alias]]}
@@ -119,8 +125,8 @@ async def test_overnight_late_plug_in(hass, load_enphase_example, at, before, co
     [
         ("on", "on", 1),
         ("on", "off", 1),  # A suspended EVSE can resume unless explicitly stopped.
-        ("off", "off", 0),
-        ("unknown", "off", 0),
+        ("off", "off", 1),
+        ("unknown", "off", 1),
         ("on", "unknown", 0),
         ("on", "unavailable", 0),
     ],
@@ -140,6 +146,32 @@ async def test_overnight_stop(
     assert not start
 
 
+async def test_suspended_charger_stop(
+    hass, coordinator_factory, load_enphase_example, advance_enphase_time
+):
+    """Stop a suspended session through the actual Home Assistant switch."""
+    await load_enphase_example(
+        "Garage overnight charging", "2027-01-02 05:59:30", real_switch=True
+    )
+    assert await async_setup_component(hass, "switch", {})
+    coord = coordinator_factory()
+    coord.data[RANDOM_SERIAL].update(
+        charging=False, plugged=True, connector_status="SUSPENDED_EVSE"
+    )
+    coord.client.stop_charging = AsyncMock(return_value=None)
+    coord.async_start_streaming = AsyncMock()
+    coord.async_request_refresh = AsyncMock()
+    switch = ChargingSwitch(coord, RANDOM_SERIAL)
+    switch.entity_id = SWITCH
+    await hass.data[DATA_COMPONENT].async_add_entities([switch])
+    coord.set_desired_charging(RANDOM_SERIAL, True)
+    hass.states.async_set(PLUG, "on")
+    assert hass.states.is_state(SWITCH, "off")
+    await advance_enphase_time(timedelta(minutes=1))
+    coord.client.stop_charging.assert_awaited_once_with(RANDOM_SERIAL, on_dispatch=ANY)
+    assert coord.get_desired_charging(RANDOM_SERIAL) is False
+
+
 async def test_charging_finished(hass, load_enphase_example, advance_enphase_time):
     hass.states.async_set(CHARGING, "on")
     hass.states.async_set(SESSION, "7.5", {"unit_of_measurement": "kWh"})
@@ -157,15 +189,22 @@ async def test_charging_finished(hass, load_enphase_example, advance_enphase_tim
     assert "Last session: 7.5 kWh" in notify[0].data["message"]
 
 
-@pytest.mark.parametrize("status", ["degraded", "outage"])
+@pytest.mark.parametrize(
+    ("initial", "status"),
+    [("degraded", "degraded"), ("outage", "outage"), ("outage", "recovering")],
+)
 async def test_service_problem(
-    hass, load_enphase_example, advance_enphase_time, status
+    hass, load_enphase_example, advance_enphase_time, initial, status
 ):
     hass.states.async_set(STATUS, "ok")
     notify, *_ = await load_enphase_example(
         "Enphase service problem", "2027-01-01 12:00:00"
     )
-    hass.states.async_set(STATUS, status, {"degraded_services": ["tariff"]})
+    hass.states.async_set(
+        STATUS,
+        initial,
+        {"degraded_services": ["tariff", "charger_status", "scheduler"]},
+    )
     await advance_enphase_time(timedelta(minutes=29))
     assert not notify
     hass.states.async_set(
@@ -176,3 +215,18 @@ async def test_service_problem(
     message = notify[0].data["message"].replace("\n", " ")
     assert f"{status}. charger_status, scheduler" in message
     assert "tariff" not in message
+
+
+@pytest.mark.parametrize("status", ["ok", "recovering", "unknown", "unavailable"])
+async def test_service_problem_clears(
+    hass, load_enphase_example, advance_enphase_time, status
+):
+    hass.states.async_set(STATUS, "ok")
+    notify, *_ = await load_enphase_example(
+        "Enphase service problem", "2027-01-01 12:00:00"
+    )
+    hass.states.async_set(STATUS, "outage")
+    await advance_enphase_time(timedelta(minutes=29))
+    hass.states.async_set(STATUS, status, {"degraded_services": []})
+    await advance_enphase_time(timedelta(minutes=32))
+    assert not notify
