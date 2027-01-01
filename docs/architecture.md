@@ -724,7 +724,10 @@ their existing sources. Power sampling never submits settings, requests
 an owner token or wakes a cloud poll.
 
 - Match enabled, healthy production and net-consumption meters by EID from
-  `/ivp/meters`. Refresh discovery every five minutes and after errors.
+  `/ivp/meters`. Refresh discovery every five minutes and after invalid data
+  or authorization failures. A connection loss or timeout withdraws the
+  frame and breaks energy continuity. It keeps the original discovery and
+  charge cache deadlines so retries still sample power at the normal cadence.
   Use aggregate `activePower` from `/ivp/meters/readings` with a common advancing
   timestamp. Accept readings up to 60 seconds behind or 5 seconds ahead.
   For a lead over 5 and up to 30 seconds, wait for two advancing readings
@@ -2418,7 +2421,9 @@ With local gateway access enabled and one verified gateway, a separate
 owner session. It checks
 the gateway identity and active serial set around each request. Inventory
 can take up to 30 seconds without consuming the site power polling budget.
-A failed document or endpoint-specific HTTP 403 withdraws its own readings.
+A failed document or endpoint-specific HTTP 403 withdraws its own readings
+immediately. Repeated failures of an already absent document and consecutive
+empty polls do not trigger further inverter updates.
 Authentication and shared retry delays follow the other local monitors.
 
 `lastReportWatts` is a panel measurement at `lastReportDate`. All members
