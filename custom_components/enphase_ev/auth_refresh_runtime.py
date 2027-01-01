@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone as _tz
+from enum import Enum, auto
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
@@ -53,6 +54,12 @@ class ManualAuthRefreshResult:
 _MANUAL_REFRESH_FAILED = ManualAuthRefreshResult(success=False, reason="reauth_failed")
 
 
+class _TokenRetry(Enum):
+    COOLDOWN_ONLY = auto()
+    PENDING = auto()
+    CONSUMED = auto()
+
+
 class AuthRefreshRuntime:
     """Stored-credential Enlighten token refresh with coalescing and cooldown."""
 
@@ -73,7 +80,7 @@ class AuthRefreshRuntime:
         self._cancel_token_retry: Callable[[], None] | None = None
         self._token_retry_until_mono = 0.0
         self._token_retry_deadline_utc: datetime | None = None
-        self._token_retry_consumed = False
+        self._token_retry = _TokenRetry.COOLDOWN_ONLY
 
     @property
     def snapshot(self) -> AuthRefreshSnapshot:
@@ -210,6 +217,7 @@ class AuthRefreshRuntime:
             coord._auth_block_active()
             or coord._auth_refresh_suspended_active()
             or coord._hems_auth_circuit_active()
+            or coord.has_unresolved_hems_failure
         )
 
     def _reuse_recent_manual_success(self) -> ManualAuthRefreshResult:
@@ -278,20 +286,30 @@ class AuthRefreshRuntime:
             return None
         return {
             "until": self._token_retry_deadline_utc.isoformat(),
-            "pending": not self._token_retry_consumed,
+            "pending": self._token_retry is _TokenRetry.PENDING,
+            "requires_access": self._token_retry is not _TokenRetry.COOLDOWN_ONLY,
         }
 
-    def restore_token_retry(self, deadline: datetime, *, pending: bool) -> None:
-        """Resume a pending login or the cooldown after its single attempt."""
+    def restore_token_retry(self, deadline: datetime, saved: dict[str, object]) -> None:
+        """Older entries only recorded retries for lost access tokens."""
+        if saved.get("requires_access") is False:
+            mode = _TokenRetry.COOLDOWN_ONLY
+        elif saved.get("pending") is True:
+            mode = _TokenRetry.PENDING
+        else:
+            mode = _TokenRetry.CONSUMED
+        self._set_token_retry(deadline, mode)
 
+    def _set_token_retry(self, deadline: datetime, mode: _TokenRetry) -> None:
+        self._clear_token_retry()
         delay = max(
             0.0,
             min(_TOKEN_RETRY_DELAY_S, (deadline - dt_util.utcnow()).total_seconds()),
         )
         self._token_retry_deadline_utc = deadline
         self._token_retry_until_mono = time.monotonic() + delay
-        self._token_retry_consumed = not pending
-        if pending:
+        self._token_retry = mode
+        if mode is _TokenRetry.PENDING:
             self._cancel_token_retry = async_call_later(
                 self.coordinator.hass, delay, self._retry_missing_token
             )
@@ -302,12 +320,12 @@ class AuthRefreshRuntime:
             self._cancel_token_retry = None
         self._token_retry_until_mono = 0.0
         self._token_retry_deadline_utc = None
-        self._token_retry_consumed = False
+        self._token_retry = _TokenRetry.COOLDOWN_ONLY
 
     async def _retry_missing_token(self, _now: datetime) -> None:
         self._cancel_token_retry = None
         self._token_retry_until_mono = 0.0
-        self._token_retry_consumed = True
+        self._token_retry = _TokenRetry.CONSUMED
         await self.attempt_auto_refresh()
 
     def cancel_pending_refresh(self) -> asyncio.Task[bool] | None:
@@ -425,17 +443,20 @@ class AuthRefreshRuntime:
         if not coord.runtime_active:
             return False
 
-        if not tokens.access_token and (
-            coord._tokens.access_token or self._token_retry_deadline_utc is not None
+        # A lost access token permits one automatic retry. A HEMS-only
+        # failure shares the cooldown without creating a token requirement.
+        lost_access = not tokens.access_token and bool(
+            coord._tokens.access_token
+            or self._token_retry is not _TokenRetry.COOLDOWN_ONLY
+        )
+        if lost_access or (
+            not tokens.access_token and coord.has_unresolved_hems_failure
         ):
-            # A fresh cookie can keep polling alive indefinitely without another
-            # 401. Schedule one retry per outage, then wait for demand.
-            # A manual attempt before the timer fires does not consume the retry.
-            pending = not self._token_retry_consumed
-            self._clear_token_retry()
-            self.restore_token_retry(
-                dt_util.utcnow() + timedelta(seconds=_TOKEN_RETRY_DELAY_S),
-                pending=pending,
+            mode = self._token_retry
+            if lost_access and mode is _TokenRetry.COOLDOWN_ONLY:
+                mode = _TokenRetry.PENDING
+            self._set_token_retry(
+                dt_util.utcnow() + timedelta(seconds=_TOKEN_RETRY_DELAY_S), mode
             )
             self.state._auth_refresh_last_success_mono = None
             if tokens.cookie:
