@@ -305,6 +305,27 @@ async def test_iq_gateway_live_session_reschedules_local_poll_and_expiry(
     display.clear_local_relay()
 
 
+async def test_transport_gap_preserves_deadlines_not_energy(iq_gateway_power_reports):
+    reader = PowerReader()
+    read = AsyncMock(side_effect=iq_gateway_power_reports.__getitem__)
+    first = await reader.sample(read, BATTERY_SITE, started=0)
+    reader.invalidate(keep_metadata=True)
+    assert await reader.sample(read, BATTERY_SITE, started=5) is None
+    for started in (10, 30, 300):
+        read.reset_mock()
+        _advance_meter_timestamp(iq_gateway_power_reports)
+        frame = await reader.sample(read, BATTERY_SITE, started=started)
+        assert frame.gateway_energy.epoch is not first.gateway_energy.epoch
+        expected = [METERS] if started == 300 else []
+        if started >= 30:
+            expected.append(AGGREGATE)
+        assert [c.args[0] for c in read.await_args_list] == [
+            *expected,
+            BATTERIES,
+            READINGS,
+        ]
+
+
 async def test_iq_gateway_charge_cache_tracks_battery_roster(iq_gateway_power_reports):
     reader = PowerReader()
     read = AsyncMock(side_effect=iq_gateway_power_reports.__getitem__)

@@ -193,10 +193,11 @@ class PowerReader:
     epoch: object = field(default_factory=object)
     gateway: str = field(default="", repr=False)
 
-    def invalidate(self) -> None:
-        """Rediscover after errors without allowing a repeated meter timestamp."""
-        self.rediscover_at = 0
-        self.charge = None
+    def invalidate(self, *, keep_metadata: bool = False) -> None:
+        """Break sample continuity without extending any cached deadline."""
+        if not keep_metadata:
+            self.rediscover_at = 0
+            self.charge = None
         self.epoch = object()
 
     async def sample(

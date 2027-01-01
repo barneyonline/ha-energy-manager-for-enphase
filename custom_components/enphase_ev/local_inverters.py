@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 import math
 from typing import TYPE_CHECKING, Any
@@ -159,6 +159,18 @@ class LocalInverters:
         for serial, report in self.complete_reports.items():
             latest[serial] = max(latest.get(serial, report.reported), report.reported)
         object.__setattr__(self, "latest_by_serial", MappingProxyType(latest))
+
+    def for_display(self, previous: LocalInverters | None) -> LocalInverters | None:
+        """Preserve Last Reported on withdrawal until no readings or history remain."""
+        sample = replace(self, previous=previous)
+        if (
+            sample.power
+            or sample.reports
+            or sample.energy is not None
+            or sample.latest_by_serial
+        ):
+            return sample
+        return None
 
     def reading(
         self, coord: EnphaseCoordinator, members: tuple[str, ...]
