@@ -439,6 +439,7 @@ class ExportLimitRuntime:
         return (
             self.controls_enabled
             and not self.monitor_only
+            and not (self._local and self._local.settings_missing)
             and not self._readback_stale
             and not self._submit_denied()
             and (
@@ -525,7 +526,9 @@ class ExportLimitRuntime:
 
     def _publish(self, *, selection_only: bool = False) -> None:
         if not selection_only:
-            if self._local and self._local.last_reading and self._gateway_verified:
+            if self._local and self._local.settings_missing:
+                self._synced_snapshot = None
+            elif self._local and self._local.last_reading and self._gateway_verified:
                 # Never restore stale agreement after a contradictory observation.
                 self._synced_snapshot = (
                     self.snapshot
@@ -814,9 +817,10 @@ class ExportLimitRuntime:
                 GatewayStatus.MONITORING,
                 GatewayStatus.MATCHED,
                 GatewayStatus.DIFFERENT,
+                GatewayStatus.METADATA_ONLY,
             }:
                 ir.async_delete_issue(self.coordinator.hass, DOMAIN, issue_id)
-                if status != GatewayStatus.MONITORING:
+                if status in {GatewayStatus.MATCHED, GatewayStatus.DIFFERENT}:
                     self._reconcile_observation()
             self._publish()
 
