@@ -914,8 +914,18 @@ A lost response never triggers another POST.
 
 The Export Limit sensor shows the verified gateway value immediately,
 with `request_status: local_confirmed`, `readback_source: local_gateway`
-and `cloud_sync_status: pending`. The outstanding request prevents
-duplicate writes while the gateway reports its settings to Enphase.
+and `cloud_sync_status: pending`. A fresh, identity-verified gateway match
+sets `pending: false` and supplies the gateway read time to control clients
+such as Energy Planner. A disabled limit has no active slew rate. When a
+default is configured, clients receive that default with
+`slew_rate_verified: false` and `reported_slew_rate: null`.
+
+While Enlighten catches up, a new service request can use the last verified
+local settings as its baseline. Both preflight and the final read before
+dispatch must match those settings on the same gateway. An unchanged target
+does not send another command. Missing, stale or contradictory local evidence
+blocks this path. A stored receipt alone cannot authorize a new write.
+
 The existing poller checks Enlighten in the background. When the cloud
 target matches, the reservation clears and the status becomes
 `confirmed`. A cloud rate of zero cannot verify the rate independently.
