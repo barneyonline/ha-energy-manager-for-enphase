@@ -323,6 +323,9 @@ A fresh, locally confirmed receipt awaiting cloud sync permits a new dropdown
 selection from a user or automation. A definitive rejection preserves the
 verified preflight reading while access remains valid. If restoring the earlier
 receipt fails, refresh or entry reload retries storage before allowing writes.
+A new local confirmation also stays pending until its receipt is saved or
+cloud agreement settles the request. Enable selections recheck the saved
+slew rate before dispatch, including direct user retries.
 
 For an unresolved change, the Export Limit dropdown captures the current pending timestamp for a direct
 Home Assistant user selection (a user ID and no parent context). This also applies
