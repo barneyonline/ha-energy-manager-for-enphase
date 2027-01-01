@@ -2285,6 +2285,12 @@ topology evidence retains a previously registered grid power sensor through
 reloads and temporary status failures. Only confirmed unsupported topology
 can remove it when no polled grid channel is known. A retained sensor never
 authorizes a new MQTT session or substitutes for fresh EVSE status.
+The Gateway inventory expires after 10 minutes, so a publication can land just
+before the next poll renews it. During that renewal the switch stays available
+and a running session keeps its source for at most one polling interval plus
+30 seconds. A failed or inconclusive read ends this allowance immediately.
+Turning the switch on meanwhile renews the inventory first. Starting a stream
+always requires the unexpired inventory.
 The switch's `data_source` attribute distinguishes the selected hardware path
 from its existing `source` attribute (polling or live display). Multiple charger
 sites, scheduled MQTT readings without a gateway and lease renewal are outside

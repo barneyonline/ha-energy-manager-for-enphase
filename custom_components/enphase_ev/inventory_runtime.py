@@ -73,6 +73,7 @@ from .runtime_helpers import (
     resolve_inverter_start_date,
     resolve_site_local_current_date,
     resolve_site_timezone_name,
+    renewal_display_deadline,
 )
 from .runtime_health import RuntimeAuthServices, RuntimeHealthServices
 from .scalar_helpers import coerce_binary_bool
@@ -507,6 +508,23 @@ class InventoryRuntime:
         """Return whether the last explicit Gateway inventory passed its TTL."""
         deadline = self._gateway_inventory_verified_until
         return deadline is not None and time.monotonic() >= deadline
+
+    @property
+    def gateway_inventory_display_expired(self) -> bool:
+        """Bridge one scheduled renewal for display, never for control routing."""
+        deadline = self._gateway_inventory_verified_until
+        if deadline is None or not self.gateway_inventory_expired:
+            return False
+        coord = self.coordinator
+        if (
+            coord.endpoint_family_has_failures("inventory_topology")
+            # A later read completed without confirming the Gateway inventory.
+            or (self._devices_inventory_cache_until or 0) > deadline
+        ):
+            return True
+        return time.monotonic() >= renewal_display_deadline(
+            deadline, coord.update_interval, DEVICES_INVENTORY_CACHE_TTL
+        )
 
     @property
     def gateway_phase_map_expired(self) -> bool:
