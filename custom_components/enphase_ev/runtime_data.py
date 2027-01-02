@@ -266,9 +266,14 @@ class EnphaseRuntimeData:
                 continue
             self._charging_reports[serial] = (charging, observed)
             pending = self._pending_charging_commands(serial, now)
-            # A polling gap can hide an intermediate transition. A repeated
-            # baseline alone cannot confirm a later command out of order.
-            if prior is None and len(pending) > 1 and pending[0][0] != charging:
+            # A command can maintain the previous state (e.g. Start at new
+            # amps) until the next command changes it between polls. Match
+            # that change, but never skip ahead on a repeated baseline.
+            if (
+                (prior is None or prior[0] != charging)
+                and len(pending) > 1
+                and pending[0][0] != charging
+            ):
                 pending.pop(0)
             confirmed = bool(pending) and pending[0][0] == charging
             if confirmed:

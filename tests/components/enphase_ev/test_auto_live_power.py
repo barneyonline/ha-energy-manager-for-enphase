@@ -936,3 +936,33 @@ async def test_disconnect_before_start_acknowledgement(command_site):
     await refresh(runtime, False, pluggedIn=True)
     assert await _command(coord, True) == {"status": "ok"}
     assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("plugged", [False, True])
+async def test_stop_after_unreported_current_change(command_site, plugged):
+    runtime = command_site
+    coord = runtime.coordinator
+    await refresh(runtime, True, pluggedIn=True)
+    assert await _command(coord, True, requested_amps=16) == {"status": "ok"}
+    assert await _command(coord, False) == {"status": "ok"}
+    await LivePowerSwitch(runtime).async_turn_off()
+
+    # The first poll after both commands already shows the Stop.
+    await refresh(runtime, False, pluggedIn=plugged)
+    assert not runtime.live_status.live_power_active
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+async def test_repeated_idle_report_cannot_confirm_queued_stop(command_site):
+    runtime = command_site
+    await _command(runtime.coordinator, True)
+    await _command(runtime.coordinator, False)
+    await LivePowerSwitch(runtime).async_turn_off()
+
+    # Idle could still be the pre-command reading.
+    for charging in (False, True, False):
+        await refresh(runtime, charging, pluggedIn=True)
+        assert not runtime.live_status.live_power_active
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
