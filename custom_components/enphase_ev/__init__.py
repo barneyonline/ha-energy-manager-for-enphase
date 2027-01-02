@@ -39,6 +39,7 @@ from .const import (
     OPT_DESCRIPTIVE_ACTIVITY_ENTRIES,
     OPT_DIRECTIONAL_BATTERY_ENERGY_ENABLED,
     OPT_DIRECTIONAL_BATTERY_POWER_ENABLED,
+    OPT_EVSE_AUTO_LIVE_POWER,
     OPT_LOCAL_BATTERY_CONTROL,
     OPT_LOCAL_GATEWAY_ENABLED,
     OPT_EXPORT_LIMIT_CONTROLS_ENABLED,
@@ -347,6 +348,8 @@ async def _async_update_listener_locked(
             }
             if not changed_data_keys and not changed_option_keys:
                 return
+            if OPT_EVSE_AUTO_LIVE_POWER in changed_option_keys:
+                runtime_data.reset_auto_live_power()
             if previous_options.get(
                 OPT_LOCAL_GATEWAY_ENABLED
             ) and not target_options.get(OPT_LOCAL_GATEWAY_ENABLED):

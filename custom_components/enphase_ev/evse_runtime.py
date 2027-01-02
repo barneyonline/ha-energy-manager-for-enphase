@@ -6,12 +6,19 @@ import asyncio
 import logging
 import re
 import time
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as _tz
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from functools import partial
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar, cast
 
@@ -181,7 +188,8 @@ EFFECTIVE_CHARGE_MODE_VALUES: frozenset[str] = frozenset(
 ENPHASE_MANAGED_CHARGE_MODES = frozenset(
     {"GREEN_CHARGING", "SCHEDULED_CHARGING", "SMART_CHARGING"}
 )
-_START_NOOP_STATUSES = ("not_ready", "already_charging")
+_START_NOOP_STATUSES = {"not_ready": False, "already_charging": True}
+_NOOP_CHARGING = {**_START_NOOP_STATUSES, "not_active": False}
 AMP_RESTART_DELAY_S = 30.0
 STREAMING_DEFAULT_DURATION_S = 900.0
 _MISSING_CHARGER_CONFIG_VALUE = object()
@@ -224,13 +232,37 @@ def _charging_result(
             for key in keys:
                 if key in result and result[key] not in (expected, str(expected)):
                     raise _unconfirmed_charging_error()
-    if status in _START_NOOP_STATUSES or status == "not_active":
+    if status in _NOOP_CHARGING:
         # Only Start targets a connector. Stop can report an inactive charger.
-        valid = ("not_active",) if connector is None else _START_NOOP_STATUSES
-        if status not in valid:
+        if (connector is not None) != (status in _START_NOOP_STATUSES):
             raise _unconfirmed_charging_error()
         return {**result, "status": status}
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class ChargingStartIntent:
+    """Connector and optional current selected by a Start request."""
+
+    connector: int
+    amps: int | None
+
+    def adjusts_current(self, charging: bool) -> bool:
+        return self.amps is not None and charging
+
+
+@dataclass(frozen=True, slots=True)
+class InFlightChargingCommand:
+    """Track whether a report preceded the HTTP acknowledgement."""
+
+    charging: bool
+    dispatched_at: datetime
+    reported: bool = False
+    covered: bool = False
+    retired: bool = False
+    noop_charging: bool | None = None
+    start_intent: ChargingStartIntent | None = None
+    adjusting_current: bool = False
 
 
 class _ChargingCommandSuperseded(Exception):
@@ -456,6 +488,7 @@ class EvseRuntime:
         self._amp_restart_intents: dict[str, _AmpRestartIntent] = {}
         self._charging_command_tokens: dict[str, object] = {}
         self._charging_command_locks: dict[str, asyncio.Lock] = {}
+        self._in_flight_charging: dict[str, InFlightChargingCommand] = {}
         self._profile_revision = object()
         self._charge_mode_submitting: dict[str, asyncio.Event] = {}
         self._poll_renewals: set[_SettingsKey] | None = None
@@ -1870,7 +1903,7 @@ class EvseRuntime:
         )
         if level_update is not None:
             await level_update.submission_done.wait()
-        async with self._charging_command_lock(sn_str):
+        async with self._explicit_charging_command(sn_str, charging=True):
             if not self._charging_command_is_current(sn_str, token):
                 return {"status": "superseded"}
             require_evse_control_status(coord, sn_str)
@@ -1978,6 +2011,16 @@ class EvseRuntime:
                 translation_domain=DOMAIN, translation_key="charger_status_unavailable"
             )
         connector = connector_id if connector_id is not None else 1
+        if expected_status_revision is None and sn_str in self._in_flight_charging:
+            # Pending default writes can supply the effective Start limit.
+            intent = ChargingStartIntent(
+                connector, amps if requested_amps is not None else None
+            )
+            self._in_flight_charging[sn_str] = replace(
+                self._in_flight_charging[sn_str],
+                start_intent=intent,
+                adjusting_current=self._adjusting_current(sn_str, intent),
+            )
         fallback_cache = getattr(coord, "_start_without_level_fallback", None)
         degraded = bool(
             requested_amps is None
@@ -2102,16 +2145,23 @@ class EvseRuntime:
             result = await dispatch(False, True)
         if getattr(coord, "runtime_active", True) is False:
             return result
-        if expected_token is not None and not self._charging_command_is_current(
-            sn_str, expected_token
-        ):
+        superseded = (
+            expected_token is not None
+            and not self._charging_command_is_current(sn_str, expected_token)
+        )
+        result = self._charging_command_result(
+            sn_str,
+            result,
+            level=amps if level_dispatched else None,
+            connector=connector,
+            superseded=superseded,
+            observe=expected_token is not None and expected_status_revision is None,
+        )
+        if superseded:
             # A dispatched Start may have taken effect before the newer
             # command acquired the lock. Never resume the previous limit.
             self._session_starts.pop(sn_str, None)
             return {"status": "superseded"}
-        result = _charging_result(
-            result, level=amps if level_dispatched else None, connector=connector
-        )
         if used_no_level_fallback:
             if not isinstance(fallback_cache, dict):
                 fallback_cache = {}
@@ -2121,7 +2171,8 @@ class EvseRuntime:
             if isinstance(fallback_cache, dict):
                 fallback_cache.pop(sn_str, None)
         accepted_start = not (
-            isinstance(result, dict) and result.get("status") in _START_NOOP_STATUSES
+            isinstance(result, dict)
+            and str(result.get("status")) in _START_NOOP_STATUSES
         )
         if expected_token is not None and accepted_start:
             if level_dispatched:
@@ -2160,7 +2211,7 @@ class EvseRuntime:
         amp_restart = self._is_amp_restart_owner(sn_str)
         self._begin_charging_command(sn_str)
         token = self.charging_command_token(sn_str)
-        async with self._charging_command_lock(sn_str):
+        async with self._explicit_charging_command(sn_str, charging=False):
             if not self._charging_command_is_current(sn_str, token):
                 return {"status": "superseded"}
             prefs = coord._charge_mode_start_preferences(sn_str)
@@ -2184,9 +2235,12 @@ class EvseRuntime:
                 ) from err
             except _ChargingCommandSuperseded:
                 return {"status": "superseded"}
-            if not self._charging_command_is_current(sn_str, token):
+            superseded = not self._charging_command_is_current(sn_str, token)
+            result = self._charging_command_result(
+                sn_str, raw_result, superseded=superseded, observe=coord.runtime_active
+            )
+            if superseded:
                 return self._charging_result_after_command_change(raw_result)
-            result = _charging_result(raw_result)
             self._session_starts.pop(sn_str, None)
             runtime = getattr(coord, "control_updates", None)
             if runtime:
@@ -2220,6 +2274,68 @@ class EvseRuntime:
         """Serialize cloud commands, retaining locks while older calls may wait."""
         return self._charging_command_locks.setdefault(sn, asyncio.Lock())
 
+    @asynccontextmanager
+    async def _explicit_charging_command(
+        self, sn: str, *, charging: bool
+    ) -> AsyncIterator[None]:
+        """Scope early Live Power reports to the command holding the charger lock."""
+        async with self._charging_command_lock(sn):
+            self._in_flight_charging[sn] = InFlightChargingCommand(
+                charging, dt_util.utcnow()
+            )
+            try:
+                yield
+            finally:
+                del self._in_flight_charging[sn]
+
+    def retire_live_power_commands(self, sn: str, observed: datetime) -> None:
+        """Ignore late responses from before this disconnection."""
+        command = self._in_flight_charging.get(sn)
+        if command is not None and command.dispatched_at <= observed:
+            self._in_flight_charging[sn] = replace(command, retired=True)
+
+    def record_live_power_report(
+        self,
+        sn: str,
+        charging: bool,
+        observed: datetime,
+        *,
+        session_active: bool,
+        confirms_stop: bool,
+        retry_coverage: Callable[[InFlightChargingCommand], bool | None] | None,
+    ) -> None:
+        """Only a retry at the same current can inherit prior coverage."""
+        command = self._in_flight_charging.get(sn)
+        if command is None:
+            return
+        if command.adjusting_current and confirms_stop:
+            # A prior Stop just completed. This request starts a new session,
+            # even if the previous status still showed charging at dispatch.
+            self._in_flight_charging[sn] = replace(command, adjusting_current=False)
+            return
+        # Only an exact retry can share a report captured before dispatch.
+        prior = retry_coverage(command) if retry_coverage is not None else None
+        if command.dispatched_at > observed and (
+            prior is None or command.charging != charging
+        ):
+            if command.start_intent is not None:
+                self._in_flight_charging[sn] = replace(
+                    command,
+                    adjusting_current=command.start_intent.adjusts_current(charging),
+                )
+            return
+        if command.charging == charging or command.adjusting_current:
+            covered = command.covered or session_active or prior is True
+            self._in_flight_charging[sn] = replace(
+                command, reported=True, covered=covered
+            )
+
+    def cover_reported_commands(self, session_covers: Callable[[str], bool]) -> None:
+        """Cover transitions observed before the command response and session."""
+        for serial, command in self._in_flight_charging.items():
+            if command.reported and session_covers(serial):
+                self._in_flight_charging[serial] = replace(command, covered=True)
+
     def _charging_command_active(self, sn: str) -> bool:
         lock = self._charging_command_locks.get(sn)
         return lock is not None and lock.locked()
@@ -2230,16 +2346,57 @@ class EvseRuntime:
             and self._charging_command_tokens.get(sn) is token
         )
 
+    def _charging_command_result(
+        self,
+        sn: str,
+        raw_result: object,
+        *,
+        superseded: bool,
+        observe: bool,
+        level: int | None = None,
+        connector: int | None = None,
+    ) -> object:
+        """Track transport acknowledgements independently of command ownership."""
+        try:
+            result = _charging_result(raw_result, level=level, connector=connector)
+        except HomeAssistantError:
+            if superseded:
+                return raw_result
+            raise
+        status = result.get("status") if isinstance(result, dict) else None
+        if observe and status != "superseded":
+            command = self._in_flight_charging[sn]
+            if (noop := _NOOP_CHARGING.get(str(status))) is not None:
+                command = replace(command, noop_charging=noop)
+            if not command.retired:
+                self.coordinator.observe_charging_command(sn, command)
+        return result
+
     def _charging_result_after_command_change(self, result: object) -> object:
         if getattr(self.coordinator, "runtime_active", True) is False:
             return result
         return {"status": "superseded"}
+
+    def _adjusting_current(self, sn: str, intent: ChargingStartIntent | None) -> bool:
+        """Use the latest confirmed state, including polls during connection setup."""
+        row = mapping_or_empty(mapping_or_empty(self.coordinator.data).get(sn))
+        return intent is not None and intent.adjusts_current(
+            row.get("actual_charging") is True
+        )
 
     def _authorize_charging_dispatch(self, sn: str, token: object | None) -> None:
         if not self.coordinator.runtime_active or (
             token is not None and not self._charging_command_is_current(sn, token)
         ):
             raise _ChargingCommandSuperseded
+        # Authorization runs immediately before each actual HTTP variant.
+        if (command := self._in_flight_charging.get(sn)) is not None:
+            self._in_flight_charging[sn] = InFlightChargingCommand(
+                command.charging,
+                dt_util.utcnow(),
+                start_intent=command.start_intent,
+                adjusting_current=self._adjusting_current(sn, command.start_intent),
+            )
 
     def _native_current_blocks_restart(self, sn: str) -> bool:
         return self.native_default_charge_control(sn) and self.resolve_charge_mode_pref(

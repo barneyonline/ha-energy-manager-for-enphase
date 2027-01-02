@@ -233,6 +233,7 @@ from .evse_runtime import (
     ChargeModeResolution,
     ChargeModeStartPreferences,
     EvseRuntime,
+    InFlightChargingCommand,
     apply_evse_settings_payload,
     charger_connector_status,
     evse_power_is_actively_charging,
@@ -7762,6 +7763,26 @@ class EnphaseCoordinator(
         self.diagnostics.clear_reauth_issue()
 
         raise ConfigEntryAuthFailed
+
+    def can_start_automatic_live_power(self) -> bool:
+        """Check cloud availability before starting an automatic session."""
+        return (
+            self.runtime_active
+            and self.cloud_incident.phase == "ok"
+            and not self.cloud_retry_delay
+            and not self._auth_block_active()
+        )
+
+    def observe_charging_command(
+        self, sn: str, command: InFlightChargingCommand
+    ) -> None:
+        """Start optional Live Power for a command accepted by Enphase."""
+        entry = self.config_entry
+        if entry is None or entry.options.get(OPT_EVSE_AUTO_LIVE_POWER) is not True:
+            return
+        runtime = getattr(entry, "runtime_data", None)
+        if isinstance(runtime, EnphaseRuntimeData) and runtime.coordinator is self:
+            runtime.observe_charging_command(sn, command)
 
     async def async_start_charging(
         self,

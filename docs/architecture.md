@@ -2408,6 +2408,36 @@ integration, credential storage, or new polling schedule is introduced.
 On standalone sites without a polled grid reading, the grid power sensor is
 unavailable outside a Live Power session.
 
+With the optional automatic start enabled, Live Power opens after Enphase accepts
+a start or stop command from Home Assistant, or after fresh status confirms
+a change made elsewhere. An accepted command is not a charging report. Its later
+confirmation within 15 minutes does not reopen a session that ended or was
+turned off. A successful gateway session covers pending commands for every
+charger on the site. A standalone session covers only the selected charger.
+A fresh idle report retires a current adjustment made while already charging,
+even after a polling gap. A Start from idle still awaits confirmation.
+Pending Start and Stop confirmations are tracked in order per charger. An
+earlier Start cannot confirm another Start after an intervening Stop. The same
+rule applies when the directions are reversed. A matching report captured
+before a retry can confirm the original command. A disconnect captured
+before the retry cannot cancel it.
+An opposite no-op permits a retry without erasing an accepted command's
+pending confirmation. A fresh unplugged, idle report ends pending confirmations
+only for commands dispatched by the time of that observation, including
+commands still awaiting a response. Reconnecting starts a new
+session for command tracking.
+If a report reaches an active session or opens one before the command
+response arrives, the matching response cannot reopen Live Power. This also
+applies if backoff blocked the report and a session serving that charger
+started before the response arrived. Changing
+the automatic start option clears pending confirmations and the previous
+charging baseline. A running session keeps its deadline.
+If provider backoff, an outage or a missing route blocks Live Power, accepted
+commands still keep their order. A confirmed change or retry can start the
+session when the block clears. After a polling gap, an idle reading alone
+cannot distinguish a delayed Start from a missed Start and Stop. Keep the
+queue in order until a matching report, disconnect or expiry resolves it.
+
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including
 previously disabled entries, without waiting for cloud inventory. Switching it on
