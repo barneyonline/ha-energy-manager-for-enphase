@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
-from .const import CLOUD_TELEMETRY_STALE_AFTER_S
+from .const import (
+    CLOUD_TELEMETRY_STALE_AFTER_S,
+    EVSE_LAST_REPORT_FALLBACK,
+    EVSE_OBSERVED_IDLE,
+    EVSE_STATUS_VALID_UNTIL,
+    EVSE_RESTORED_POWER_UNTIL,
+)
 from .sensor_battery_helpers import battery_last_reported_snapshot
 from .summary import charger_sample_datetime
 
@@ -76,6 +82,67 @@ def inverter_report_deadline(coord: EnphaseCoordinator, stamp: datetime) -> date
     ) + timedelta(seconds=interval)
 
 
+def _idle_charger_site_energy(
+    coord: EnphaseCoordinator,
+    now: datetime,
+    stamp: datetime,
+    data: Mapping[str, Mapping[str, object]],
+) -> bool:
+    """Apply the idle charger interval where chargers are the only meters."""
+    serials = set(coord._status_charger_data_serials or ())
+    if (
+        now - stamp >= _IDLE_CHARGER_STALE_AFTER
+        or not data
+        or coord.site_only
+        or coord.reload_core_refresh_pending
+        or not coord.evse_status_available
+        or not coord.energy.service_available
+        or not coord.has_authoritative_evse_status()
+        or serials != data.keys()
+        or not all(sn.strip() for sn in serials)
+        or not coord.inventory_runtime.confirms_charger_only_site(serials)
+        or not coord.battery_runtime.site_settings_exclude_storage()
+        or coord.grid_outage_has_battery is True
+        or coord.battery_storage_discovery.discoverable_serials
+        or coord.iter_battery_serials()
+    ):
+        return False
+
+    # A missing charging flag can normalize to False. Only a live observation
+    # can establish idle, and it must belong to this publication.
+    live = coord.live_status_runtime
+    for serial, row in data.items():
+        until = row.get(EVSE_STATUS_VALID_UNTIL)
+        report = charger_sample_datetime(row.get("last_reported_at"))
+        if (
+            row.get("actual_charging") is not False
+            or row.get(EVSE_OBSERVED_IDLE) is not True
+            or row.get(EVSE_LAST_REPORT_FALLBACK) is True
+            or EVSE_RESTORED_POWER_UNTIL in row
+            or row.get("charging") is True
+            or row.get("mqtt_charging") is True
+            or not isinstance(until, datetime)
+            or until.tzinfo is None
+            or until <= now
+            or report is None
+            or not timedelta(0) <= now - report < _IDLE_CHARGER_STALE_AFTER
+        ):
+            return False
+        # Use the same expiry and idle ordering as the charging power sensor.
+        if live is not None and (
+            mqtt := live.charger_reading(
+                serial, idle_reported_at_ts=row.get("idle_reported_at_ts")
+            )
+        ):
+            _, reading = mqtt
+            if (reading.watts is not None and reading.watts > 0) or any(
+                phase.get("charger_w", 0) > 0
+                for phase in (reading.phase_measurements or {}).values()
+            ):
+                return False
+    return True
+
+
 def stale_sources(
     coord: EnphaseCoordinator, now: datetime, data: Mapping[str, Mapping[str, object]]
 ) -> dict[str, str]:
@@ -120,5 +187,8 @@ def stale_sources(
         and measurement_stale(now, stamp)
         and not (
             key == "microinverters" and now < inverter_report_deadline(coord, stamp)
+        )
+        and not (
+            key == "site_energy" and _idle_charger_site_energy(coord, now, stamp, data)
         )
     }
