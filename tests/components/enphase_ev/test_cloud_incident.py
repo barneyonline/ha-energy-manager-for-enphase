@@ -10,6 +10,11 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.util import dt as dt_util
 
+from custom_components.enphase_ev.api_models import (
+    LiveChargerPower,
+    LivePowerSample,
+    LiveStatusFrame,
+)
 from custom_components.enphase_ev.binary_sensor import (
     SiteActiveSystemEventsBinarySensor,
 )
@@ -21,6 +26,7 @@ from custom_components.enphase_ev.const import (
     EVSE_STATUS_VALID_UNTIL,
     OPT_DEGRADED_SERVICE_REPAIR_ISSUES,
 )
+from custom_components.enphase_ev.live_status import LIVE_STATUS_FIELDS
 from custom_components.enphase_ev.refresh_plan import build_followup_plan
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
@@ -986,3 +992,93 @@ async def test_ambiguous_inventory_ends_idle_allowance(standalone_energy, bucket
     )
     await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
     assert stale(31)
+
+
+@pytest.fixture
+def charger_mqtt(standalone_energy, config_entry):
+    coord, _, _ = standalone_energy
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coord)
+    return coord.live_status_runtime
+
+
+@pytest.mark.parametrize(
+    ("watts", "phases", "charging"),
+    [
+        (0.0, None, False),
+        (None, {"l1": {"voltage_v": 230}}, False),
+        (None, {"l2": {"charger_w": 2300}}, True),
+        (3520.0, None, True),
+    ],
+)
+async def test_idle_energy_live_charger_power(
+    standalone_energy, charger_mqtt, watts, phases, charging
+):
+    """Only measured charging power overrides an otherwise valid idle poll."""
+    _, row, stale = standalone_energy
+    live = charger_mqtt
+    live._live_power_active = True
+    remove = live.subscribe_charger(RANDOM_SERIAL, lambda: None)
+    try:
+        now = row["last_reported_at"]
+        row["derived_power_w"] = 7000
+        live._snapshot = LiveStatusFrame(None, None, 4000, None, None, now)
+        reading = LiveChargerPower(RANDOM_SERIAL, watts, now, phases)
+        live.receive_live_charger(reading)
+        assert not stale(30 - 1 / 60)
+        assert stale(30) is charging
+        assert stale(75 - 1 / 60) is charging
+        assert stale(75)
+        live._expire_live_charger(RANDOM_SERIAL)
+        assert not stale(30)
+    finally:
+        remove()
+
+
+async def test_idle_energy_one_live_charger_changes_state(
+    standalone_energy, charger_mqtt
+):
+    coord, row, stale = standalone_energy
+    coord._status_charger_data_serials = [RANDOM_SERIAL, RANDOM_SERIAL_ALT]
+    rows = {RANDOM_SERIAL: row, RANDOM_SERIAL_ALT: row.copy()}
+    live = charger_mqtt
+    live._live_power_active = True
+    remove = [live.subscribe_charger(sn, lambda: None) for sn in rows]
+    try:
+        now = row["last_reported_at"]
+        live.receive_live_charger(LiveChargerPower(RANDOM_SERIAL, 0, now))
+        for watts, expected in [(0, False), (7200, True), (0, False)]:
+            live.receive_live_charger(LiveChargerPower(RANDOM_SERIAL_ALT, watts, now))
+            assert stale(30, rows) is expected
+        row["actual_charging"] = True
+        assert stale(30, rows)
+    finally:
+        for unsubscribe in remove:
+            unsubscribe()
+
+
+async def test_idle_energy_newer_idle_supersedes_mqtt_sample(
+    hass, standalone_energy, charger_mqtt
+):
+    _, row, stale = standalone_energy
+    live = charger_mqtt
+    remove = live.subscribe_charger(RANDOM_SERIAL, lambda: None)
+    now = row["last_reported_at"]
+    reading = LiveChargerPower(RANDOM_SERIAL, 3520, now - timedelta(seconds=1))
+    for key in LIVE_STATUS_FIELDS:
+        live.subscribe(key, lambda: None, lambda: None)
+    live.start_sampling(
+        hass,
+        lambda: RANDOM_SERIAL,
+        AsyncMock(return_value=LivePowerSample(None, (reading,))),
+        interval=timedelta(minutes=5),
+    )
+    try:
+        assert await live.async_wait_for_sample()
+        row["idle_reported_at_ts"] = now.timestamp() - 2
+        assert stale(30)
+        row["idle_reported_at_ts"] = now.timestamp()
+        assert not stale(30)
+    finally:
+        await live.async_stop_sampling()
+        remove()

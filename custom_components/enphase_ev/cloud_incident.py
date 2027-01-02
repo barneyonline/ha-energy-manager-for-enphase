@@ -110,7 +110,8 @@ def _idle_charger_site_energy(
 
     # A missing charging flag can normalize to False. Only a live observation
     # can establish idle, and it must belong to this publication.
-    for row in data.values():
+    live = coord.live_status_runtime
+    for serial, row in data.items():
         until = row.get(EVSE_STATUS_VALID_UNTIL)
         report = charger_sample_datetime(row.get("last_reported_at"))
         if (
@@ -127,6 +128,18 @@ def _idle_charger_site_energy(
             or not timedelta(0) <= now - report < _IDLE_CHARGER_STALE_AFTER
         ):
             return False
+        # Use the same expiry and idle ordering as the charging power sensor.
+        if live is not None and (
+            mqtt := live.charger_reading(
+                serial, idle_reported_at_ts=row.get("idle_reported_at_ts")
+            )
+        ):
+            _, reading = mqtt
+            if (reading.watts is not None and reading.watts > 0) or any(
+                phase.get("charger_w", 0) > 0
+                for phase in (reading.phase_measurements or {}).values()
+            ):
+                return False
     return True
 
 
