@@ -412,11 +412,19 @@ async def test_gateway_meter_values(live_site, monkeypatch, country, plugged):
     client.start_live_stream = AsyncMock(
         return_value=_lease([f"v1/evse/prod/live-stream/{RANDOM_SERIAL}"])
     )
-    client.trigger_message = AsyncMock()
+    requested = asyncio.Event()
+    client.trigger_message = AsyncMock(side_effect=lambda *a, **kw: requested.set())
 
     async def read_frames(*args, chargers=None, **kwargs):
         if chargers and chargers.request_readings:
-            await chargers.request_readings(set(chargers.topics.values()))
+            task = asyncio.create_task(
+                chargers.request_readings(set(chargers.topics.values()))
+            )
+            try:
+                await asyncio.wait_for(requested.wait(), 1)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     client._read_live_status_frames = AsyncMock(side_effect=read_frames)
     try:

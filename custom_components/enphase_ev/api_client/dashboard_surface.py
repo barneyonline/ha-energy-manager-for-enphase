@@ -74,6 +74,9 @@ from .common import (
 LIVE_POWER_MAX_SESSION_S = 15 * 60
 _LIVE_POWER_SAMPLE_TIMEOUT_S = 15
 _CHARGER_START_TIMEOUT_S = 3
+# Leave time for the meter response before the 25-second display expiry.
+_CHARGER_REFRESH_S = 18
+_CHARGER_WARMUP_S = 90
 _CHARGER_LEASE_MAX_S = 15 * 60
 _COMBINED_SITE_START_TIMEOUT_S = 5
 _SITE_FALLBACK_BUDGET_S = 5
@@ -598,11 +601,12 @@ async def _live_charger_subscription(
         sessions.charger_retry_at = max(sessions.charger_retry_at, loop.time() + delay)
         return True
 
+    until = min(requested_until or now, now + _CHARGER_WARMUP_S)
+    generation = sessions.charger_lease_generation
     expires_at, leased_topics = sessions.charger_topic_lease
     if now >= expires_at or (
         requested_until is not None and expires_at < requested_until
     ):
-        generation = sessions.charger_lease_generation
         try:
             async with asyncio.timeout(_CHARGER_START_TIMEOUT_S):
                 response = await client.start_live_stream(allow_reauth=False)
@@ -629,6 +633,7 @@ async def _live_charger_subscription(
             and 0 < duration <= _CHARGER_LEASE_MAX_S
         ):
             sessions.charger_topic_lease = (now + duration, leased_topics)
+            until = min(until, now + duration)
     eligible = set(serials)
     topics = {
         topic: serial for topic, serial in leased_topics.items() if serial in eligible
@@ -636,22 +641,67 @@ async def _live_charger_subscription(
     if not topics:
         return None
 
+    # Only a live session can outlast the initial request. A new positive
+    # publication arms one follow-up. Silence never renews a measurement.
+    due: dict[str, float] = {}
+
+    def observe(reading: LiveChargerPower) -> None:
+        due[reading.serial] = (
+            loop.time() + _CHARGER_REFRESH_S if reading.watts else until
+        )
+        receive(reading)
+
     async def request_meter_values(accepted: set[str]) -> None:
-        try:
-            async with asyncio.timeout(_CHARGER_START_TIMEOUT_S):
-                for serial in sorted(accepted & meter_requests):
-                    try:
-                        await client.trigger_message(
-                            serial, "MeterValues", allow_reauth=False
-                        )
-                    except aiohttp.ClientResponseError as err:
-                        if defer_retry(err) or err.status not in {400, 404, 409, 422}:
+        eligible = accepted & meter_requests
+        for serial in eligible:
+            due.setdefault(serial, now)
+        while eligible:
+            try:
+                async with asyncio.timeout(_CHARGER_START_TIMEOUT_S):
+                    for serial in sorted(eligible):
+                        # An earlier HTTP request can yield to a publication
+                        # for another charger. Recheck at dispatch time.
+                        current = loop.time()
+                        if (
+                            generation != sessions.charger_lease_generation
+                            or current < sessions.charger_retry_at
+                            or (requested_until is not None and current >= until)
+                        ):
                             return
-        except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
-            defer_retry(err)
+                        if requested_until is not None and due[serial] > current:
+                            continue
+                        due[serial] = until
+                        try:
+                            await client.trigger_message(
+                                serial, "MeterValues", allow_reauth=False
+                            )
+                        except aiohttp.ClientResponseError as err:
+                            if defer_retry(err) or err.status not in {
+                                400,
+                                404,
+                                409,
+                                422,
+                            }:
+                                return
+                            eligible.discard(serial)
+            except TimeoutError:
+                # The timed-out request is already disarmed. Keep other
+                # chargers' deadlines and the original single-shot budget.
+                if requested_until is None:
+                    return
+            except (aiohttp.ClientError, OSError, Unauthorized, ValueError) as err:
+                defer_retry(err)
+                return
+            # Remain available for a late first publication without sending
+            # repeated requests to a silent charger.
+            wake = min((due[sn] for sn in eligible), default=until)
+            wake = min(wake, loop.time() + _CHARGER_REFRESH_S)
+            if wake >= until:
+                return
+            await asyncio.sleep(max(0, wake - loop.time()))
 
     return ChargerMqttSubscription(
-        topics, receive, request_meter_values if meter_requests else None
+        topics, observe, request_meter_values if meter_requests else None
     )
 
 

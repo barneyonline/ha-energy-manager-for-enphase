@@ -93,13 +93,17 @@ class PanelEnergy:
     peak_at: datetime
     electrical: Mapping[str, float]
 
+    def current(self, now: datetime, zone: tzinfo) -> bool:
+        """Check the panel counter independently of PCU communication."""
+        return _current(self.sampled, now, zone)
+
     def verified_at(
         self, report: PanelReport, now: datetime, zone: tzinfo
     ) -> datetime | None:
         """Require communication and energy evidence to be fresh together."""
         if (
             not report.communicating
-            or not _current(self.sampled, now, zone)
+            or not self.current(now, zone)
             or not _current(report.reported, now, zone)
         ):
             return None
@@ -244,7 +248,7 @@ class PanelHistory:
             report = reports.get(serial)
             verified_at = None
             if row is not None:
-                if not _current(row.sampled, now, zone):
+                if not row.current(now, zone):
                     # Keep stale evidence for display without seeding a new peak.
                     display_rows[serial] = row
                 elif updated := self._track_counters(serial, row, today, zone):

@@ -420,6 +420,9 @@ during daylight. It also shows AC and DC voltage, DC current, AC frequency
 and microinverter temperature. When the array is producing enough power,
 you can compare each reading with the array median. Individual power sensors
 use the same local readings in their existing telemetry attributes.
+If the gateway inventory request times out, fresh panel readings remain
+visible with `communication_unknown` status. Comparisons pause until
+communication can be verified again.
 The low-yield flag requires seven complete days with export
 limiting confirmed off.
 
