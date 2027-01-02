@@ -152,7 +152,7 @@ _SETTINGS_TTL: dict[_SettingsFamily, float] = {
 CHARGE_MODE_CONFIRMATION_FAST_S = 600.0
 CHARGER_CONFIG_CACHE_TTL = 3600.0
 DEFAULT_CHARGE_LEVEL_POLL_INTERVAL = 300.0
-DEFAULT_CHARGE_LEVEL_ACCEPTED = 2
+DEFAULT_CHARGE_LEVEL_APPLIED = 1
 PHASE_SWITCH_CONFIG_CACHE_TTL = 300.0
 CHARGER_CONFIG_FAILURE_BACKOFF_S = 900.0
 EVSE_TOGGLE_PENDING_HOLD_S = 15.0
@@ -379,6 +379,29 @@ class _AmpRestartIntent:
 _AUTH_ENABLED = frozenset({"true", "1", "yes", "y", "enabled", "enable", "on"})
 _AUTH_DISABLED = frozenset({"false", "0", "no", "n", "disabled", "disable", "off", ""})
 _AUTH_VALUES = _AUTH_ENABLED | _AUTH_DISABLED
+
+
+def _default_current_readback_usable(
+    row: Mapping[str, object], accepted_amps: object
+) -> bool:
+    """Require applied, whole-amp feedback while a write is outstanding."""
+    requested = row.get("reqValue")
+    status = row.get("status")
+    if requested is None and "status" not in row:
+        # Older chargers return just the current value.
+        status = DEFAULT_CHARGE_LEVEL_APPLIED
+    if type(status) is not int or status != DEFAULT_CHARGE_LEVEL_APPLIED:
+        return False
+
+    def whole_amps(value: object) -> int | None:
+        match = re.fullmatch(r"([0-9]{1,3})(?:\.0+)?", str(value))
+        return int(match[1]) if match else None
+
+    value = whole_amps(row.get("value"))
+    if requested is None:
+        return value is not None
+    # A retained request must match both the applied and accepted current.
+    return value is not None and value == accepted_amps == whole_amps(requested)
 
 
 def _diagnostic_setting_value(key: str, field: str, value: object) -> object:
@@ -3322,22 +3345,23 @@ class EvseRuntime:
                 time.monotonic() + CHARGER_CONFIG_FAILURE_BACKOFF_S
             )
             return None
-        phase_key = ("automatic_phase_switching", sn)
-        if (
-            PHASE_SWITCH_CONFIG_SETTING in seen
-            and not coord.control_updates.read_is_current(
-                phase_key, tokens, require_submission_complete=True
-            )
+        # A write can supersede one setting without invalidating the others.
+        for setting, control in (
+            (PHASE_SWITCH_CONFIG_SETTING, "automatic_phase_switching"),
+            (DEFAULT_CHARGE_LEVEL_SETTING, "default_charge_level"),
         ):
-            # Discard only stale phase feedback, preserving independent config reads.
-            seen.remove(PHASE_SWITCH_CONFIG_SETTING)
-            if not seen:
-                return None
+            if setting in seen and not coord.control_updates.read_is_current(
+                (control, sn), tokens, require_submission_complete=True
+            ):
+                seen.remove(setting)
+        if not seen:
+            return None
         phase: dict[str, object] = {}
         previous, observed = self.state._charger_config_cache.get(sn, ({}, now))
         merged = dict(previous)
         returned_keys: set[str] = set()
         default_row = None
+        duplicate_default = False
         for item in settings:
             if not isinstance(item, dict):
                 continue
@@ -3349,6 +3373,7 @@ class EvseRuntime:
             if key_text not in seen:
                 continue
             if key_text == DEFAULT_CHARGE_LEVEL_SETTING:
+                duplicate_default = default_row is not None
                 default_row = item
             if key_text == PHASE_SWITCH_CONFIG_SETTING:
                 # Conflicting duplicate rows cannot establish a settled value.
@@ -3366,15 +3391,18 @@ class EvseRuntime:
                 merged[key_text] = _MISSING_CHARGER_CONFIG_VALUE
         if DEFAULT_CHARGE_LEVEL_SETTING in seen:
             self._record_config_read(sn, DEFAULT_CHARGE_LEVEL_SETTING, default_row)
+            update = coord.control_updates.awaiting_readback("default_charge_level", sn)
             if (
                 default_row is not None
-                and self.control_pending("default_charge_level", sn)
+                and update is not None
                 and (
-                    default_row.get("reqValue") is not None
-                    or default_row.get("status") == DEFAULT_CHARGE_LEVEL_ACCEPTED
+                    duplicate_default
+                    or not _default_current_readback_usable(
+                        default_row,
+                        update.requested.get("amps"),
+                    )
                 )
             ):
-                # A target echoed during application is not settled readback.
                 seen.remove(DEFAULT_CHARGE_LEVEL_SETTING)
                 merged[DEFAULT_CHARGE_LEVEL_SETTING] = self.native_default_charge_level(
                     sn

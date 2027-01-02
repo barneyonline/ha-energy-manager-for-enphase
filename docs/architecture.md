@@ -1158,6 +1158,15 @@ keeps its existing mode-specific behaviour for those targets.
 If Gen1 is confirmed later, the integration
 removes its own visibility restriction and respects user-hidden entities.
 
+Some chargers retain `reqValue` after applying a Default Charge Level change.
+A fresh configuration read after acknowledgement can confirm that echo only
+when integer `status` is 1 and both `value` and `reqValue` match the accepted
+whole-amp limit. For example, both fields can contain `"17.0"` for 17 A.
+Duplicate rows, fractional currents and malformed statuses cannot confirm a
+write, including late feedback after timeout. Older chargers can still
+return just the whole-amp value.
+An accepted write response alone cannot confirm the setting.
+
 A Manual start normally omits `chargingLevel`. When a default current write is
 pending for that charger, Start waits for submission to finish and sends the
 accepted current as a strict session limit where supported, without waiting

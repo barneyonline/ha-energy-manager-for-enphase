@@ -387,11 +387,19 @@ class ControlUpdates:
             update.observed = None
             update.read_token = object()
 
-    def pending(self, control: str, serial: str | None = None) -> bool:
+    def awaiting_readback(
+        self, control: str, serial: str | None = None
+    ) -> ControlUpdate | None:
+        """Include timed-out writes that can still receive a late confirmation."""
         update = self.updates.get((control, serial))
-        return update is not None and (
+        if update is not None and (
             update.submitting or update.status in {"pending", "unconfirmed"}
-        )
+        ):
+            return update
+        return None
+
+    def pending(self, control: str, serial: str | None = None) -> bool:
+        return self.awaiting_readback(control, serial) is not None
 
     def pending_requested_option(
         self, control: str, field: str, serial: str | None = None

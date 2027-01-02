@@ -350,6 +350,29 @@ async def test_endpoint_success_cache_and_failure_are_distinguished(tracker):
     assert update.status == "confirmed"
 
 
+@pytest.mark.asyncio
+async def test_empty_default_readback_preserves_confirmed_current(tracker):
+    """The readback wrapper must not publish an empty value during a write."""
+    coord, runtime, _timers = tracker
+    coord.evse_state = SimpleNamespace(_charger_config_cache={})
+
+    class Reader:
+        coordinator = coord
+
+        @control_readback("evse:default_charge_level")
+        async def read(self, sn):
+            settings = {DEFAULT_CHARGE_LEVEL_SETTING: None}
+            coord.evse_state._charger_config_cache[sn] = (settings, 0)
+            return settings
+
+    update = runtime.begin("default_charge_level", "EV1", {"amps": 17}, {"amps": 14})
+    runtime.finish(("default_charge_level", "EV1"), update)
+    await Reader().read("EV1")
+    assert update.status == "pending"
+    assert update.observed is None
+    assert runtime.value("default_charge_level", "amps", None, "EV1") == 14
+
+
 @pytest.mark.parametrize("control", SCALAR_CONTROLS)
 def test_scalar_confirmed_contracts(tracker, control):
     coord, _runtime, _timers = tracker

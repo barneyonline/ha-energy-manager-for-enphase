@@ -4371,9 +4371,108 @@ async def test_removed_enphase_charger_late_write(enphase_manual_charger):
     assert coord.client.start_charging.await_args.args == (serial, 12, 1)
 
 
-@pytest.mark.parametrize("echo", [{"value": 12, "status": 2}, {"reqValue": 12}])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_applied_default_current_echo(enphase_manual_charger, stale):
+    """Only a fresh configuration read may confirm a matching applied current echo."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number, _switch = enphase_manual_charger
+    coord.data[serial].update(default_charge_level=14, max_amp=32)
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    key = DEFAULT_CHARGE_LEVEL_SETTING
+    applied = [{"key": key, "value": "17.0", "reqValue": "17.0", "status": 1}]
+
+    async def read(*args):
+        if stale:
+            await number.async_set_native_value(17)
+        return applied
+
+    coord.client.charger_config = AsyncMock(side_effect=read)
+    if not stale:
+        await number.async_set_native_value(17)
+    result = await coord.evse_runtime.async_get_charger_config(serial, keys=[key])
+    update = coord.control_updates.updates[("default_charge_level", serial)]
+    if stale:
+        assert update.status == "pending"
+        assert result is None
+        assert number.native_value == 14
+    else:
+        assert update.status == "confirmed"
+        assert update.observed == {"amps": 17}
+        assert result[key] == "17.0"
+
+
+async def _request_default_current(enphase_manual_charger, amps):
+    """Acknowledge a Manual slider write without refreshing charger config."""
+    coord, serial, number, _switch = enphase_manual_charger
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    await number.async_set_native_value(amps)
+    return coord, serial, number
+
+
+async def test_late_default_current_echo(enphase_manual_charger):
+    """After timeout, only a fresh applied value can confirm the request."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number = await _request_default_current(enphase_manual_charger, 12)
+    update = coord.control_updates.updates[("default_charge_level", serial)]
+    update.status = "unconfirmed"
+    key = DEFAULT_CHARGE_LEVEL_SETTING
+    for status in (2, 1):
+        coord.client.charger_config = AsyncMock(
+            return_value=[{"key": key, "value": 12, "reqValue": 12, "status": status}]
+        )
+        coord._charger_config_cache.clear()
+        await coord.evse_runtime.async_get_charger_config(serial, keys=[key])
+        if status == 2:
+            assert number.native_value == 8
+            assert update.status == "unconfirmed"
+    assert update.status == "confirmed"
+    assert update.observed == {"amps": 12}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_conflicting_default_current_rows(enphase_manual_charger, reverse):
+    """Contradictory rows cannot confirm a write in either response order."""
+    from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
+
+    coord, serial, number = await _request_default_current(enphase_manual_charger, 12)
+    key = DEFAULT_CHARGE_LEVEL_SETTING
+    rows = [
+        {"key": key, "value": 8, "reqValue": 12, "status": 2},
+        {"key": key, "value": 12, "reqValue": 12, "status": 1},
+    ]
+    coord.client.charger_config = AsyncMock(
+        return_value=rows[::-1] if reverse else rows
+    )
+    result = await coord.evse_runtime.async_get_charger_config(serial, keys=[key])
+    assert result[key] == 8
+    assert number.native_value == 8
+    assert coord.control_updates.status(serial) == "pending"
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        {"value": 12, "status": 2},
+        {"reqValue": 12},
+        {"value": "12.0", "reqValue": "12.0", "status": 2},
+        {"value": 12, "reqValue": 12, "status": True},
+        {"value": 12, "reqValue": 12, "status": 1.0},
+        {"value": 12, "reqValue": 12},
+        {"value": 12, "reqValue": 10, "status": 1},
+        {"value": 10, "reqValue": 12, "status": 1},
+        {"value": 10, "reqValue": 10, "status": 1},
+        {"value": "12.5", "reqValue": "12.5", "status": 1},
+        {"value": "12.5", "reqValue": None, "status": 1},
+        {"value": "12", "reqValue": None, "status": "2"},
+        {"value": "12", "status": True},
+        {"value": "bad", "reqValue": "bad", "status": 1},
+        {"reqValue": "12.0", "status": 1},
+    ],
+)
 async def test_enphase_pending_default_readback(enphase_manual_charger, echo):
-    """An unsettled GET cannot clear the limit before switch-on."""
+    """An unsettled configuration read cannot clear the limit before switch-on."""
     from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING
 
     coord, serial, number, switch = enphase_manual_charger
