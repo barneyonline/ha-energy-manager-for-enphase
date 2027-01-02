@@ -1980,10 +1980,8 @@ class BatteryRuntime:
                 ):
                     runtime.invalidate_observations(control)
 
-    def standalone_settings_fields_absent(self) -> bool:
-        """Only missing battery fields can be expected on a standalone charger."""
-        if not self.settings_fields_missing:
-            return False
+    def site_settings_exclude_storage(self) -> bool:
+        """Require current, explicit negative storage flags in the accepted response."""
         coord = self.coordinator
         state = self.battery_state
         until = state._battery_site_settings_cache_until
@@ -1992,7 +1990,6 @@ class BatteryRuntime:
         # A non-object refresh can renew the cache while retaining old flags.
         payload = state._battery_site_settings_payload or {}
         data = payload.get("data", payload)
-        inventory = coord.inventory_runtime
         return (
             isinstance(data, dict)
             and data.get("hasEncharge") is False
@@ -2002,6 +1999,16 @@ class BatteryRuntime:
             and not self._schedule_response_failed(payload)
             and state._battery_has_enpower is not True
             and not coord.endpoint_family_has_failures("battery_site_settings")
+        )
+
+    def standalone_settings_fields_absent(self) -> bool:
+        """Only missing battery fields can be expected on a standalone charger."""
+        if not self.settings_fields_missing:
+            return False
+        coord = self.coordinator
+        inventory = coord.inventory_runtime
+        return (
+            self.site_settings_exclude_storage()
             and not coord.endpoint_family_has_failures("inventory_topology")
             and not coord.reload_core_refresh_pending
             and coord.has_authoritative_evse_status()

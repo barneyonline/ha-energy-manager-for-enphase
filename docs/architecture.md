@@ -1299,6 +1299,14 @@ false gets 75 minutes. Active chargers and chargers with unknown activity
 retain the 30-minute threshold. Diagnostics show the oldest stale charger
 report across the site.
 
+Service Status also allows 75 minutes for site energy on a confirmed
+charger-only site. Every charger must have a current, observed idle status
+and a report less than 75 minutes old. The display uses the existing bounded
+gateway inventory renewal window. Charging (including a new session), unknown
+activity, conflicting inventory or missing storage evidence restores the
+30-minute threshold immediately. Endpoint failures, energy values, statistics
+and request scheduling are unchanged.
+
 The inventory runtime
 caches device reports for 10 minutes. The shared inventory topology policy
 enforces failure cooldowns and leaves successful read caching to the runtime.

@@ -303,6 +303,7 @@ class InventoryRuntime:
         self._dashboard_inventory_observed = False
         self._dashboard_router_groups: list[dict[str, object]] = []
         self._explicit_empty_evse_inventory = False
+        self._charger_only_inventory = False
         self._gateway_router_inventory_source: tuple[object, object, bool] | None = None
         self._gateway_router_inventory_confirmed = False
         self._ambiguous_gateway_preferences: set[str] = set()
@@ -537,6 +538,31 @@ class InventoryRuntime:
         display_deadline = self.gateway_inventory_display_deadline
         assert display_deadline is not None
         return time.monotonic() >= display_deadline
+
+    def confirms_charger_only_site(self, serials: set[str]) -> bool:
+        """Check the latest inventory for display only, never for command routing."""
+        buckets = self.inventory_state._type_device_buckets
+        return (
+            self._charger_only_inventory
+            and self._gateway_inventory_observed
+            and self.gateway_inventory_empty
+            and self._gateway_inventory_verified_until is not None
+            and not self._gateway_renewal_failed
+            and not self.coordinator.endpoint_family_has_failures("inventory_topology")
+            and not self.gateway_inventory_display_expired
+            and not self.unverified_gateway_serials
+            and not self._gateway_phase_map
+            and not self.gateway_iq_energy_router_records()
+            and not self.evse_inventory_explicitly_empty
+            and not self.iter_inverter_serials()
+            and (
+                not buckets
+                or (
+                    buckets.keys() == {"iqevse"}
+                    and set(self.coordinator._inventory_evse_serials() or ()) == serials
+                )
+            )
+        )
 
     @property
     def gateway_phase_map_expired(self) -> bool:
@@ -1468,6 +1494,26 @@ class InventoryRuntime:
             if isinstance(members, list):
                 return raw_type, members
         return raw_type, None
+
+    def _dashboard_confirms_charger_only(self, payload: object) -> bool:
+        """Require an explicit empty gateway list before inactive rows are filtered."""
+        found_gateway = False
+        for bucket in self._devices_inventory_buckets(payload, strict=True):
+            raw_type, members = self._device_inventory_group(bucket)
+            kind = normalize_type_key(raw_type)
+            if members is None or (
+                "count" in bucket
+                and coerce_optional_int(bucket["count"]) != len(members)
+            ):
+                return False
+            if kind == "iqevse":
+                if not all(isinstance(row, dict) and row for row in members):
+                    return False
+                continue
+            if members:
+                return False
+            found_gateway |= kind == "envoy"
+        return found_gateway
 
     def _dashboard_confirms_empty_evse(self, payload: object) -> bool:
         found = False
@@ -2636,6 +2682,7 @@ class InventoryRuntime:
         router_inventory_changed = router_groups != self._dashboard_router_groups
         if router_inventory_changed:
             self._dashboard_router_groups = router_groups
+        self._charger_only_inventory = self._dashboard_confirms_charger_only(payload)
         self._gateway_inventory_observed |= "envoy" in grouped
         if "envoy" in grouped:
             self._gateway_renewal_failed = False

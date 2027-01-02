@@ -14,14 +14,23 @@ from custom_components.enphase_ev.binary_sensor import (
     SiteActiveSystemEventsBinarySensor,
 )
 from custom_components.enphase_ev.cloud_incident import stale_sources
-from custom_components.enphase_ev.const import OPT_DEGRADED_SERVICE_REPAIR_ISSUES
+from custom_components.enphase_ev.const import (
+    EVSE_LAST_REPORT_FALLBACK,
+    EVSE_OBSERVED_IDLE,
+    EVSE_RESTORED_POWER_UNTIL,
+    EVSE_STATUS_VALID_UNTIL,
+    OPT_DEGRADED_SERVICE_REPAIR_ISSUES,
+)
 from custom_components.enphase_ev.refresh_plan import build_followup_plan
+from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.sensor import EnphaseSiteServiceStatusSensor
 from custom_components.enphase_ev.sensor_site_energy import (
     EnphaseDirectionalBatteryEnergySensor,
 )
 
+from .random_ids import RANDOM_SERIAL, RANDOM_SERIAL_ALT
 from .test_grid_profile_restart import _activation_error
+from .test_standalone_evse_live_power import _confirm_standalone
 
 
 async def test_correlated_outage_recovery(
@@ -684,3 +693,296 @@ async def test_timestamped_inverter_power_keeps_normal_expiry(
         ]
         == stamp.isoformat()
     )
+
+
+def _confirm_charger_only_site(coord):
+    _confirm_standalone(coord)
+    coord.inventory_runtime._gateway_inventory_verified_until = time.monotonic() + 600
+    coord.inventory_runtime._charger_only_inventory = True
+    state = coord.battery_runtime.battery_state
+    state._battery_site_settings_cache_until = time.monotonic() + 600
+    state._battery_site_settings_payload = {
+        "data": {"hasEncharge": False, "hasAcb": False}
+    }
+    coord.battery_runtime.parse_battery_site_settings_payload(
+        state._battery_site_settings_payload
+    )
+
+
+def _idle_row(now):
+    return {
+        "actual_charging": False,
+        EVSE_OBSERVED_IDLE: True,
+        EVSE_STATUS_VALID_UNTIL: now + timedelta(minutes=1),
+        "last_reported_at": now,
+    }
+
+
+@pytest.fixture
+def standalone_energy(coordinator_factory):
+    """A charger-only site whose energy clock follows the last idle report."""
+    coord = coordinator_factory()
+    _confirm_charger_only_site(coord)
+    now = dt_util.utcnow()
+    row = _idle_row(now)
+
+    def stale(minutes, rows=None):
+        coord.energy._site_energy_source_timestamp = now - timedelta(minutes=minutes)
+        return "site_energy" in stale_sources(
+            coord, now, rows if rows is not None else {RANDOM_SERIAL: row}
+        )
+
+    return coord, row, stale
+
+
+def test_standalone_site_energy_follows_idle_reports(standalone_energy):
+    coord, row, stale = standalone_energy
+    assert not stale(31)
+    coord._devices_inventory_ready = True
+    coord._type_device_buckets = {
+        "iqevse": {"count": 1, "devices": [{"serial": RANDOM_SERIAL}]}
+    }
+    assert not stale(75 - 1 / 60)
+    assert stale(75)
+    # An active session reports every few minutes.
+    row["actual_charging"] = True
+    assert stale(31)
+    row["session_start"] = (dt_util.utcnow() - timedelta(minutes=29)).timestamp()
+    assert stale(59)
+    assert stale(30)
+    assert not stale(30 - 1 / 60)
+    assert stale(75)
+    row["session_start"] = (dt_util.utcnow() - timedelta(minutes=31)).timestamp()
+    assert stale(31)
+    assert not stale(29)
+    row["actual_charging"] = False
+    assert not stale(30)
+    row["actual_charging"] = None
+    assert stale(31)
+    assert "site_energy" in stale_sources(coord, dt_util.utcnow(), {})
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "gateway",
+        "extra_charger",
+        "generator",
+        "heatpump",
+        "empty_evse",
+        "failed_energy",
+        "missing_deadline",
+        "phase_map",
+        "unconfirmed_refresh",
+        "renewal_error",
+        "settings_expired",
+        "settings_failure",
+        "missing_flags",
+        "unknown_battery",
+        "controller",
+        "grid_battery",
+        "missing_serials",
+        "unknown",
+        "expired",
+        "failed",
+        "unverified",
+        "status",
+        "reload",
+        "envoy",
+        "encharge",
+        "storage_flag",
+        "acb_flag",
+        "microinverter",
+    ],
+)
+def test_site_energy_keeps_normal_limit_with_other_meters(standalone_energy, case):
+    coord, _, stale = standalone_energy
+    inventory = coord.inventory_runtime
+    assert not stale(31)
+    state = coord.battery_runtime.battery_state
+    if case == "extra_charger":
+        coord._devices_inventory_ready = True
+        coord._type_device_buckets = {
+            "iqevse": {"count": 1, "devices": [{"serial": RANDOM_SERIAL_ALT}]}
+        }
+    elif case == "empty_evse":
+        inventory._explicit_empty_evse_inventory = True
+    elif case == "failed_energy":
+        coord.energy._note_service_unavailable(TimeoutError(), transient=True)
+    elif case == "missing_deadline":
+        inventory._gateway_inventory_verified_until = None
+    elif case == "phase_map":
+        inventory._gateway_phase_map = {"GW": {}}
+    elif case == "unconfirmed_refresh":
+        inventory._charger_only_inventory = inventory._dashboard_confirms_charger_only(
+            {"result": [{"type": "iqevse", "devices": []}]}
+        )
+    elif case == "renewal_error":
+        inventory._fail_gateway_renewal()
+    elif case == "settings_expired":
+        state._battery_site_settings_cache_until = time.monotonic() - 1
+    elif case == "settings_failure":
+        coord.note_endpoint_family_failure("battery_site_settings", TimeoutError())
+    elif case == "missing_flags":
+        state._battery_site_settings_payload = {"data": {"hasAcb": False}}
+    elif case == "unknown_battery":
+        state._battery_has_acb = None
+    elif case == "controller":
+        state._battery_has_enpower = True
+    elif case == "grid_battery":
+        coord.battery_runtime.parse_grid_outage_context_payload({"has_battery": True})
+    elif case == "missing_serials":
+        coord._status_charger_data_serials = None
+    elif case == "gateway":
+        inventory._gateway_inventory_empty = False
+    elif case == "unknown":
+        inventory._gateway_inventory_observed = False
+        inventory._dashboard_inventory_observed = True
+    elif case == "expired":
+        inventory._gateway_inventory_verified_until = time.monotonic() - 1000
+    elif case == "failed":
+        inventory._gateway_inventory_verified_until = time.monotonic() - 1
+        assert not stale(31)
+        coord.note_endpoint_family_failure("inventory_topology", TimeoutError())
+    elif case == "unverified":
+        inventory._unverified_gateway_serials = {"GW"}
+    elif case == "status":
+        coord._status_charger_data_authoritative = False
+    elif case == "reload":
+        coord._reload_core_pending = True
+    elif case == "storage_flag":
+        coord.battery_runtime.battery_state._battery_has_encharge = True
+    elif case == "acb_flag":
+        coord.battery_runtime.battery_state._battery_has_acb = True
+    else:
+        coord._type_device_buckets = {case: {"count": 1, "devices": [{"name": case}]}}
+    assert not stale(30 - 1 / 60)
+    assert stale(30)
+
+
+def test_idle_energy_requires_all_current_chargers(standalone_energy):
+    coord, row, stale = standalone_energy
+    coord._status_charger_data_serials = [RANDOM_SERIAL, RANDOM_SERIAL_ALT]
+    assert stale(30)
+    second = row.copy()
+    rows = {RANDOM_SERIAL: row, RANDOM_SERIAL_ALT: second}
+    assert not stale(30, rows)
+    for key, value in (
+        ("actual_charging", True),
+        ("charging", True),
+        ("mqtt_charging", True),
+        (EVSE_OBSERVED_IDLE, None),
+        (EVSE_LAST_REPORT_FALLBACK, True),
+        (EVSE_RESTORED_POWER_UNTIL, row[EVSE_STATUS_VALID_UNTIL]),
+        (EVSE_STATUS_VALID_UNTIL, None),
+        (EVSE_STATUS_VALID_UNTIL, row["last_reported_at"]),
+        ("last_reported_at", None),
+        ("last_reported_at", row["last_reported_at"] - timedelta(minutes=75)),
+        ("last_reported_at", row["last_reported_at"] + timedelta(seconds=1)),
+    ):
+        second.clear()
+        second.update(row)
+        second[key] = value
+        assert stale(30, rows), key
+    second.clear()
+    second.update(row)
+    assert not stale(30, rows)
+    coord._status_charger_data_serials = [RANDOM_SERIAL]
+    assert stale(30, rows)
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_standalone_hourly_reports_keep_service_status_ok(
+    config_entry, coordinator_factory, monkeypatch, live
+):
+    """Replay hourly idle reports that the energy response follows minutes later."""
+    coord = coordinator_factory()
+    _confirm_charger_only_site(coord)
+    start = now = dt_util.utcnow()
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    coord.config_entry = config_entry
+    config_entry.runtime_data = EnphaseRuntimeData(coord)
+    config_entry.runtime_data.live_status._live_power_active = live
+    assert coord.live_status_runtime.live_power_active is live
+
+    def status():
+        return EnphaseSiteServiceStatusSensor(coord)
+
+    for minute in range(0, 240, 5):
+        now = start + timedelta(minutes=minute)
+        report = start + timedelta(minutes=minute // 60 * 60)
+        energy = start + timedelta(minutes=max(0, minute - 5) // 60 * 60)
+        progress = coord.energy._site_energy_source_progress(
+            energy, coord.energy.source_timestamp
+        )
+        coord.energy._record_site_energy_source(energy, progress)
+        coord.observe_cloud_incident(
+            {RANDOM_SERIAL: {**_idle_row(now), "last_reported_at": report}}
+        )
+        assert status().native_value == "ok", minute
+    # The clock stops: the real failure is still reported.
+    now = energy + timedelta(minutes=75)
+    coord.observe_cloud_incident({RANDOM_SERIAL: _idle_row(now)})
+    assert status().native_value == "degraded"
+    assert set(status().extra_state_attributes["stale_sources"]) == {"site_energy"}
+    # Failed energy requests degrade the status without waiting for the clock.
+    coord.energy._record_site_energy_source(now, "advanced")
+    coord.energy._note_service_unavailable(TimeoutError(), transient=True)
+    coord.observe_cloud_incident({RANDOM_SERIAL: _idle_row(now)})
+    assert status().native_value == "degraded"
+
+
+async def test_site_energy_uses_published_idle_evidence(coordinator_factory):
+    """Use actual coordinator rows, including a status without charging evidence."""
+    client = SimpleNamespace(
+        site_bootstrap=AsyncMock(return_value={}),
+        system_dashboard_summary=AsyncMock(return_value={}),
+        devices_inventory=AsyncMock(
+            return_value={"result": [{"type": "envoy", "devices": []}]}
+        ),
+        battery_site_settings=AsyncMock(
+            return_value={"data": {"hasEncharge": False, "hasAcb": False}}
+        ),
+        status=AsyncMock(),
+    )
+    coord = coordinator_factory(client=client)
+    coord._type_device_buckets = {}
+    coord._devices_inventory_ready = False
+    await coord.inventory_runtime._async_refresh_devices_inventory()
+    await coord._async_refresh_battery_site_settings()
+    coord.summary.async_fetch = AsyncMock(return_value=[])
+    coord.energy._async_refresh_site_energy = AsyncMock()
+    stamp = dt_util.utcnow() - timedelta(minutes=45)
+    coord.energy._record_site_energy_source(stamp, "initial")
+    for charging, stale in [(False, False), (True, True), (None, True), (False, False)]:
+        row = {"sn": RANDOM_SERIAL, "lastReportedAt": dt_util.utcnow().isoformat()}
+        if charging is not None:
+            row["charging"] = charging
+        client.status.return_value = {"evChargerData": [row]}
+        coord.data = await coord._async_update_data()
+        assert ("site_energy" in dict(coord.cloud_incident.stale)) is stale, charging
+        assert coord.energy.source_timestamp == stamp
+    assert client.status.await_count == 4
+    client.devices_inventory.assert_awaited_once()
+    client.battery_site_settings.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "bucket",
+    [
+        {"type": "envoy", "count": 1, "devices": []},
+        {"type": "envoy", "devices": [None]},
+        {"type": "iqevse", "count": 2, "devices": []},
+        {"type": "iqevse", "devices": [None]},
+        {"type": "iqevse"},
+    ],
+)
+async def test_ambiguous_inventory_ends_idle_allowance(standalone_energy, bucket):
+    coord, _, stale = standalone_energy
+    assert not stale(31)
+    coord.client.phase_map_multiple_envoy = None
+    coord.client.devices_inventory = AsyncMock(
+        return_value={"result": [{"type": "envoy", "devices": []}, bucket]}
+    )
+    await coord.inventory_runtime._async_refresh_devices_inventory(force=True)
+    assert stale(31)
