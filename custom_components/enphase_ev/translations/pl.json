@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Funkcje urządzeń",
             "data": {
-              "evse_auto_live_power": "Uruchom Live Power na początku i na końcu ładowania samochodu elektrycznego",
+              "evse_auto_live_power": "Live Power przy zmianie stanu ładowania auta",
               "schedule_sync_enabled": "Włącz obsługę harmonogramu",
               "battery_schedules_enabled": "Włącz harmonogram baterii",
               "directional_battery_energy_enabled": "Włącz pomiar energii akumulatora według kierunku",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Zarządzaj taryfami energii elektrycznej IQ Gateway. Domyślnie: Włączone.",
               "weather_enabled": "Pobiera bieżącą pogodę dla lokalizacji z Enphase i tworzy encję pogody tylko wtedy, gdy punkt końcowy jest dostępny. Domyślnie: Wyłączone.",
               "nominal_voltage": "Typowe napięcie zasilania AC używane do szacowania mocy, gdy napięcie bieżące jest niedostępne. Domyślnie: Na podstawie telemetrii ładowarki, jeśli jest dostępna; w przeciwnym razie według regionu Home Assistant, z wartością zastępczą 230 V.",
+              "evse_auto_live_power": "Automatycznie uruchamiaj Live Power po rozpoczęciu lub zakończeniu ładowania samochodu elektrycznego. Domyślnie wyłączone.",
               "schedule_sync_enabled": "Zarządzaj harmonogramami IQ EV Charger. Domyślnie: Włączone.",
               "battery_schedules_enabled": "Zarządzaj harmonogramami IQ Battery. Domyślnie: Włączone.",
               "directional_battery_energy_enabled": "Udostępnia w panelu Energia skumulowane ilości energii z sieci i paneli słonecznych do akumulatora oraz z akumulatora do domu i sieci. Domyślnie włączone.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Włącz sterowanie limitem oddawania energii",
               "grid_profile_controls_enabled": "Włącz sterowanie profilem sieci dla instalatora",
               "local_battery_control": "Lokalne sterowanie akumulatorem (eksperymentalne)",
-              "local_gateway_enabled": "Lokalny dostęp do bramy",
+              "local_gateway_enabled": "Włącz lokalny dostęp do bramy",
               "microinverter_power_enabled": "Włącz moc mikroinwerterów"
             },
             "data_description": {
               "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone.",
               "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
               "local_battery_control": "Korzysta z nieudokumentowanego API. Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem.",
-              "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy. Jeśli to możliwe, z bramy pobierane są też odczyty mocy.",
+              "local_gateway_enabled": "Automatycznie sparuj z bramą IQ Gateway, aby uzyskać dostęp do lokalnych odczytów mocy, diagnostyki urządzeń i obsługiwanych funkcji sterowania. Domyślnie wyłączone.",
               "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Włącz sterowanie limitem oddawania energii",
           "grid_profile_controls_enabled": "Włącz sterowanie profilem sieci dla instalatora",
           "local_battery_control": "Lokalne sterowanie akumulatorem (eksperymentalne)",
-          "local_gateway_enabled": "Lokalny dostęp do bramy",
+          "local_gateway_enabled": "Włącz lokalny dostęp do bramy",
           "microinverter_lifetime_energy_enabled": "Włącz energię całkowitą mikroinwerterów",
           "microinverter_power_enabled": "Włącz moc mikroinwerterów",
           "nominal_voltage": "Napięcie znamionowe ładowarki EV (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Skonfiguruj limity oddawania energii systemu. Domyślnie: Wyłączone.",
           "grid_profile_controls_enabled": "Przeglądaj i stosuj profile sieciowe. Domyślnie: Wyłączone.",
           "local_battery_control": "Korzysta z nieudokumentowanego API. Wymaga lokalnego dostępu do bramy. Tryb pozostaje po zamknięciu. Przywróć harmonogram przed wyłączeniem.",
-          "local_gateway_enabled": "Automatycznie zaufaj pierwszej pasującej bramie IQ Gateway w sieci i odczytaj limit eksportu. Wyłączenie usuwa certyfikat. Po włączeniu sterowania limitem eksportu zmiany są wysyłane bezpośrednio do bramy. Jeśli to możliwe, z bramy pobierane są też odczyty mocy.",
+          "local_gateway_enabled": "Automatycznie sparuj z bramą IQ Gateway, aby uzyskać dostęp do lokalnych odczytów mocy, diagnostyki urządzeń i obsługiwanych funkcji sterowania. Domyślnie wyłączone.",
           "microinverter_lifetime_energy_enabled": "Włącza wszystkie czujniki energii całkowitej poszczególnych mikroinwerterów. Domyślnie: Wyłączone.",
           "microinverter_power_enabled": "Włącza wszystkie czujniki mocy poszczególnych mikroinwerterów, gdy telemetria instalatora jest dostępna. Wymaga dostępu instalatora. Domyślnie: Wyłączone.",
           "nominal_voltage": "Typowe napięcie zasilania AC używane do szacowania mocy, gdy napięcie bieżące jest niedostępne. Domyślnie: Na podstawie telemetrii ładowarki, jeśli jest dostępna; w przeciwnym razie według regionu Home Assistant, z wartością zastępczą 230 V.",

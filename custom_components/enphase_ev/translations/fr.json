@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Fonctionnalités des appareils",
             "data": {
-              "evse_auto_live_power": "Démarrer Live Power au début et à la fin de la recharge du véhicule électrique",
+              "evse_auto_live_power": "Live Power aux changements de recharge du VE",
               "schedule_sync_enabled": "Activer le planificateur de chargeur EV",
               "battery_schedules_enabled": "Activer le planificateur de batterie",
               "directional_battery_energy_enabled": "Activer le suivi directionnel de l’énergie de la batterie",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Gérer les tarifs d’électricité de l’IQ Gateway. Par défaut: Activé.",
               "weather_enabled": "Récupère la météo actuelle du site depuis Enphase et crée une entité météo uniquement lorsque le point de terminaison est disponible. Par défaut: Désactivé.",
               "nominal_voltage": "Tension d’alimentation CA habituelle utilisée pour estimer la puissance lorsque la tension en direct est indisponible. Par défaut: Déterminé par la télémétrie du chargeur lorsqu’elle est disponible ; sinon selon la région de Home Assistant, avec une valeur de repli de 230 V.",
+              "evse_auto_live_power": "Démarrer automatiquement Live Power au début ou à la fin de la recharge du véhicule électrique. Désactivé par défaut.",
               "schedule_sync_enabled": "Gérer les plannings de l’IQ EV Charger. Par défaut: Activé.",
               "battery_schedules_enabled": "Gérer les programmes de l’IQ Battery. Par défaut: Activé.",
               "directional_battery_energy_enabled": "Affiche pour le tableau de bord Énergie les cumuls du réseau et des panneaux solaires vers la batterie, ainsi que de la batterie vers le logement et le réseau. Activé par défaut.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Activer les commandes de limite d’injection",
               "grid_profile_controls_enabled": "Activer les contrôles du profil réseau installateur",
               "local_battery_control": "Commande locale de la batterie (expérimentale)",
-              "local_gateway_enabled": "Accès local à la passerelle",
+              "local_gateway_enabled": "Activer l’accès local à la passerelle",
               "microinverter_power_enabled": "Activer la puissance des micro-onduleurs"
             },
             "data_description": {
               "export_limit_controls_enabled": "Configurer les limites d’injection du système. Par défaut: Désactivé.",
               "grid_profile_controls_enabled": "Parcourir et appliquer les profils réseau. Par défaut: Désactivé.",
               "local_battery_control": "Utilise une API non documentée. Nécessite un accès local à la passerelle. Le mode persiste après l’arrêt. Rétablissez le programme avant de désactiver.",
-              "local_gateway_enabled": "Faire automatiquement confiance à la première passerelle IQ Gateway correspondante du réseau et lire sa limite d’injection. La désactivation efface le certificat. Si le contrôle de la limite d’injection est activé, les modifications sont envoyées directement à la passerelle. Les mesures de puissance proviennent également de la passerelle lorsqu’elles sont disponibles.",
+              "local_gateway_enabled": "Associer automatiquement votre IQ Gateway pour accéder aux mesures de puissance locales, aux diagnostics des appareils et aux commandes prises en charge. Désactivé par défaut.",
               "microinverter_power_enabled": "Active tous les capteurs de puissance par micro-onduleur lorsque la télémétrie installateur est disponible. Nécessite un accès installateur. Par défaut: Désactivé."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Activer les commandes de limite d’injection",
           "grid_profile_controls_enabled": "Activer les contrôles du profil réseau installateur",
           "local_battery_control": "Commande locale de la batterie (expérimentale)",
-          "local_gateway_enabled": "Accès local à la passerelle",
+          "local_gateway_enabled": "Activer l’accès local à la passerelle",
           "microinverter_lifetime_energy_enabled": "Activer l’énergie totale des micro-onduleurs",
           "microinverter_power_enabled": "Activer la puissance des micro-onduleurs",
           "nominal_voltage": "Tension nominale du chargeur EV (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Configurer les limites d’injection du système. Par défaut: Désactivé.",
           "grid_profile_controls_enabled": "Parcourir et appliquer les profils réseau. Par défaut: Désactivé.",
           "local_battery_control": "Utilise une API non documentée. Nécessite un accès local à la passerelle. Le mode persiste après l’arrêt. Rétablissez le programme avant de désactiver.",
-          "local_gateway_enabled": "Faire automatiquement confiance à la première passerelle IQ Gateway correspondante du réseau et lire sa limite d’injection. La désactivation efface le certificat. Si le contrôle de la limite d’injection est activé, les modifications sont envoyées directement à la passerelle. Les mesures de puissance proviennent également de la passerelle lorsqu’elles sont disponibles.",
+          "local_gateway_enabled": "Associer automatiquement votre IQ Gateway pour accéder aux mesures de puissance locales, aux diagnostics des appareils et aux commandes prises en charge. Désactivé par défaut.",
           "microinverter_lifetime_energy_enabled": "Active tous les capteurs d’énergie totale par micro-onduleur. Par défaut: Désactivé.",
           "microinverter_power_enabled": "Active tous les capteurs de puissance par micro-onduleur lorsque la télémétrie installateur est disponible. Nécessite un accès installateur. Par défaut: Désactivé.",
           "nominal_voltage": "Tension d’alimentation CA habituelle utilisée pour estimer la puissance lorsque la tension en direct est indisponible. Par défaut: Déterminé par la télémétrie du chargeur lorsqu’elle est disponible ; sinon selon la région de Home Assistant, avec une valeur de repli de 230 V.",

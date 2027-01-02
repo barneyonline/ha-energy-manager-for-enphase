@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Seadme funktsioonid",
             "data": {
-              "evse_auto_live_power": "Käivita Live Power elektriauto laadimise alguses ja lõpus",
+              "evse_auto_live_power": "Live Power elektriauto laadimise muutumisel",
               "schedule_sync_enabled": "Luba ajakava tugi",
               "battery_schedules_enabled": "Luba aku ajastaja",
               "directional_battery_energy_enabled": "Luba aku energia näitamine suuna järgi",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "IQ Gateway elektrihindade haldamine. Vaikimisi: Lubatud.",
               "weather_enabled": "Hangib Enphase’ist asukoha praeguse ilma ja loob ilmaolemi ainult siis, kui lõpp-punkt on saadaval. Vaikimisi: Keelatud.",
               "nominal_voltage": "Tüüpiline vahelduvvoolu toitepinge võimsuse hindamiseks, kui reaalajas pinge pole saadaval. Vaikimisi: Laadija telemeetria põhjal, kui see on saadaval; muidu Home Assistanti piirkonna järgi, varuväärtusega 230 V.",
+              "evse_auto_live_power": "Käivita Live Power automaatselt elektriauto laadimise alguses ja lõpus. Vaikimisi välja lülitatud.",
               "schedule_sync_enabled": "Halda IQ EV Chargeri ajakavasid. Vaikimisi: Lubatud.",
               "battery_schedules_enabled": "Halda IQ Battery ajakavasid. Vaikimisi: Lubatud.",
               "directional_battery_energy_enabled": "Kuvab energia juhtpaneelil kogunenud energia elektrivõrgust ja päikesepaneelidest akusse ning akust koju ja elektrivõrku. Vaikimisi lubatud.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine",
               "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
               "local_battery_control": "Aku kohalik juhtimine (katseline)",
-              "local_gateway_enabled": "Kohalik juurdepääs lüüsile",
+              "local_gateway_enabled": "Luba kohalik juurdepääs lüüsile",
               "microinverter_power_enabled": "Luba mikroinverterite võimsus"
             },
             "data_description": {
               "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
               "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
               "local_battery_control": "Kasutab dokumenteerimata API-t. Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava.",
-              "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi. Võimaluse korral loetakse lüüsist ka võimsusnäite.",
+              "local_gateway_enabled": "Seo automaatselt seadmega IQ Gateway, et pääseda juurde kohalikele võimsusnäitudele, seadmete diagnostikale ja toetatud juhtfunktsioonidele. Vaikimisi välja lülitatud.",
               "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Luba ekspordipiirangu juhtimine",
           "grid_profile_controls_enabled": "Paigaldaja võrguprofiili juhtelementide lubamine",
           "local_battery_control": "Aku kohalik juhtimine (katseline)",
-          "local_gateway_enabled": "Kohalik juurdepääs lüüsile",
+          "local_gateway_enabled": "Luba kohalik juurdepääs lüüsile",
           "microinverter_lifetime_energy_enabled": "Luba mikroinverterite koguenergia",
           "microinverter_power_enabled": "Luba mikroinverterite võimsus",
           "nominal_voltage": "EV-laadija nimipinge (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Seadista süsteemi ekspordipiirangud. Vaikimisi: Keelatud.",
           "grid_profile_controls_enabled": "Sirvige ja rakendage võrguprofiile. Vaikimisi: Keelatud.",
           "local_battery_control": "Kasutab dokumenteerimata API-t. Nõuab kohalikku juurdepääsu lüüsile. Režiim jääb pärast sulgemist kehtima. Enne keelamist taasta ajakava.",
-          "local_gateway_enabled": "Usalda automaatselt esimest sobivat IQ Gateway lüüsi võrgus ja loe ekspordipiirangut. Väljalülitamisel unustatakse sertifikaat. Kui ekspordipiirangu juhtimine on lubatud, saadetakse muudatused otse lüüsi. Võimaluse korral loetakse lüüsist ka võimsusnäite.",
+          "local_gateway_enabled": "Seo automaatselt seadmega IQ Gateway, et pääseda juurde kohalikele võimsusnäitudele, seadmete diagnostikale ja toetatud juhtfunktsioonidele. Vaikimisi välja lülitatud.",
           "microinverter_lifetime_energy_enabled": "Lubab kõik iga mikroinverteri koguenergia andurid. Vaikimisi: Keelatud.",
           "microinverter_power_enabled": "Lubab kõik iga mikroinverteri võimsusandurid, kui paigaldaja telemeetria on saadaval. Nõuab paigaldaja juurdepääsu. Vaikimisi: Keelatud.",
           "nominal_voltage": "Tüüpiline vahelduvvoolu toitepinge võimsuse hindamiseks, kui reaalajas pinge pole saadaval. Vaikimisi: Laadija telemeetria põhjal, kui see on saadaval; muidu Home Assistanti piirkonna järgi, varuväärtusega 230 V.",

@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Funciones del dispositivo",
             "data": {
-              "evse_auto_live_power": "Iniciar Live Power al empezar o terminar la carga del vehículo eléctrico",
+              "evse_auto_live_power": "Live Power al cambiar la carga del vehículo",
               "schedule_sync_enabled": "Habilitar la compatibilidad con el programador",
               "battery_schedules_enabled": "Activar programador de batería",
               "directional_battery_energy_enabled": "Activar la energía de la batería por dirección",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Gestionar las tarifas eléctricas de IQ Gateway. Valor predeterminado: Activado.",
               "weather_enabled": "Obtiene el tiempo actual del sitio desde Enphase y crea una entidad meteorológica solo cuando el punto de conexión está disponible. Valor predeterminado: Desactivado.",
               "nominal_voltage": "Tensión de alimentación de CA típica para estimar la potencia cuando no hay tensión en tiempo real. Valor predeterminado: Obtenido de la telemetría del cargador cuando está disponible; de lo contrario, según la región de Home Assistant, con un valor alternativo de 230 V.",
+              "evse_auto_live_power": "Iniciar Live Power automáticamente al empezar o terminar la carga del vehículo eléctrico. Por defecto: desactivado.",
               "schedule_sync_enabled": "Gestiona los horarios del IQ EV Charger. Valor predeterminado: Activado.",
               "battery_schedules_enabled": "Gestiona los horarios de la IQ Battery. Valor predeterminado: Activado.",
               "directional_battery_energy_enabled": "Muestra para el panel de energía los totales acumulados desde la red y los paneles solares hacia la batería y desde la batería hacia el hogar y la red. Activado de forma predeterminada.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Activar controles del límite de vertido",
               "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
               "local_battery_control": "Control local de batería (experimental)",
-              "local_gateway_enabled": "Acceso local a la puerta de enlace",
+              "local_gateway_enabled": "Activar el acceso local a la puerta de enlace",
               "microinverter_power_enabled": "Activar potencia de los microinversores"
             },
             "data_description": {
               "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
               "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
               "local_battery_control": "Usa una API no documentada. Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar.",
-              "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace. Cuando estén disponibles, también se leerán los datos de potencia de la puerta de enlace.",
+              "local_gateway_enabled": "Vincular automáticamente con tu IQ Gateway para acceder a las lecturas locales de potencia, los diagnósticos de los dispositivos y los controles compatibles. Por defecto: desactivado.",
               "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Activar controles del límite de vertido",
           "grid_profile_controls_enabled": "Activar controles de perfil de red para instaladores",
           "local_battery_control": "Control local de batería (experimental)",
-          "local_gateway_enabled": "Acceso local a la puerta de enlace",
+          "local_gateway_enabled": "Activar el acceso local a la puerta de enlace",
           "microinverter_lifetime_energy_enabled": "Activar energía de por vida de los microinversores",
           "microinverter_power_enabled": "Activar potencia de los microinversores",
           "nominal_voltage": "Tensión nominal del cargador EV (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Configurar los límites de vertido del sistema. Valor predeterminado: Desactivado.",
           "grid_profile_controls_enabled": "Consulta y aplica perfiles de red. Valor predeterminado: Desactivado.",
           "local_battery_control": "Usa una API no documentada. Requiere acceso local a la puerta de enlace. El modo persiste tras el apagado. Restaura la programación antes de desactivar.",
-          "local_gateway_enabled": "Confiar automáticamente en la primera IQ Gateway coincidente de la red y leer su límite de vertido. Al desactivar la opción se olvida el certificado. Si el control del límite de vertido está activo, los cambios se envían directamente a la puerta de enlace. Cuando estén disponibles, también se leerán los datos de potencia de la puerta de enlace.",
+          "local_gateway_enabled": "Vincular automáticamente con tu IQ Gateway para acceder a las lecturas locales de potencia, los diagnósticos de los dispositivos y los controles compatibles. Por defecto: desactivado.",
           "microinverter_lifetime_energy_enabled": "Activa todos los sensores de energía de por vida de cada microinversor. Valor predeterminado: Desactivado.",
           "microinverter_power_enabled": "Activa todos los sensores de potencia de cada microinversor cuando la telemetría del instalador está disponible. Requiere acceso de instalador. Valor predeterminado: Desactivado.",
           "nominal_voltage": "Tensión de alimentación de CA típica para estimar la potencia cuando no hay tensión en tiempo real. Valor predeterminado: Obtenido de la telemetría del cargador cuando está disponible; de lo contrario, según la región de Home Assistant, con un valor alternativo de 230 V.",

@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Eszközfunkciók",
             "data": {
-              "evse_auto_live_power": "A Live Power indítása az elektromos autó töltésének kezdetén és végén",
+              "evse_auto_live_power": "Live Power az autó töltésének változásakor",
               "schedule_sync_enabled": "Ütemező támogatás engedélyezése",
               "battery_schedules_enabled": "Az akkumulátor ütemező engedélyezése",
               "directional_battery_energy_enabled": "Akkumulátor-energia megjelenítése irány szerint",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Az IQ Gateway villamosenergia-díjainak kezelése. Alapértelmezés: Bekapcsolva.",
               "weather_enabled": "Lekéri a helyszín aktuális időjárását az Enphase-től, és csak akkor hoz létre időjárás-entitást, ha a végpont elérhető. Alapértelmezés: Kikapcsolva.",
               "nominal_voltage": "A teljesítmény becsléséhez használt tipikus váltóáramú tápfeszültség, ha nincs élő feszültségadat. Alapértelmezés: A töltő telemetriájából, ha elérhető; egyébként a Home Assistant régiója alapján, 230 V tartalékértékkel.",
+              "evse_auto_live_power": "A Live Power automatikus indítása az elektromos autó töltésének kezdetén és végén. Alapértelmezés: kikapcsolva.",
               "schedule_sync_enabled": "Az IQ EV Charger ütemezéseinek kezelése. Alapértelmezés: Bekapcsolva.",
               "battery_schedules_enabled": "Az IQ Battery ütemezéseinek kezelése. Alapértelmezés: Bekapcsolva.",
               "directional_battery_energy_enabled": "Az Energia irányítópulton megjeleníti a hálózatból és a napelemekből az akkumulátorba, illetve az akkumulátorból az otthonba és a hálózatba jutó összesített energiát. Alapértelmezetten engedélyezve.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése",
               "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
               "local_battery_control": "Helyi akkumulátorvezérlés (kísérleti)",
-              "local_gateway_enabled": "Helyi hozzáférés az átjáróhoz",
+              "local_gateway_enabled": "Helyi hozzáférés engedélyezése az átjáróhoz",
               "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése"
             },
             "data_description": {
               "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
               "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
               "local_battery_control": "Nem dokumentált API-t használ. Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést.",
-              "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek. Ha elérhetők, a teljesítményadatok is az átjáróról érkeznek.",
+              "local_gateway_enabled": "Automatikus párosítás az IQ Gateway eszközzel a helyi teljesítményadatok, az eszközdiagnosztika és a támogatott vezérlési funkciók eléréséhez. Alapértelmezés: kikapcsolva.",
               "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "A betáplálási korlát vezérlésének engedélyezése",
           "grid_profile_controls_enabled": "Telepítői hálózati profilvezérlés engedélyezése",
           "local_battery_control": "Helyi akkumulátorvezérlés (kísérleti)",
-          "local_gateway_enabled": "Helyi hozzáférés az átjáróhoz",
+          "local_gateway_enabled": "Helyi hozzáférés engedélyezése az átjáróhoz",
           "microinverter_lifetime_energy_enabled": "Mikroinverterek teljes élettartam-energiájának engedélyezése",
           "microinverter_power_enabled": "Mikroinverterek teljesítményének engedélyezése",
           "nominal_voltage": "EV-töltő névleges feszültsége (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "A rendszer betáplálási korlátainak beállítása. Alapértelmezés: Kikapcsolva.",
           "grid_profile_controls_enabled": "Hálózati profilok böngészése és alkalmazása. Alapértelmezés: Kikapcsolva.",
           "local_battery_control": "Nem dokumentált API-t használ. Helyi átjáró-hozzáférés szükséges. A mód leállítás után is megmarad. Letiltás előtt állítsa vissza az ütemezést.",
-          "local_gateway_enabled": "Automatikusan megbízik a hálózat első megfelelő IQ Gateway eszközében, és kiolvassa a betáplálási korlátot. Kikapcsoláskor törli a tanúsítványt. Ha a betáplálási korlát vezérlése engedélyezett, a módosítások közvetlenül az átjáróra kerülnek. Ha elérhetők, a teljesítményadatok is az átjáróról érkeznek.",
+          "local_gateway_enabled": "Automatikus párosítás az IQ Gateway eszközzel a helyi teljesítményadatok, az eszközdiagnosztika és a támogatott vezérlési funkciók eléréséhez. Alapértelmezés: kikapcsolva.",
           "microinverter_lifetime_energy_enabled": "Engedélyezi az összes mikroinverterenkénti élettartamenergia-érzékelőt. Alapértelmezés: Kikapcsolva.",
           "microinverter_power_enabled": "Engedélyezi az összes mikroinverterenkénti teljesítményérzékelőt, ha elérhető a telepítői telemetria. Telepítői hozzáférést igényel. Alapértelmezés: Kikapcsolva.",
           "nominal_voltage": "A teljesítmény becsléséhez használt tipikus váltóáramú tápfeszültség, ha nincs élő feszültségadat. Alapértelmezés: A töltő telemetriájából, ha elérhető; egyébként a Home Assistant régiója alapján, 230 V tartalékértékkel.",
