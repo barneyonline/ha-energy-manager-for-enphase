@@ -235,7 +235,7 @@ class EnphaseBaseEntity(
         super()._handle_coordinator_update()
 
     @property
-    def device_info(self) -> DeviceInfo:
+    def device_info(self) -> DeviceInfo | None:
         d = self.data
         display_name = _normalize_evse_display_name(
             d.get("display_name")

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.enphase_ev.const import DEFAULT_CHARGE_LEVEL_SETTING, DOMAIN
@@ -854,11 +855,20 @@ async def test_native_charging_amps_is_the_only_visible_control(
             return
         entry = registry.async_get("number.garage_limit")
         assert entry.hidden_by is er.RegistryEntryHider.INTEGRATION
+        assert registry.async_get(slider).device_id is not None
+        assert entry.device_id is None
         assert not entry.disabled
         await set_amps(entry.entity_id, 12)
         coord.client.set_default_charge_level.assert_awaited_with(RANDOM_SERIAL, 12)
     finally:
         await number.async_unload_entry(hass, config_entry)
+
+
+def _register_charger_device(hass, config_entry):
+    """Register the charger for tests that bypass platform setup."""
+    return dr.async_get(hass).async_get_or_create(
+        config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, RANDOM_SERIAL)}
+    )
 
 
 @pytest.mark.asyncio
@@ -873,6 +883,7 @@ async def test_default_visibility_tracks_late_capability(
     )
     coord._devices_inventory_ready = True
     registry, default_uid = _charger_number_registry(hass, config_entry, coord)
+    device = _register_charger_device(hass, config_entry)
     original = er.RegistryEntryHider.USER if user_hidden else None
     target = registry.async_get_or_create(
         "number",
@@ -880,6 +891,7 @@ async def test_default_visibility_tracks_late_capability(
         default_uid,
         config_entry=config_entry,
         hidden_by=original,
+        device_id=device.id,
     )
     added = []
     await async_setup_entry(
@@ -896,7 +908,23 @@ async def test_default_visibility_tracks_late_capability(
             {"data": {RANDOM_SERIAL: {"evse_charge_level_gen1": gen1}}}
         )
         coord.async_update_listeners()
-        assert registry.async_get(target.entity_id).hidden_by is hidden
+        current = registry.async_get(target.entity_id)
+        assert current.hidden_by is hidden
+        assert current.device_id == (None if gen1 is False else device.id)
+        default = next(
+            item for item in added if isinstance(item, DefaultChargeLevelNumber)
+        )
+        assert (default.device_info is None) == (gen1 is False)
+    assert sum(isinstance(item, DefaultChargeLevelNumber) for item in added) == 1
+    assert default.device_info.identifiers == {(DOMAIN, RANDOM_SERIAL)}
+
+    coord.data[RANDOM_SERIAL]["default_charge_level_supported"] = False
+    coord.async_update_listeners()
+    assert registry.async_get(target.entity_id) is None
+    added.clear()
+    coord.data[RANDOM_SERIAL]["default_charge_level_supported"] = True
+    coord.async_update_listeners()
+    assert registry.async_get(target.entity_id).device_id == device.id
     assert sum(isinstance(item, DefaultChargeLevelNumber) for item in added) == 1
 
 
@@ -908,10 +936,12 @@ async def test_upgrade_preserves_only_visible_current_control(
 ):
     coord = _native_current_coordinator(coordinator_factory)
     registry, default_uid = _charger_number_registry(hass, config_entry, coord)
+    device = _register_charger_device(hass, config_entry)
     primary = registry.async_get_or_create(
         "number",
         DOMAIN,
         f"{DOMAIN}_{RANDOM_SERIAL}_amps_number",
+        device_id=device.id,
         config_entry=config_entry,
         disabled_by=er.RegistryEntryDisabler.USER if disabled else None,
         hidden_by=None if disabled else er.RegistryEntryHider.USER,
@@ -933,10 +963,13 @@ async def test_upgrade_preserves_only_visible_current_control(
         )
     assert primary.disabled is disabled
     assert primary.hidden is not disabled
-    assert not registry.async_get(default.entity_id).hidden
+    fallback = registry.async_get(default.entity_id)
+    assert not fallback.hidden
+    assert fallback.device_id == (device.id if disabled else None)
     registry.async_update_entity(primary.entity_id, disabled_by=None, hidden_by=None)
     coord.async_update_listeners()
     assert registry.async_get(default.entity_id).hidden
+    assert registry.async_get(default.entity_id).device_id is None
 
 
 @pytest.mark.asyncio
