@@ -2422,8 +2422,11 @@ If a report reaches an active session or opens one before the command
 response arrives, the matching response cannot reopen Live Power. Changing
 the automatic start option clears pending confirmations and the previous
 charging baseline. A running session keeps its deadline.
-If provider backoff, an outage
-or an unconfirmed route blocks the command, the confirmed change can still start it.
+If provider backoff, an outage or a missing route blocks Live Power, accepted
+commands still keep their order. A confirmed change or retry can start the
+session when the block clears. After a polling gap, an idle reading alone
+cannot distinguish a delayed Start from a missed Start and Stop. Keep the
+queue in order until a matching report, disconnect or expiry resolves it.
 
 The per-inverter Lifetime Energy and Power feature switches independently gate
 entity creation. Switching a feature off removes its registered entities, including

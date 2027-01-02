@@ -233,6 +233,7 @@ from .evse_runtime import (
     ChargeModeResolution,
     ChargeModeStartPreferences,
     EvseRuntime,
+    InFlightChargingCommand,
     apply_evse_settings_payload,
     charger_connector_status,
     evse_power_is_actively_charging,
@@ -7764,7 +7765,7 @@ class EnphaseCoordinator(
         raise ConfigEntryAuthFailed
 
     def observe_charging_command(
-        self, sn: str, charging: bool, *, accepted: bool
+        self, sn: str, command: InFlightChargingCommand
     ) -> None:
         """Start optional Live Power for a command accepted by Enphase."""
         entry = self.config_entry
@@ -7772,7 +7773,7 @@ class EnphaseCoordinator(
             return
         runtime = getattr(entry, "runtime_data", None)
         if isinstance(runtime, EnphaseRuntimeData) and runtime.coordinator is self:
-            runtime.observe_charging_command(sn, charging, accepted=accepted)
+            runtime.observe_charging_command(sn, command)
 
     async def async_start_charging(
         self,
