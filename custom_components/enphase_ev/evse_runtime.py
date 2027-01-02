@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as _tz
@@ -240,7 +240,7 @@ def _charging_result(
     return result
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class InFlightChargingCommand:
     """Track whether a report preceded the HTTP acknowledgement."""
 
@@ -1925,6 +1925,10 @@ class EvseRuntime:
             fallback = int(fallback_amps) if fallback_amps is not None else 32
             amps = coord.pick_start_amps(sn_str, requested_amps, fallback=fallback)
             prefs = coord._charge_mode_start_preferences(sn_str)
+            if requested_amps is not None:
+                self._in_flight_charging[sn_str] = replace(
+                    self._in_flight_charging[sn_str], requested_amps=amps
+                )
             result = await self.async_issue_start_charging(
                 sn_str,
                 amps,
@@ -2131,7 +2135,6 @@ class EvseRuntime:
             sn_str,
             result,
             level=amps if level_dispatched else None,
-            requested_amps=amps if requested_amps is not None else None,
             connector=connector,
             superseded=superseded,
             observe=expected_token is not None and expected_status_revision is None,
@@ -2266,24 +2269,42 @@ class EvseRuntime:
             finally:
                 del self._in_flight_charging[sn]
 
-    def charging_command_after(self, sn: str, observed: datetime) -> bool:
-        """Return whether the pending HTTP request follows this observation."""
+    def retire_live_power_commands(self, sn: str, observed: datetime) -> None:
+        """Ignore late responses from before this disconnection."""
         command = self._in_flight_charging.get(sn)
-        return command is not None and command.dispatched_at > observed
+        if command is not None and command.dispatched_at <= observed:
+            self._in_flight_charging[sn] = replace(command, retired=True)
 
     def record_live_power_report(
-        self, sn: str, charging: bool, *, covered: bool
+        self,
+        sn: str,
+        charging: bool,
+        observed: datetime,
+        *,
+        session_active: bool,
+        covers_retry: Callable[[int | None], bool] | None,
     ) -> None:
-        """Keep early confirmation separate from successful Live Power startup."""
+        """Only a retry at the same current can inherit prior coverage."""
         command = self._in_flight_charging.get(sn)
-        if command is not None and command.charging == charging:
-            command.reported = True
-            command.covered |= covered
+        if (
+            command is not None
+            and command.dispatched_at <= observed
+            and command.charging == charging
+        ):
+            covered = (
+                command.covered
+                or session_active
+                or (covers_retry is not None and covers_retry(command.requested_amps))
+            )
+            self._in_flight_charging[sn] = replace(
+                command, reported=True, covered=covered
+            )
 
-    def retire_live_power_commands(self, sn: str) -> None:
-        """Prevent a late response from restoring a disconnected session."""
-        if (command := self._in_flight_charging.get(sn)) is not None:
-            command.retired = True
+    def cover_reported_commands(self, session_covers: Callable[[str], bool]) -> None:
+        """Cover transitions observed before the command response and session."""
+        for serial, command in self._in_flight_charging.items():
+            if command.reported and session_covers(serial):
+                self._in_flight_charging[serial] = replace(command, covered=True)
 
     def _charging_command_active(self, sn: str) -> bool:
         lock = self._charging_command_locks.get(sn)
@@ -2302,7 +2323,6 @@ class EvseRuntime:
         *,
         superseded: bool,
         observe: bool,
-        requested_amps: int | None = None,
         level: int | None = None,
         connector: int | None = None,
     ) -> object:
@@ -2316,11 +2336,10 @@ class EvseRuntime:
         status = result.get("status") if isinstance(result, dict) else None
         if observe and status != "superseded":
             command = self._in_flight_charging[sn]
-            command.requested_amps = requested_amps
             if status == "already_charging":
-                command.noop_charging = True
+                command = replace(command, noop_charging=True)
             elif status in ("not_ready", "not_active"):
-                command.noop_charging = False
+                command = replace(command, noop_charging=False)
             if not command.retired:
                 self.coordinator.observe_charging_command(sn, command)
         return result
@@ -2338,7 +2357,9 @@ class EvseRuntime:
         # Authorization runs immediately before each actual HTTP variant.
         if (command := self._in_flight_charging.get(sn)) is not None:
             self._in_flight_charging[sn] = InFlightChargingCommand(
-                command.charging, dt_util.utcnow()
+                command.charging,
+                dt_util.utcnow(),
+                requested_amps=command.requested_amps,
             )
 
     def _native_current_blocks_restart(self, sn: str) -> bool:

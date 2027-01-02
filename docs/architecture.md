@@ -2424,7 +2424,9 @@ only for commands dispatched by the time of that observation, including
 commands still awaiting a response. Reconnecting starts a new
 session for command tracking.
 If a report reaches an active session or opens one before the command
-response arrives, the matching response cannot reopen Live Power. Changing
+response arrives, the matching response cannot reopen Live Power. This also
+applies if backoff blocked the report and a session serving that charger
+started before the response arrived. Changing
 the automatic start option clears pending confirmations and the previous
 charging baseline. A running session keeps its deadline.
 If provider backoff, an outage or a missing route blocks Live Power, accepted

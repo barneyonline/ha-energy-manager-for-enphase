@@ -458,6 +458,13 @@ async def _prepare_command_baseline(runtime, charging):
     runtime.coordinator.client.stream_live_power.reset_mock()
 
 
+def _age_commands(runtime, elapsed):
+    """Advance command age without expiring the independent status baseline."""
+    for command in runtime._commanded_charging[RANDOM_SERIAL]:
+        command.dispatched_at -= elapsed
+        command.accepted_at -= elapsed
+
+
 def _block_live_power(patch, live):
     """Simulate provider backoff until the patch context exits."""
     patch.setattr(live, "_auto_retry_at", asyncio.get_running_loop().time() + 60)
@@ -491,7 +498,7 @@ async def test_accepted_command_starts_live_power_once(
     assert runtime._charging_reports[RANDOM_SERIAL][0] is not charging
     deadline = live.live_power_ends_at
     pending = runtime._commanded_charging[RANDOM_SERIAL][-1]
-    pending.accepted_at -= timedelta(minutes=5)
+    _age_commands(runtime, timedelta(minutes=5))
     original = pending.accepted_at
     await _command(coord, charging)
     assert live.live_power_ends_at == deadline
@@ -552,7 +559,7 @@ async def test_command_restarts_ended_live_power(
     assert not live.live_power_active
     previous = runtime._commanded_charging[RANDOM_SERIAL][-1]
     sent = previous.accepted_at
-    previous.accepted_at -= marker_age
+    _age_commands(runtime, marker_age)
 
     assert await _command(coord, charging) == {"status": "ok"}
     assert live.live_power_active
@@ -566,7 +573,7 @@ async def test_confirmed_change_after_command_window(enphase_ev_command_site):
     runtime = enphase_ev_command_site
     await _command(runtime.coordinator, True)
     await runtime.live_status.async_stop()
-    runtime._commanded_charging[RANDOM_SERIAL][-1].accepted_at -= timedelta(minutes=15)
+    _age_commands(runtime, timedelta(minutes=15))
     await refresh(runtime, True, pluggedIn=True)
     assert runtime.live_status.live_power_active
 
@@ -717,23 +724,36 @@ async def test_later_confirmation_after_missing_start(enphase_ev_command_site, g
     runtime = enphase_ev_command_site
     coord = runtime.coordinator
     await _command(coord, True)
+    _age_commands(runtime, timedelta(minutes=14))
     await _command(coord, False)
     await runtime.live_status.async_stop()
     if gap:
         runtime.observe_evse_charging(None)
     # With no Start report, only expiry distinguishes an omitted Start
     # from an unchanged idle sample that precedes both confirmations.
-    runtime._commanded_charging[RANDOM_SERIAL][0].accepted_at -= timedelta(minutes=16)
+    _age_commands(runtime, timedelta(minutes=2))
     await refresh(runtime, False, pluggedIn=True)
     assert not runtime.live_status.live_power_active
     await refresh(runtime, True, pluggedIn=True)
     assert runtime.live_status.live_power_active
 
 
+def _report_charging_before_response(runtime):
+    async def start(*args, on_dispatch, **kwargs):
+        on_dispatch(True)
+        await refresh(runtime, True, pluggedIn=True)
+        return {"status": "ok"}
+
+    runtime.coordinator.client.start_charging.side_effect = start
+
+
 @pytest.mark.parametrize(
     ("charging", "status"), [(False, "not_active"), (True, "not_ready")]
 )
-async def test_noop_allows_new_start(enphase_ev_command_site, charging, status):
+@pytest.mark.parametrize("early_report", [True, False])
+async def test_noop_allows_new_start(
+    enphase_ev_command_site, charging, status, early_report
+):
     runtime = enphase_ev_command_site
     coord = runtime.coordinator
     await _command(coord, True)
@@ -743,6 +763,8 @@ async def test_noop_allows_new_start(enphase_ev_command_site, charging, status):
     await _command(coord, charging)
     assert not runtime.live_status.live_power_active
     api.return_value = {"status": "ok"}
+    if early_report:
+        _report_charging_before_response(runtime)
     await _command(coord, True)
     assert runtime.live_status.live_power_active
 
@@ -758,16 +780,17 @@ async def _overlap_commands(coord, first, status, older_command, newer_command):
         return {"status": status}
 
     first.side_effect = delayed_response
-    older = asyncio.create_task(older_command)
-    await asyncio.wait_for(entered.wait(), 5)
-    first.side_effect = None
-    token = coord.charging_command_token(RANDOM_SERIAL)
-    newer = asyncio.create_task(newer_command)
-    await asyncio.sleep(0)
-    release.set()
+    async with asyncio.TaskGroup() as tasks:
+        older = tasks.create_task(older_command())
+        await asyncio.wait_for(entered.wait(), 5)
+        first.side_effect = None
+        token = coord.charging_command_token(RANDOM_SERIAL)
+        newer = tasks.create_task(newer_command())
+        await asyncio.sleep(0)
+        release.set()
     assert coord.charging_command_token(RANDOM_SERIAL) is not token
-    assert await older == {"status": "superseded"}
-    assert await newer == {"status": "ok"}
+    assert older.result() == {"status": "superseded"}
+    assert newer.result() == {"status": "ok"}
 
 
 @pytest.mark.parametrize("charging", [True, False])
@@ -782,8 +805,8 @@ async def test_superseded_command_confirmation(
         coord,
         _command_api(coord, charging),
         status,
-        _command(coord, charging),
-        _command(coord, not charging),
+        lambda: _command(coord, charging),
+        lambda: _command(coord, not charging),
     )
     assert runtime.live_status.live_power_active
     await runtime.live_status.async_stop()
@@ -983,11 +1006,14 @@ async def test_stop_after_unreported_current_change(enphase_ev_command_site, plu
 
 
 @pytest.mark.parametrize("amps", [16, 24])
-async def test_current_adjustment_retry(enphase_ev_command_site, amps):
+@pytest.mark.parametrize("early_report", [True, False])
+async def test_current_adjustment_retry(enphase_ev_command_site, amps, early_report):
     runtime = enphase_ev_command_site
     await _prepare_command_baseline(runtime, True)
     await _command(runtime.coordinator, True, requested_amps=16)
     await LivePowerSwitch(runtime).async_turn_off()
+    if early_report:
+        _report_charging_before_response(runtime)
     await _command(runtime.coordinator, True, requested_amps=amps)
     assert runtime.live_status.live_power_active == (amps != 16)
 
@@ -1004,8 +1030,8 @@ async def test_external_stop_retires_unreported_current_change(
             coord,
             coord.client.start_charging,
             "rejected",
-            _command(coord, True, requested_amps=24),
-            _command(coord, True, requested_amps=16),
+            lambda: _command(coord, True, requested_amps=24),
+            lambda: _command(coord, True, requested_amps=16),
         )
     else:
         await _command(coord, True, requested_amps=16)
@@ -1058,13 +1084,11 @@ async def test_backoff_preserves_command_order(
         assert not live.live_power_active
     if retry:
         # The first attempt expires five seconds after this accepted retry.
-        runtime._commanded_charging[RANDOM_SERIAL][-1].accepted_at -= timedelta(
-            minutes=14, seconds=55
-        )
+        _age_commands(runtime, timedelta(minutes=14, seconds=55))
     assert await _command(coord, True) == {"status": "ok"}
     assert live.live_power_active
     await LivePowerSwitch(runtime).async_turn_off()
-    runtime._commanded_charging[RANDOM_SERIAL][-1].accepted_at -= timedelta(seconds=6)
+    _age_commands(runtime, timedelta(seconds=6))
     for charging in ([True] if retry else [True, False, True]):
         await refresh(runtime, charging, pluggedIn=True)
         assert not live.live_power_active
@@ -1280,6 +1304,25 @@ async def test_shared_session_covers_delayed_confirmation(
     assert live.live_power_active
 
 
+async def _run_standalone_session(runtime, monkeypatch, serial, *, report=False):
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            type(runtime),
+            "live_power_route",
+            lambda self: ("standalone_evse", serial),
+        )
+        patch.setattr(
+            "custom_components.enphase_ev.runtime_data.stream_standalone_evse",
+            AsyncMock(),
+        )
+        assert runtime.start_live_power(runtime.coordinator.hass)
+    if report:
+        # A repeated On after gateway rediscovery keeps the original stream.
+        assert runtime.start_live_power(runtime.coordinator.hass)
+        runtime.observe_evse_charging({RANDOM_SERIAL: (True, dt_util.utcnow())})
+    await LivePowerSwitch(runtime).async_turn_off()
+
+
 async def test_standalone_session_only_covers_selected_charger(
     enphase_ev_command_site, monkeypatch
 ):
@@ -1293,20 +1336,70 @@ async def test_standalone_session_only_covers_selected_charger(
         await coord.async_start_charging(RANDOM_SERIAL_ALT)
     assert not live.live_power_active
 
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            type(runtime),
-            "live_power_route",
-            lambda self: ("standalone_evse", RANDOM_SERIAL),
-        )
-        patch.setattr(
-            "custom_components.enphase_ev.runtime_data.stream_standalone_evse",
-            AsyncMock(),
-        )
-        assert runtime.start_live_power(coord.hass)
-        await LivePowerSwitch(runtime).async_turn_off()
+    await _run_standalone_session(runtime, monkeypatch, RANDOM_SERIAL)
 
     await _refresh_shared_gateway(runtime, True, False)
     assert not live.live_power_active
     await _refresh_shared_gateway(runtime, True, True)
     assert live.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize(
+    "source", ["manual", "other_charger", "standalone", "unrelated_standalone"]
+)
+@pytest.mark.parametrize("gap", [True, False])
+async def test_session_after_report_before_acknowledgement(
+    enphase_ev_command_site, monkeypatch, charging, source, gap
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await _refresh_shared_gateway(runtime, not charging, charging)
+    await live.async_stop()
+    coord.client.stream_live_power.reset_mock()
+
+    async def delayed_response(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            _block_live_power(patch, live)
+            if gap:
+                runtime.observe_evse_charging(None)
+            await _refresh_shared_gateway(runtime, charging, charging)
+        assert not live.live_power_active
+        if source in ("standalone", "unrelated_standalone"):
+            serial = RANDOM_SERIAL if source == "standalone" else RANDOM_SERIAL_ALT
+            await _run_standalone_session(runtime, monkeypatch, serial)
+            return {"status": "ok"}
+        if source == "manual":
+            assert runtime.start_live_power(coord.hass)
+        elif charging:
+            await coord.async_stop_charging(RANDOM_SERIAL_ALT)
+        else:
+            await coord.async_start_charging(RANDOM_SERIAL_ALT)
+        await asyncio.sleep(0)
+        assert live.live_power_active
+        await LivePowerSwitch(runtime).async_turn_off()
+        return {"status": "ok"}
+
+    _command_api(coord, charging).side_effect = delayed_response
+    assert await _command(coord, charging) == {"status": "ok"}
+    assert live.live_power_active == (source == "unrelated_standalone")
+    assert coord.client.stream_live_power.await_count == (
+        0 if source == "standalone" else 1
+    )
+
+
+@pytest.mark.parametrize("serial", [RANDOM_SERIAL, RANDOM_SERIAL_ALT])
+async def test_report_during_standalone_session(
+    enphase_ev_command_site, monkeypatch, serial
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+
+    async def delayed_response(*args, **kwargs):
+        await _run_standalone_session(runtime, monkeypatch, serial, report=True)
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = delayed_response
+    await _command(coord, True)
+    assert runtime.live_status.live_power_active == (serial != RANDOM_SERIAL)

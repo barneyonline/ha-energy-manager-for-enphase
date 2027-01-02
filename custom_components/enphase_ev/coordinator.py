@@ -7764,6 +7764,15 @@ class EnphaseCoordinator(
 
         raise ConfigEntryAuthFailed
 
+    def can_start_automatic_live_power(self) -> bool:
+        """Check cloud availability before starting an automatic session."""
+        return (
+            self.runtime_active
+            and self.cloud_incident.phase == "ok"
+            and not self.cloud_retry_delay
+            and not self._auth_block_active()
+        )
+
     def observe_charging_command(
         self, sn: str, command: InFlightChargingCommand
     ) -> None:
