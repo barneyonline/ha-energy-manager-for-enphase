@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from enum import Enum, auto
 from typing import Any, TypeVar, cast
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import UnitOfElectricCurrent, UnitOfEnergy, UnitOfRatio
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.core import HomeAssistant, callback as ha_callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -48,6 +50,12 @@ PARALLEL_UPDATES = 0
 
 _CallbackT = TypeVar("_CallbackT", bound=Callable[..., object])
 callback = cast(Callable[[_CallbackT], _CallbackT], ha_callback)
+
+
+class _DefaultChargePlacement(Enum):
+    SKIP = auto()
+    CHARGER = auto()
+    DETACHED = auto()
 
 
 def _site_has_battery(coord: EnphaseCoordinator) -> bool:
@@ -125,7 +133,7 @@ async def async_setup_entry(
     coord: EnphaseCoordinator = get_runtime_data(entry).coordinator
     ent_reg = er.async_get(hass)
     known_serials: set[str] = set()
-    added_default_charge_level_unique_ids: set[str] = set()
+    default_levels: dict[str, DefaultChargeLevelNumber] = {}
     added_site_number_unique_ids: set[str] = set()
     live_tariff_entities: dict[str, EnphaseTariffRateNumber] = {}
 
@@ -159,24 +167,26 @@ async def async_setup_entry(
     def _default_charge_level_number_unique_id(sn: str) -> str:
         return f"{DOMAIN}_{sn}_default_charge_level_number"
 
-    def _sync_default_charge_level(sn: str, unique_id: str) -> bool:
-        """Keep automation targets, but avoid a second visible native control."""
+    def _sync_default_charge_level(sn: str, unique_id: str) -> _DefaultChargePlacement:
+        """Reconcile dashboard visibility and charger device membership."""
         native = coord.evse_runtime.native_default_charge_control(sn)
         entity_id = ent_reg.async_get_entity_id("number", DOMAIN, unique_id)
         if entity_id is None:
             # Home Assistant remembers custom IDs after capability loss.
             deleted = ent_reg.deleted_entities.get(("number", DOMAIN, unique_id))
             if deleted is None or deleted.config_entry_id != entry.entry_id:
-                return not native
+                return (
+                    _DefaultChargePlacement.SKIP
+                    if native
+                    else _DefaultChargePlacement.CHARGER
+                )
             registered = ent_reg.async_get_or_create(
                 "number", DOMAIN, unique_id, config_entry=entry
             )
         else:
             registered = ent_reg.async_get(entity_id)
         if registered.config_entry_id != entry.entry_id:
-            return False
-        if registered.hidden_by is er.RegistryEntryHider.USER:
-            return True
+            return _DefaultChargePlacement.SKIP
 
         # An upgrade must not hide the only control the user left visible.
         primary_uid = _charger_number_unique_id(sn)
@@ -187,15 +197,35 @@ async def async_setup_entry(
             if primary_id
             else ent_reg.deleted_entities.get(("number", DOMAIN, primary_uid))
         )
-        primary_unavailable = primary is not None and (
-            isinstance(primary.disabled_by, er.RegistryEntryDisabler)
-            or isinstance(primary.hidden_by, er.RegistryEntryHider)
+        # A hidden primary still appears on the device page, but a disabled
+        # one does not. Preserve the dashboard fallback in both cases.
+        primary_disabled = primary is not None and isinstance(
+            primary.disabled_by, er.RegistryEntryDisabler
         )
-        hide = native and not primary_unavailable
-        hidden_by = er.RegistryEntryHider.INTEGRATION if hide else None
-        if registered.hidden_by != hidden_by:
-            ent_reg.async_update_entity(registered.entity_id, hidden_by=hidden_by)
-        return True
+        primary_hidden = primary is not None and isinstance(
+            primary.hidden_by, er.RegistryEntryHider
+        )
+        detach = native and not primary_disabled
+        hidden_by = (
+            er.RegistryEntryHider.INTEGRATION if detach and not primary_hidden else None
+        )
+        if registered.hidden_by is er.RegistryEntryHider.USER:
+            hidden_by = registered.hidden_by
+        device_id = None
+        if not detach:
+            device = dr.async_get(hass).async_get_device_by_identifier(
+                (DOMAIN, sn), entry.entry_id
+            )
+            device_id = device.id if device else registered.device_id
+        if registered.hidden_by != hidden_by or registered.device_id != device_id:
+            ent_reg.async_update_entity(
+                registered.entity_id, hidden_by=hidden_by, device_id=device_id
+            )
+        return (
+            _DefaultChargePlacement.DETACHED
+            if detach
+            else _DefaultChargePlacement.CHARGER
+        )
 
     def _site_number_entities_by_unique_id(
         retained_site_number_unique_ids: set[str],
@@ -312,19 +342,15 @@ async def async_setup_entry(
             active_charger_unique_ids.add(unique_id)
             if data.get("default_charge_level_supported") is not True:
                 continue
-            if (
-                _sync_default_charge_level(sn, unique_id)
-                and unique_id not in added_default_charge_level_unique_ids
-            ):
-                entities.append(DefaultChargeLevelNumber(coord, sn))
+            placement = _sync_default_charge_level(sn, unique_id)
+            if placement is _DefaultChargePlacement.SKIP:
+                continue
+            if unique_id not in default_levels:
+                default_levels[unique_id] = DefaultChargeLevelNumber(coord, sn)
+                entities.append(default_levels[unique_id])
+            default_levels[unique_id].placement = placement
         if entities:
             async_add_entities(entities, update_before_add=False)
-            added_default_charge_level_unique_ids.update(
-                entity.unique_id
-                for entity in entities
-                if isinstance(entity, DefaultChargeLevelNumber)
-                and isinstance(entity.unique_id, str)
-            )
         known_serials.intersection_update(current_serials)
         known_serials.update(serials)
 
@@ -350,9 +376,8 @@ async def async_setup_entry(
             }
         else:
             loaded_site_number_unique_ids = set()
-        added_default_charge_level_unique_ids.intersection_update(
-            active_charger_unique_ids
-        )
+        for stale_id in default_levels.keys() - active_charger_unique_ids:
+            del default_levels[stale_id]
         prune_managed_entities(
             ent_reg,
             entry.entry_id,
@@ -638,7 +663,17 @@ class DefaultChargeLevelNumber(EnphaseBaseEntity, NumberEntity):  # type: ignore
 
     def __init__(self, coord: EnphaseCoordinator, sn: str) -> None:
         super().__init__(coord, sn)
+        self.placement = _DefaultChargePlacement.CHARGER
         self._attr_unique_id = f"{DOMAIN}_{sn}_default_charge_level_number"
+
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        """Prevent platform registration from reattaching a compatibility entity."""
+        return (
+            None
+            if self.placement is _DefaultChargePlacement.DETACHED
+            else super().device_info
+        )
 
     @staticmethod
     def _coerce_amp(value: object) -> int | None:
