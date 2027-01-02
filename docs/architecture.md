@@ -2414,10 +2414,10 @@ a change made elsewhere. An accepted command is not a charging report. Its later
 confirmation within 15 minutes does not reopen a session that ended or was
 turned off. A successful gateway session covers pending commands for every
 charger on the site. A standalone session covers only the selected charger.
-A fresh transition to idle retires a pending current adjustment so a later
-external Start can open Live Power. Pending Start and Stop confirmations are
-tracked in order per charger. An earlier Start cannot confirm another Start after an
-intervening Stop. The same rule applies when the directions are reversed.
+A fresh idle report retires a current adjustment made while already charging,
+even after a polling gap. A Start from idle still awaits confirmation.
+Pending Start and Stop confirmations are tracked in order per charger. An
+earlier Start cannot confirm another Start after an intervening Stop. The same rule applies when the directions are reversed.
 An opposite no-op permits a retry without erasing an accepted command's
 pending confirmation. A fresh unplugged, idle report ends pending confirmations
 only for commands dispatched by the time of that observation, including

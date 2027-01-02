@@ -251,6 +251,7 @@ class InFlightChargingCommand:
     retired: bool = False
     noop_charging: bool | None = None
     requested_amps: int | None = None
+    adjusting_current: bool = False
 
 
 class _ChargingCommandSuperseded(Exception):
@@ -1927,7 +1928,9 @@ class EvseRuntime:
             prefs = coord._charge_mode_start_preferences(sn_str)
             if requested_amps is not None:
                 self._in_flight_charging[sn_str] = replace(
-                    self._in_flight_charging[sn_str], requested_amps=amps
+                    self._in_flight_charging[sn_str],
+                    requested_amps=amps,
+                    adjusting_current=data.get("actual_charging") is True,
                 )
             result = await self.async_issue_start_charging(
                 sn_str,
@@ -2282,19 +2285,27 @@ class EvseRuntime:
         observed: datetime,
         *,
         session_active: bool,
-        covers_retry: Callable[[int | None], bool] | None,
+        confirms_stop: bool,
+        covers_retry: Callable[[InFlightChargingCommand], bool] | None,
     ) -> None:
         """Only a retry at the same current can inherit prior coverage."""
         command = self._in_flight_charging.get(sn)
-        if (
-            command is not None
-            and command.dispatched_at <= observed
-            and command.charging == charging
-        ):
+        if command is None:
+            return
+        if command.adjusting_current and confirms_stop:
+            # A prior Stop just completed. This request starts a new session,
+            # even if the previous status still showed charging at dispatch.
+            self._in_flight_charging[sn] = replace(command, adjusting_current=False)
+            return
+        # A delayed Stop reading can establish the previous state, but it
+        # cannot count as a report for a newer request.
+        if command.dispatched_at > observed:
+            return
+        if command.charging == charging or command.adjusting_current:
             covered = (
                 command.covered
                 or session_active
-                or (covers_retry is not None and covers_retry(command.requested_amps))
+                or (covers_retry is not None and covers_retry(command))
             )
             self._in_flight_charging[sn] = replace(
                 command, reported=True, covered=covered
@@ -2360,6 +2371,7 @@ class EvseRuntime:
                 command.charging,
                 dt_util.utcnow(),
                 requested_amps=command.requested_amps,
+                adjusting_current=command.adjusting_current,
             )
 
     def _native_current_blocks_restart(self, sn: str) -> bool:

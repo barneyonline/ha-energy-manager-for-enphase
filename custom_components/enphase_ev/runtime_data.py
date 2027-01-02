@@ -51,13 +51,15 @@ class _PendingChargingCommand:
     covered: bool = False
     allow_retry: bool = False
     requested_amps: int | None = None
+    adjusting_current: bool = False
 
-    def covers_retry(self, requested_amps: int | None) -> bool:
+    def covers_retry(self, command: InFlightChargingCommand) -> bool:
         """A no-op permits a new session without erasing the old report."""
         return (
             self.covered
+            and self.charging == command.charging
             and not self.allow_retry
-            and self.requested_amps == requested_amps
+            and self.requested_amps == command.requested_amps
         )
 
 
@@ -301,18 +303,20 @@ class EnphaseRuntimeData:
             later = [cmd for cmd in pending if cmd.dispatched_at > observed]
             if later:
                 del pending[-len(later) :]
-            # A current change may keep the previous state until the next
-            # command. Only a transition proves we can skip that old state.
+            # Idle ends a known current adjustment even after a poll gap.
+            # A Start from idle still needs its own matching report.
             transitioned = (
                 prior is not None and prior[1] > cutoff and prior[0] != charging
             )
+            skipped = None
             if (
-                transitioned
-                and pending
+                pending
                 and pending[0].charging != charging
-                and (len(pending) > 1 or pending[0].requested_amps is not None)
+                and (
+                    pending[0].adjusting_current or (transitioned and len(pending) > 1)
+                )
             ):
-                pending.pop(0)
+                skipped = pending.pop(0)
             match = None
             if pending and pending[0].charging == charging:
                 match = pending.pop(0)
@@ -335,12 +339,18 @@ class EnphaseRuntimeData:
             if transitioned and not already_covered:
                 changed = True
             if not pending or (match is None and transitioned):
+                previous_command = match or skipped
                 coord.evse_runtime.record_live_power_report(
                     serial,
                     charging,
                     observed,
                     session_active=self._session_covers(serial),
-                    covers_retry=match.covers_retry if match is not None else None,
+                    confirms_stop=not charging and match is not None,
+                    covers_retry=(
+                        previous_command.covers_retry
+                        if previous_command is not None
+                        else None
+                    ),
                 )
         if changed:
             self._start_automatic_live_power(charger_data=charger_data)
@@ -378,8 +388,13 @@ class EnphaseRuntimeData:
             if not command.covered:
                 self._start_automatic_live_power()
             return
+        # A revised current cannot turn a pending restart into an adjustment
+        # just because the preceding Stop was confirmed during this request.
+        adjusting_current = command.adjusting_current and (
+            not pending or pending[-1].adjusting_current
+        )
         if pending and pending[-1].charging == command.charging:
-            if pending[-1].covers_retry(command.requested_amps):
+            if pending[-1].covers_retry(command):
                 # Keep the original session window, but a snapshot before
                 # this retry cannot retire the newly dispatched request.
                 pending[-1].dispatched_at = command.dispatched_at
@@ -392,6 +407,7 @@ class EnphaseRuntimeData:
                 command.dispatched_at,
                 now,
                 requested_amps=command.requested_amps,
+                adjusting_current=adjusting_current,
             )
         )
         self._commanded_charging[serial] = pending

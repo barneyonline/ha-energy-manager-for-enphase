@@ -1,6 +1,7 @@
 """Automatic Live Power from accepted commands and fresh EVSE transitions."""
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import ANY, AsyncMock, Mock
 
@@ -520,7 +521,7 @@ async def test_command_confirmation_restores_baseline(enphase_ev_command_site, s
     await _command(coord, True)
     await live.async_stop()
 
-    pending = runtime._commanded_charging[RANDOM_SERIAL][-1]
+    pending = replace(runtime._commanded_charging[RANDOM_SERIAL][-1])
     runtime.observe_evse_charging(None)
     assert runtime._commanded_charging[RANDOM_SERIAL][-1] == pending
     stale = datetime.now(timezone.utc) - timedelta(days=1)
@@ -1019,8 +1020,9 @@ async def test_current_adjustment_retry(enphase_ev_command_site, amps, early_rep
 
 
 @pytest.mark.parametrize("overlap", [True, False])
+@pytest.mark.parametrize("gap", [True, False])
 async def test_external_stop_retires_unreported_current_change(
-    enphase_ev_command_site, overlap
+    enphase_ev_command_site, overlap, gap
 ):
     runtime = enphase_ev_command_site
     coord = runtime.coordinator
@@ -1037,11 +1039,88 @@ async def test_external_stop_retires_unreported_current_change(
         await _command(coord, True, requested_amps=16)
     assert runtime.live_status.live_power_active
     await LivePowerSwitch(runtime).async_turn_off()
+    if gap:
+        runtime.observe_evse_charging(None)
     await refresh(runtime, False, pluggedIn=True)
-    assert runtime.live_status.live_power_active
+    assert runtime.live_status.live_power_active == (not gap)
     await LivePowerSwitch(runtime).async_turn_off()
     await refresh(runtime, True, pluggedIn=True)
     assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("gap", [False, True])
+@pytest.mark.parametrize("prior_amps", [None, 16, 24])
+async def test_idle_before_adjustment_response(
+    enphase_ev_command_site, gap, prior_amps
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, True)
+
+    if prior_amps is not None:
+        await _command(coord, True, requested_amps=prior_amps)
+        await LivePowerSwitch(runtime).async_turn_off()
+
+    async def adjust(*args, on_dispatch, **kwargs):
+        on_dispatch(True)
+        if gap:
+            runtime.observe_evse_charging(None)
+        await refresh(runtime, False, pluggedIn=True)
+        assert runtime.live_status.live_power_active == (not gap)
+        await LivePowerSwitch(runtime).async_turn_off()
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = adjust
+    await _command(coord, True, requested_amps=16)
+    assert runtime.live_status.live_power_active == (gap and prior_amps != 16)
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("idle_before_ack", ["captured_earlier", "once", "twice"])
+@pytest.mark.parametrize("queued_start", [False, True])
+async def test_explicit_start_after_stop_confirmation(
+    enphase_ev_command_site, idle_before_ack, queued_start
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, True)
+    await _command(coord, False)
+    if queued_start:
+        await _command(coord, True, requested_amps=24)
+    await LivePowerSwitch(runtime).async_turn_off()
+
+    captured = dt_util.utcnow()
+
+    async def restart(*args, on_dispatch, **kwargs):
+        on_dispatch(True)
+        if idle_before_ack == "captured_earlier":
+            runtime.observe_evse_charging({RANDOM_SERIAL: (False, captured)})
+        else:
+            await refresh(runtime, False, pluggedIn=True)
+            if idle_before_ack == "twice":
+                await refresh(runtime, False, pluggedIn=True)
+        assert not runtime.live_status.live_power_active
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = restart
+    await _command(coord, True, requested_amps=16)
+    assert runtime.live_status.live_power_active
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, False, pluggedIn=True)
+    await refresh(runtime, True, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
+
+
+async def test_explicit_start_from_idle_survives_poll_gap(enphase_ev_command_site):
+    runtime = enphase_ev_command_site
+    await _command(runtime.coordinator, True, requested_amps=16)
+    await LivePowerSwitch(runtime).async_turn_off()
+    runtime.observe_evse_charging(None)
+    await refresh(runtime, False, pluggedIn=True)
+    await refresh(runtime, True, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
 
 
 @pytest.mark.parametrize("gap", ["missing", "expired", "none"])
