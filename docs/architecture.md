@@ -2350,6 +2350,17 @@ expires, only a still-valid polling estimate can replace it. A confirmed idle
 charger can report zero watts. During charging, a baseline alone or an expired
 estimate leaves the power sensor unavailable. The meter baseline is retained.
 
+During gateway Live Power, the 90-second refresh window starts when the
+integration begins setting up the charger subscription. A positive charger
+publication can trigger a fresh MeterValues request after 18 seconds
+of silence, before the 25-second display deadline. Only subscribed chargers
+already eligible for MeterValues participate. A zero reading disarms the
+request. A request alone never refreshes the sample, and a further request
+requires another positive publication. Scheduled one-shot reads keep their
+single request. A timeout on one charger leaves other live chargers eligible.
+A shorter charger lease bounds the refresh window. Closing the socket cancels
+the pending work.
+
 For a positive reporting interval up to 600 seconds, the polling estimate's
 lifetime is the reporting interval plus the configured fast poll period and
 15 seconds, capped at 600 seconds. The clock starts at the earlier of the
@@ -2503,8 +2514,14 @@ observed by the running monitor today in `observed_peak_w` and
 observed peaks. Individual maxima can occur at different times.
 
 The `status` field distinguishes `reporting`, `missing`, `stale` (over 16
-minutes or from a previous site day) and `not_reporting`. A missing counter or communication report
-prevents totals and comparisons for the affected array. An incomplete PCU
+minutes or from a previous site day) and `not_reporting`. Missing counters prevent
+totals and comparisons for the affected array. If the inventory endpoint
+times out, the monitor waits five minutes before retrying inventory while
+continuing the other reads each minute. Fresh same-day panel counters can
+still supply energy totals and electrical readings with the panel status
+`communication_unknown`. These readings cannot confirm connectivity, drive
+comparisons or qualify a day for persistent low yield. A successful inventory
+read restores the usual checks. An incomplete PCU
 inventory can still verify individual panel counters. Local power and
 connectivity retain their existing inventory rules. Only complete arrays of three or
 more panels with a positive weekly median show

@@ -3803,6 +3803,36 @@ async def test_local_inverter_monitor(
     )
     assert display.local_inverters.energy.rows["A"].today == 500
     assert not display.local_inverters.energy.weekly_peaks
+    # A hung inventory must not hide the independently sampled counters.
+    energy = json.dumps({"1": panel_device("A", stamp)})
+    publications = []
+    remove = display.subscribe_local_inverters(
+        lambda: publications.append(
+            display.local_inverters.panel_display(("A",)).attributes
+        )
+    )
+    http.side_effect = [response(power), TimeoutError(), response(energy)]
+    await clock.advance()
+    remove()
+    assert len(publications) == 2
+    assert all(item["today_wh"] == 500 for item in publications)
+    assert all(
+        item["panels"]["A"]["status"] == "communication_unknown"
+        for item in publications
+    )
+    for _ in range(2):
+        sample = display.local_inverters
+        assert not sample.complete_reports
+        details = sample.panel_display(("A",)).attributes
+        assert details["today_wh"] == 500
+        assert details["panels"]["A"]["status"] == "communication_unknown"
+        http.side_effect = [response(power), response(energy)]
+        await clock.advance()
+    freezer.tick(301)
+    http.side_effect = [response(power), response(inventory), response(energy)]
+    await clock.advance()
+    recovered = display.local_inverters.panel_display(("A",)).attributes
+    assert recovered["panels"]["A"]["status"] == "reporting"
     gateway.detach_cloud()
     http.side_effect = [response(power), response(status=429)]
     assert 598 <= await clock.advance() <= 600

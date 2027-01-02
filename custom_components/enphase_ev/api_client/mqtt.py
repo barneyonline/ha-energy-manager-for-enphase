@@ -121,7 +121,7 @@ class _ChargerMqttRead:
     accepted: dict[bytes, str] = field(default_factory=dict)
     outstanding: set[str] = field(default_factory=set)
 
-    def acknowledge(self, payload: bytes) -> None:
+    def acknowledge(self, payload: bytes, *, first_frame_only: bool) -> None:
         topics = self.pending.pop(int.from_bytes(payload[:2], "big"), None)
         if topics is not None and len(payload) == 2 + len(topics):
             granted = {
@@ -137,8 +137,13 @@ class _ChargerMqttRead:
         if set_window_needed is not None and (self.accepted or not self.pending):
             set_window_needed(bool(self.accepted))
         request_readings = self.subscription.request_readings
-        if not self.pending and self.outstanding and request_readings is not None:
-            task = asyncio.create_task(request_readings(self.outstanding.copy()))
+        # A live topic can publish while later subscription batches are
+        # awaiting acknowledgement. Keep monitoring it through warmup.
+        targets = (
+            self.outstanding.copy() if first_frame_only else set(self.accepted.values())
+        )
+        if not self.pending and targets and request_readings is not None:
+            task = asyncio.create_task(request_readings(targets))
             self.cleanup.push_async_callback(_stop_live_meter_request, task)
 
     def receive(self, payload: bytes, *, first_frame_only: bool) -> None:
@@ -329,7 +334,7 @@ class MqttStreamSurface:
             for header, payload in self._mqtt_packets(buffer):
                 # Only fresh, unretained QoS 0 publishes on the subscribed topic.
                 if header == 0x90 and charger_read is not None and charger_read.pending:
-                    charger_read.acknowledge(payload)
+                    charger_read.acknowledge(payload, first_frame_only=first_frame_only)
                 elif header == 0x30 and payload.startswith(topic_field):
                     if skip_site is not None and skip_site():
                         continue

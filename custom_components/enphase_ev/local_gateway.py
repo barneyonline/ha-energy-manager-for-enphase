@@ -767,7 +767,7 @@ class LocalGateway:
         authorize: Callable[[], None],
         *,
         resource: _OptionalResource,
-        on_failure: Callable[[], None] | None = None,
+        on_failure: Callable[[Exception], None] | None = None,
     ) -> AsyncIterator[Callable[[str], Awaitable[object]]]:
         """Share the pinned transport and validate identity around every sample."""
         rejection: surface.GatewayResponse | None = None
@@ -789,9 +789,9 @@ class LocalGateway:
                 gateway = surface.PinnedGateway(session, pin, check)
                 yield lambda path: gateway.read_json(path, owner.token, authorize)
             authorize()
-        except (OSError, aiohttp.ClientError, ValueError):
+        except (OSError, aiohttp.ClientError, ValueError) as err:
             if on_failure is not None:
-                on_failure()
+                on_failure(err)
             raise
         finally:
             # Release the response and withdraw failed readings before storage I/O.
@@ -960,6 +960,7 @@ class LocalGateway:
     ) -> None:
         """Read each document independently, outside the site meter deadline."""
         history = local_panel_energy.PanelHistory()
+        inventory_retry_at = 0.0
         while roster := self._inverter_roster(coord, scope):
             started = asyncio.get_running_loop().time()
             owner = self._owner
@@ -978,7 +979,12 @@ class LocalGateway:
                 path: str,
                 parse: Callable[[object, frozenset[str]], dict[str, T]],
             ) -> dict[str, T] | None:
-                def withdraw() -> None:
+                def withdraw(error: Exception) -> None:
+                    nonlocal inventory_retry_at
+                    if resource == "inverter_inventory" and isinstance(
+                        error, TimeoutError
+                    ):
+                        inventory_retry_at = time.monotonic() + 300
                     previous = display.local_inverters
                     if (
                         previous is None
@@ -990,9 +996,15 @@ class LocalGateway:
                             return
                         remaining = replace(previous, power={})
                     elif resource == "inverter_inventory":
-                        if not previous.reports:
+                        timed_out = bool(inventory_retry_at)
+                        if (
+                            not previous.reports
+                            and previous.inventory_timed_out == timed_out
+                        ):
                             return
-                        remaining = replace(previous, reports={})
+                        remaining = replace(
+                            previous, reports={}, inventory_timed_out=timed_out
+                        )
                     else:
                         if previous.energy is None:
                             return
@@ -1039,8 +1051,8 @@ class LocalGateway:
                             )
                 try:
                     return parse(payload, roster)
-                except ValueError:
-                    withdraw()
+                except ValueError as err:
+                    withdraw(err)
                     return None
 
             power = (
@@ -1051,14 +1063,17 @@ class LocalGateway:
                 )
                 or {}
             )
-            reports = (
-                await fetch(
-                    "inverter_inventory",
-                    local_inverters.INVENTORY_PATH,
-                    local_inverters.parse_reports,
+            reports = {}
+            if time.monotonic() >= inventory_retry_at:
+                inventory_retry_at = 0.0
+                reports = (
+                    await fetch(
+                        "inverter_inventory",
+                        local_inverters.INVENTORY_PATH,
+                        local_inverters.parse_reports,
+                    )
+                    or {}
                 )
-                or {}
-            )
             counters = await fetch(
                 "inverter_energy",
                 local_panel_energy.PATH,
@@ -1092,6 +1107,7 @@ class LocalGateway:
                         scope.serial,
                         roster,
                         energy=observation if counters is not None else None,
+                        inventory_timed_out=bool(inventory_retry_at),
                         zone=zone,
                     )
                     if power or reports or counters is not None
@@ -1147,7 +1163,7 @@ class LocalGateway:
                     owner,
                     authorize,
                     resource="grid",
-                    on_failure=display.clear_local_relay,
+                    on_failure=lambda _: display.clear_local_relay(),
                 ) as read:
                     payload = await read("/ivp/ensemble/relay")
                     reading = LocalRelay.from_payload(scope.serial, payload)
@@ -1400,7 +1416,7 @@ class LocalGateway:
                     owner,
                     authorize,
                     resource="power",
-                    on_failure=withdraw_power,
+                    on_failure=lambda _: withdraw_power(),
                 ) as read:
                     previous_meters = reader.meters
                     meter_fault: MeterFault | None = None

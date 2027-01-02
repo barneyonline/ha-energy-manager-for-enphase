@@ -128,6 +128,7 @@ class LocalInverters:
     complete_reports: Mapping[str, PanelReport] = field(init=False, repr=False)
     energy: PanelObservation | None = field(default=None, repr=False)
     zone: tzinfo | None = None
+    inventory_timed_out: bool = False
     _panel_cache: dict[tuple[str, ...], PanelDisplay] = field(
         default_factory=dict, init=False, compare=False, repr=False
     )
@@ -200,7 +201,7 @@ class LocalInverters:
         )
 
     def panel_display(self, members: tuple[str, ...]) -> PanelDisplay:
-        """Publish complete array totals only for fresh, communicating panels."""
+        """Keep measured counters separate from communication evidence."""
         if self.energy is None or self.zone is None or not members:
             return PanelDisplay(None, {})
         now = dt_util.utcnow()
@@ -222,16 +223,24 @@ class LocalInverters:
                 return PanelDisplay(None, {})
             row = self.energy.rows.get(serial)
             report = self.reports.get(serial)
-            if row is None or report is None:
+            if row is None or (report is None and not self.inventory_timed_out):
                 panels[serial] = {"status": "missing"}
+                continue
+            if report is None:
+                status = "communication_unknown"
+                stamp = row.sampled if row.current(now, self.zone) else None
             elif not report.communicating:
                 panels[serial] = {"status": "not_reporting"}
-            elif (verified := row.verified_at(report, now, self.zone)) is None:
-                panels[serial] = {"status": "stale"}
+                continue
             else:
-                until = min(until, verified + MAX_AGE + timedelta(microseconds=1))
-                rows[serial] = row
-                panels[serial] = {"status": "reporting", **row.attributes()}
+                status = "reporting"
+                stamp = row.verified_at(report, now, self.zone)
+            if stamp is None:
+                panels[serial] = {"status": "stale"}
+                continue
+            until = min(until, stamp + MAX_AGE + timedelta(microseconds=1))
+            rows[serial] = row
+            panels[serial] = {"status": status, **row.attributes()}
         result: dict[str, Any] = {"panels": panels, "source": "local_gateway"}
         if len(rows) == len(members):
             result.update(
@@ -239,8 +248,9 @@ class LocalInverters:
                 yesterday_wh=math.fsum(row.yesterday for row in rows.values()),
                 previous_7_days_wh=math.fsum(row.week for row in rows.values()),
             )
-            add_yield_comparisons(rows, panels, self.energy.weekly_peaks)
-            add_electrical_comparisons(rows, panels)
+            if not self.inventory_timed_out:
+                add_yield_comparisons(rows, panels, self.energy.weekly_peaks)
+                add_electrical_comparisons(rows, panels)
         display = PanelDisplay(until if rows else None, result)
         self._panel_cache[members] = display
         return display

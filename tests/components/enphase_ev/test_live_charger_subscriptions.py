@@ -20,8 +20,8 @@ from .test_live_status import (
 )
 
 
-def _charger_reading(serial):
-    return mqtt._decode_live_charger_power(serial, _charger_payload(serial, 7000))
+def _charger_reading(serial, watts=7000):
+    return mqtt._decode_live_charger_power(serial, _charger_payload(serial, watts))
 
 
 def _lease(topics, duration=900):
@@ -134,6 +134,7 @@ async def test_on_demand_session_refreshes_a_lease_that_ends_first():
             True,
         ),
         (OSError(), False, False),
+        (TimeoutError(), False, False),
     ],
 )
 async def test_meter_request_isolates_charger_errors_and_honors_shared_retry(
@@ -395,3 +396,186 @@ async def test_combined_cooldown_requires_a_successful_site_only_fallback(
         assert sample.site is expected_site
         assert sample.chargers == expected_chargers
     assert combined_attempts == 3
+
+
+async def test_live_early_publication_before_final_suback_keeps_followup(
+    monkeypatch, advance_enphase_loop_time
+):
+    """A reading received during subscription still needs a live refresh."""
+    monkeypatch.setattr(mqtt, "_MQTT_MAX_SUBSCRIPTIONS", 1)
+    client = make_client()
+    serials = (RANDOM_SERIAL, generate_serial())
+    topics = [f"v1/evse/prod/live-stream/{sn}" for sn in serials]
+    client.site_livestream_authorizer = AsyncMock(return_value=_authorizer())
+    client.start_live_stream = AsyncMock(return_value=_lease(topics))
+    triggered = asyncio.Event()
+    client.trigger_message = AsyncMock(
+        side_effect=lambda *args, **kwargs: triggered.set()
+    )
+
+    class Socket(_WebSocket):
+        async def receive(self, *, timeout):
+            message = await super().receive(timeout=timeout)
+            if message.type == aiohttp.WSMsgType.CLOSE:
+                await asyncio.sleep(0)
+                assert not triggered.is_set()
+                advance_enphase_loop_time(18)
+                await asyncio.wait_for(triggered.wait(), 1)
+            return message
+
+    ws = Socket(
+        b"\x20\x02\x00\x00",
+        b"\x90\x03\x00\x01\x00",
+        client._mqtt_packet(
+            0x30, client._mqtt_string("v1/live-stream/example") + _group(3, _meters())
+        ),
+        b"\x90\x03\x00\x02\x00",
+        client._mqtt_packet(
+            0x30, client._mqtt_string(topics[0]) + _charger_payload(serials[0], 3800)
+        ),
+        b"\x90\x03\x00\x03\x80",
+        aiohttp.WSMsgType.CLOSE,
+    )
+    client._s.ws_connect = Mock(return_value=ws)
+    received = Mock()
+    await client.stream_live_power(
+        RANDOM_SERIAL,
+        Mock(),
+        Mock(),
+        Mock(),
+        charger_serials=serials,
+        meter_requests=frozenset(serials),
+        receive_charger=received,
+    )
+    client.trigger_message.assert_awaited_once_with(
+        serials[0], "MeterValues", allow_reauth=False
+    )
+    assert received.call_count == 1
+    assert ws.closed
+
+
+@pytest.fixture
+async def run_meter_requests(monkeypatch):
+    async def run(serials, respond, *, duration=300, on_wait=None):
+        client = make_client()
+        client.start_live_stream = AsyncMock(
+            return_value=_lease(
+                [f"v1/evse/prod/live-stream/{sn}" for sn in serials], duration=duration
+            )
+        )
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        elapsed = 0.0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        monkeypatch.setattr(loop, "time", lambda: started + elapsed)
+        subscription = await dashboard_surface._live_charger_subscription(
+            client, serials, frozenset(serials), Mock(), requested_until=started + 300
+        )
+        sent = []
+
+        async def wait(delay):
+            advance(delay)
+            if on_wait:
+                on_wait(subscription.receive, client._live_status_sessions, advance)
+
+        async def trigger(sn, message, *, allow_reauth):
+            assert (message, allow_reauth) == ("MeterValues", False)
+            sent.append((sn, elapsed))
+            respond(sn, len(sent), subscription.receive)
+
+        client.trigger_message = AsyncMock(side_effect=trigger)
+        monkeypatch.setattr(asyncio, "sleep", wait)
+        await subscription.request_readings({*serials, "unrelated"})
+        return sent
+
+    return run
+
+
+@pytest.mark.parametrize("slow_index", [0, 1])
+async def test_live_timeout_preserves_other_charger_until_lease_expiry(
+    slow_index, run_meter_requests
+):
+    serials = tuple(sorted((RANDOM_SERIAL, generate_serial())))
+    slow, healthy = serials[slow_index], serials[1 - slow_index]
+
+    def respond(sn, count, receive):
+        if sn == slow:
+            raise TimeoutError
+        receive(_charger_reading(sn))
+
+    sent = await run_meter_requests(serials, respond, duration=30)
+    assert sent == [(sn, 0) for sn in serials] + [(healthy, 18)]
+
+
+@pytest.mark.parametrize("intervening_watts", [0, 2200])
+async def test_live_meter_rechecks_each_charger_before_followup(
+    intervening_watts, run_meter_requests
+):
+    first, second = sorted((RANDOM_SERIAL, generate_serial()))
+
+    def respond(sn, count, receive):
+        if count <= 2:
+            receive(_charger_reading(sn))
+        elif sn == first:
+            receive(_charger_reading(second, intervening_watts))
+
+    sent = await run_meter_requests((first, second), respond)
+    expected = [(first, 0), (second, 0), (first, 18)]
+    if intervening_watts:
+        expected.append((second, 36))
+    assert sent == expected
+
+
+@pytest.mark.parametrize(
+    ("responses", "during_wait", "expected"),
+    [
+        pytest.param([3800], None, [0, 18], id="quiet"),
+        pytest.param([], "delayed", [0, 38], id="late-first-reading"),
+        pytest.param(
+            [3800, _mqtt_response_error(429, "60")], None, [0, 18], id="limited"
+        ),
+        pytest.param([TimeoutError()], None, [0], id="timeout"),
+        pytest.param([3800], "zero", [0], id="zero"),
+        pytest.param([3800], "streaming", [0], id="streaming"),
+        pytest.param([3800], "retry", [0], id="retry"),
+        pytest.param([3800], "stop", [0], id="stop"),
+        pytest.param([3800], "late", [0], id="late-wakeup"),
+        pytest.param([_mqtt_response_error(409, None)], None, [0], id="rejected"),
+        pytest.param([3800] * 5, None, [0, 18, 36, 54, 72], id="renew"),
+    ],
+)
+async def test_live_charger_warmup_requests_only_fresh_meter_evidence(
+    responses, during_wait, expected, run_meter_requests
+):
+    replies = iter(responses)
+
+    def respond(sn, count, receive):
+        response = next(replies, None)
+        if isinstance(response, Exception):
+            raise response
+        if response is not None:
+            receive(_charger_reading(sn, response))
+
+    def on_wait(receive, sessions, advance):
+        nonlocal during_wait
+        if during_wait == "delayed":
+            during_wait = None
+            advance(2)
+            receive(_charger_reading(RANDOM_SERIAL))
+        elif during_wait == "streaming":
+            receive(_charger_reading(RANDOM_SERIAL))
+        elif during_wait == "zero":
+            receive(_charger_reading(RANDOM_SERIAL, 0))
+        elif during_wait == "retry":
+            sessions.charger_retry_at = asyncio.get_running_loop().time() + 60
+        elif during_wait == "stop":
+            sessions.invalidate_charger_lease()
+        elif during_wait == "late":
+            advance(100)
+
+    sent = await run_meter_requests((RANDOM_SERIAL,), respond, on_wait=on_wait)
+    assert sent == [(RANDOM_SERIAL, seconds) for seconds in expected]

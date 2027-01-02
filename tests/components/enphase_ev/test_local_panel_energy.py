@@ -130,6 +130,19 @@ def test_complete_array_comparisons(monkeypatch):
             .attributes["panels"]["A"]
         )
 
+    timeout = replace(sample, reports={}, inventory_timed_out=True)
+    details = timeout.panel_display(members)
+    assert details.attributes["today_wh"] == 1500
+    assert details.deadline == now + timedelta(minutes=16, microseconds=1)
+    assert details.attributes["panels"]["A"] == {
+        "status": "communication_unknown",
+        **readings["A"].attributes(),
+    }
+    now += timedelta(minutes=17)
+    expired = timeout.panel_display(members).attributes
+    assert "today_wh" not in expired
+    assert expired["panels"]["A"] == {"status": "stale"}
+    now -= timedelta(minutes=17)
     assert panel()["previous_7_days_deviation_pct"] == -25
     assert panel()["persistent_low_yield"]
     assert not panel(weekly_peaks={"A": 280, "B": 280, "C": 285})[
