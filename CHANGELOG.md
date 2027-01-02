@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v6.2.1 - 2027-01-02
+
+### Before you update
+
+- Review automations that use **Charge Battery From Grid** with experimental local battery control enabled. The switch now starts or releases an immediate charging override. Supported gateways can offer manual battery modes without an IQ System Controller. Grid charging still requires permission from Enphase and the gateway. (#1252)
+
+### 🔧 Improvements
+
+- Use **Charging Amps** for both the next session and active charging on supported chargers. Existing automations can still target the hidden default control by entity ID. (#1244)
+- Start with [tested IQ EV Charger automation examples](https://github.com/barneyonline/ha-energy-manager-for-enphase/blob/v6.2.1/docs/ev-charger-automations.md) for scheduled charging and service alerts. Thanks to @oseufer for these examples and the standalone charger fixes below. (#1249)
+- Continue read-only monitoring on eligible IQ Gateways when the Activation UI token is missing. This fallback does not grant Export Limit access. (#1250)
+- Space out cloud recovery attempts, reduce idle battery requests and limit HEMS session retries. Diagnostics now show HEMS recovery progress. (#1238, #1253)
+- Reduce repeated gateway requests and inverter updates during connection failures while marking unavailable readings promptly. (#1254)
+
+### 🐛 Bug fixes
+
+- Change **Export Limit** again while cloud sync is pending once fresh gateway confirmation has been saved. Retry safeguards still apply to unresolved requests. (#1239, #1243)
+- Starting a Manual charging session now waits for a pending current change and sends the accepted amps where supported. Chargers that only support a default current may require a retry after confirmation. (#1245)
+- Preserve import tariffs when billing details are missing and avoid false battery settings warnings on standalone charger sites. Keep Live Power running during brief gateway inventory renewals. (#1241, #1242, #1246)
+- Keep local power readings available when settings contain only metadata or the gateway clock is out of sync. Fresh local readings can sustain Live Power when MQTT goes quiet. (#1251, #1252)
+- Keep IQ Battery diagnostic state classes stable. When current readings are missing, the sensor shows unknown and keeps the last Recorder value and timestamp in its attributes so old readings stay out of current statistics. (#1255)
+
 ## v6.2.0 - 2027-01-01
 
 ### ✨ New features
