@@ -203,11 +203,6 @@ class _SharedLookup:
     waiters: int = 0
 
 
-def _start_connector(connector_id: int | None) -> int:
-    """Use connector one when a Start omits the connector."""
-    return connector_id if connector_id is not None else 1
-
-
 def _unconfirmed_charging_error() -> HomeAssistantError:
     return HomeAssistantError(
         translation_domain=DOMAIN, translation_key="charging_command_unconfirmed"
@@ -1942,17 +1937,6 @@ class EvseRuntime:
             fallback = int(fallback_amps) if fallback_amps is not None else 32
             amps = coord.pick_start_amps(sn_str, requested_amps, fallback=fallback)
             prefs = coord._charge_mode_start_preferences(sn_str)
-            start_intent = ChargingStartIntent(
-                _start_connector(connector_id),
-                amps if requested_amps is not None else None,
-            )
-            self._in_flight_charging[sn_str] = replace(
-                self._in_flight_charging[sn_str],
-                start_intent=start_intent,
-                adjusting_current=start_intent.adjusts_current(
-                    data.get("actual_charging") is True
-                ),
-            )
             result = await self.async_issue_start_charging(
                 sn_str,
                 amps,
@@ -2026,7 +2010,17 @@ class EvseRuntime:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="charger_status_unavailable"
             )
-        connector = _start_connector(connector_id)
+        connector = connector_id if connector_id is not None else 1
+        if expected_status_revision is None and sn_str in self._in_flight_charging:
+            # Pending default writes can supply the effective Start limit.
+            intent = ChargingStartIntent(
+                connector, amps if requested_amps is not None else None
+            )
+            self._in_flight_charging[sn_str] = replace(
+                self._in_flight_charging[sn_str],
+                start_intent=intent,
+                adjusting_current=self._adjusting_current(sn_str, intent),
+            )
         fallback_cache = getattr(coord, "_start_without_level_fallback", None)
         degraded = bool(
             requested_amps is None
@@ -2383,6 +2377,13 @@ class EvseRuntime:
             return result
         return {"status": "superseded"}
 
+    def _adjusting_current(self, sn: str, intent: ChargingStartIntent | None) -> bool:
+        """Use the latest confirmed state, including polls during connection setup."""
+        row = mapping_or_empty(mapping_or_empty(self.coordinator.data).get(sn))
+        return intent is not None and intent.adjusts_current(
+            row.get("actual_charging") is True
+        )
+
     def _authorize_charging_dispatch(self, sn: str, token: object | None) -> None:
         if not self.coordinator.runtime_active or (
             token is not None and not self._charging_command_is_current(sn, token)
@@ -2394,7 +2395,7 @@ class EvseRuntime:
                 command.charging,
                 dt_util.utcnow(),
                 start_intent=command.start_intent,
-                adjusting_current=command.adjusting_current,
+                adjusting_current=self._adjusting_current(sn, command.start_intent),
             )
 
     def _native_current_blocks_restart(self, sn: str) -> bool:

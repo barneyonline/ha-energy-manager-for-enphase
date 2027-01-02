@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.enphase_ev import _async_update_listener
 from custom_components.enphase_ev.api_client import evse_surface
 from custom_components.enphase_ev.cloud_incident import CloudIncident
+from custom_components.enphase_ev.control_updates import ControlUpdate
 from custom_components.enphase_ev.options_flow import OptionsFlowHandler
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.switch import LivePowerSwitch
@@ -1630,3 +1631,56 @@ async def test_revise_blocked_start(enphase_ev_command_site, monkeypatch):
     await LivePowerSwitch(runtime).async_turn_off()
     await refresh(runtime, True, pluggedIn=True)
     assert not runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("amps", [12, 16])
+async def test_pending_default_start_retry(enphase_ev_command_site, monkeypatch, amps):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    monkeypatch.setattr(
+        coord.evse_runtime, "native_manual_charge_control", lambda sn: True
+    )
+    monkeypatch.setattr(
+        coord.evse_runtime, "native_default_charge_control_ready", lambda sn: True
+    )
+
+    async def submit(limit):
+        update = ControlUpdate(
+            "default_charge_level",
+            {"amps": limit},
+            asyncio.get_running_loop().time(),
+            submitting=False,
+        )
+        update.submission_done.set()
+        monkeypatch.setitem(
+            coord.control_updates.updates,
+            ("default_charge_level", RANDOM_SERIAL),
+            update,
+        )
+        await _command(coord, True)
+        assert coord.client.start_charging.await_args.args[1] == limit
+
+    await submit(12)
+    await LivePowerSwitch(runtime).async_turn_off()
+    await submit(amps)
+    assert runtime.live_status.live_power_active == (amps != 12)
+
+
+@pytest.mark.parametrize("charging", [False, True])
+async def test_status_changes_before_start_headers(enphase_ev_command_site, charging):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, not charging)
+
+    async def start(*args, on_dispatch, **kwargs):
+        await refresh(runtime, charging, pluggedIn=True)
+        on_dispatch(True)
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = start
+    await _command(coord, True, requested_amps=16)
+    await LivePowerSwitch(runtime).async_turn_off()
+    runtime.observe_evse_charging(None)
+    await refresh(runtime, False, pluggedIn=True)
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active == charging
