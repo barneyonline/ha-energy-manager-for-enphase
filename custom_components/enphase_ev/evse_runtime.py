@@ -245,6 +245,7 @@ class InFlightChargingCommand:
     """Track whether a report preceded the HTTP acknowledgement."""
 
     charging: bool
+    dispatched_at: datetime
     reported: bool = False
     covered: bool = False
     retired: bool = False
@@ -2255,11 +2256,18 @@ class EvseRuntime:
     ) -> AsyncIterator[None]:
         """Scope early Live Power reports to the command holding the charger lock."""
         async with self._charging_command_lock(sn):
-            self._in_flight_charging[sn] = InFlightChargingCommand(charging)
+            self._in_flight_charging[sn] = InFlightChargingCommand(
+                charging, dt_util.utcnow()
+            )
             try:
                 yield
             finally:
                 del self._in_flight_charging[sn]
+
+    def charging_command_after(self, sn: str, observed: datetime) -> bool:
+        """Return whether the pending HTTP request follows this observation."""
+        command = self._in_flight_charging.get(sn)
+        return command is not None and command.dispatched_at > observed
 
     def record_live_power_report(
         self, sn: str, charging: bool, *, covered: bool
@@ -2323,6 +2331,11 @@ class EvseRuntime:
             token is not None and not self._charging_command_is_current(sn, token)
         ):
             raise _ChargingCommandSuperseded
+        # Authorization runs immediately before each actual HTTP variant.
+        if (command := self._in_flight_charging.get(sn)) is not None:
+            self._in_flight_charging[sn] = InFlightChargingCommand(
+                command.charging, dt_util.utcnow()
+            )
 
     def _native_current_blocks_restart(self, sn: str) -> bool:
         return self.native_default_charge_control(sn) and self.resolve_charge_mode_pref(

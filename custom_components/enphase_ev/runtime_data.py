@@ -46,8 +46,10 @@ class _PendingChargingCommand:
     """An accepted intent can outlive a failed attempt to open Live Power."""
 
     charging: bool
+    dispatched_at: datetime
     accepted_at: datetime
-    covered: bool
+    covered: bool = False
+    allow_retry: bool = False
 
 
 @dataclass(slots=True)
@@ -284,6 +286,12 @@ class EnphaseRuntimeData:
                 continue
             self._charging_reports[serial] = (charging, observed)
             pending = self._pending_charging_commands(serial, now)
+            # Poll processing can finish after a newer request has started.
+            # Reconcile only the commands that existed at observation time.
+            later = [cmd for cmd in pending if cmd.dispatched_at > observed]
+            if later:
+                del pending[-len(later) :]
+            newer_request = coord.evse_runtime.charging_command_after(serial, observed)
             # A current change may keep the previous state until the next
             # command. Only a transition proves we can skip that old state.
             transitioned = prior is not None and prior[0] != charging
@@ -299,11 +307,16 @@ class EnphaseRuntimeData:
                 and charger_data.get(serial, {}).get("mqtt_plugged") is False
             ):
                 pending.clear()
-                coord.evse_runtime.retire_live_power_commands(serial)
-            self._store_pending_commands(serial, pending)
+                if not newer_request:
+                    coord.evse_runtime.retire_live_power_commands(serial)
+            self._store_pending_commands(serial, pending + later)
+            # A later session already covered this reading. A request still
+            # awaiting acceptance cannot suppress an external transition.
+            if any(cmd.covered for cmd in later):
+                continue
             # A queued report belongs to the earlier command. Only the
             # latest one can also confirm a same-direction retry in flight.
-            can_confirm = match is None or not pending
+            can_confirm = not newer_request and (match is None or not pending)
             if match is not None and match.covered:
                 if can_confirm:
                     coord.evse_runtime.record_live_power_report(
@@ -311,7 +324,7 @@ class EnphaseRuntimeData:
                     )
             elif prior is not None and prior[1] > cutoff and prior[0] != charging:
                 changed.append((serial, charging, can_confirm))
-            elif not pending and self.live_status.live_power_active:
+            elif can_confirm and not pending and self.live_status.live_power_active:
                 # A fresh baseline still reached the session during a poll gap.
                 coord.evse_runtime.record_live_power_report(
                     serial, charging, covered=True
@@ -338,11 +351,10 @@ class EnphaseRuntimeData:
         now = dt_util.utcnow()
         pending = self._pending_charging_commands(serial, now)
         if command.noop_charging is not None:
-            # Supersede only the conflicting tail. Earlier confirmations
-            # still belong to their original sessions.
+            # A no-op permits a new attempt but cannot cancel a command
+            # that Enphase already accepted.
             if pending and pending[-1].charging != command.noop_charging:
-                pending.pop()
-                self._store_pending_commands(serial, pending)
+                pending[-1].allow_retry = True
             return
         if command.reported:
             # The response completes a transition already seen by the poll.
@@ -351,12 +363,16 @@ class EnphaseRuntimeData:
                 self._start_automatic_live_power()
             return
         if pending and pending[-1].charging == command.charging:
-            if pending[-1].covered:
+            if pending[-1].covered and not pending[-1].allow_retry:
+                # Keep the original session window, but a snapshot before
+                # this retry cannot retire the newly dispatched request.
+                pending[-1].dispatched_at = command.dispatched_at
                 return
-            # The first attempt never had a session. Give the retry its
-            # own confirmation window without extending a running session.
+            # Coalesce retries of the same transition into one confirmation.
             pending.pop()
-        pending.append(_PendingChargingCommand(command.charging, now, covered=False))
+        pending.append(
+            _PendingChargingCommand(command.charging, command.dispatched_at, now)
+        )
         self._commanded_charging[serial] = pending
         if self._start_automatic_live_power():
             self._cover_pending_commands(serial)

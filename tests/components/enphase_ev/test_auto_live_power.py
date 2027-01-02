@@ -8,6 +8,7 @@ import aiohttp
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
 
 from custom_components.enphase_ev import _async_update_listener
 from custom_components.enphase_ev.api_client import evse_surface
@@ -1103,4 +1104,85 @@ async def test_noop_preserves_earlier_confirmation(enphase_ev_command_site, char
     await refresh(runtime, charging, pluggedIn=True)
     assert not runtime.live_status.live_power_active
     assert await _command(coord, not charging) == {"status": "ok"}
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+async def test_opposite_noop_keeps_delayed_confirmation(
+    enphase_ev_command_site, charging
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, not charging)
+    assert await _command(coord, charging) == {"status": "ok"}
+    status = "not_active" if charging else "already_charging"
+    _command_api(coord, not charging).return_value = {"status": status}
+    assert await _command(coord, not charging) == {"status": status}
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, charging, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize(
+    "timing", ["before_dispatch", "in_flight", "accepted", "retry"]
+)
+async def test_old_disconnect_cannot_retire_new_start(
+    enphase_ev_command_site, monkeypatch, timing
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    now = dt_util.utcnow() + timedelta(seconds=1)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    if timing == "retry":
+        assert await _command(coord, True, hold_seconds=0) == {"status": "ok"}
+    now += timedelta(seconds=1)
+    captured = now
+    now += timedelta(seconds=1)
+
+    def finish_poll(observed):
+        runtime.observe_evse_charging(
+            {RANDOM_SERIAL: (False, observed)},
+            charger_data={RANDOM_SERIAL: {"mqtt_plugged": False}},
+        )
+
+    async def start(*args, on_dispatch, **kwargs):
+        nonlocal now
+        now += timedelta(seconds=1)
+        snapshot = now if timing == "before_dispatch" else captured
+        now += timedelta(seconds=1)
+        on_dispatch(False)
+        if timing in ("before_dispatch", "in_flight"):
+            finish_poll(snapshot)
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = start
+    assert await _command(coord, True) == {"status": "ok"}
+    assert runtime.live_status.live_power_active
+    if timing in ("accepted", "retry"):
+        finish_poll(captured)
+    await LivePowerSwitch(runtime).async_turn_off()
+    now += timedelta(seconds=1)
+    await refresh(runtime, True, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
+    coord.client.stream_live_power.assert_awaited_once()
+
+
+async def test_earlier_external_change_survives_rejected_stop(
+    enphase_ev_command_site, monkeypatch
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    captured = dt_util.utcnow() + timedelta(seconds=1)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: captured + timedelta(seconds=1))
+
+    async def reject_stop(*args, on_dispatch, **kwargs):
+        on_dispatch()
+        runtime.observe_evse_charging({RANDOM_SERIAL: (True, captured)})
+        return {"status": "rejected"}
+
+    coord.client.stop_charging.side_effect = reject_stop
+    with pytest.raises(HomeAssistantError):
+        await _command(coord, False)
     assert runtime.live_status.live_power_active
