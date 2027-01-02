@@ -2417,7 +2417,10 @@ charger on the site. A standalone session covers only the selected charger.
 A fresh idle report retires a current adjustment made while already charging,
 even after a polling gap. A Start from idle still awaits confirmation.
 Pending Start and Stop confirmations are tracked in order per charger. An
-earlier Start cannot confirm another Start after an intervening Stop. The same rule applies when the directions are reversed.
+earlier Start cannot confirm another Start after an intervening Stop. The same
+rule applies when the directions are reversed. A matching report captured
+before a retry can confirm the original command. A disconnect captured
+before the retry cannot cancel it.
 An opposite no-op permits a retry without erasing an accepted command's
 pending confirmation. A fresh unplugged, idle report ends pending confirmations
 only for commands dispatched by the time of that observation, including

@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .api_models import LivePowerReading, LivePowerSample, LiveStatusFrame
     from .battery_schedule_editor import BatteryScheduleEditorManager
     from .coordinator import EnphaseCoordinator
-    from .evse_runtime import InFlightChargingCommand
+    from .evse_runtime import ChargingStartIntent, InFlightChargingCommand
     from .evse_schedule_editor import EvseScheduleEditorManager
     from .evse_firmware import EvseFirmwareDetailsManager
     from .firmware_catalog import FirmwareCatalogManager
@@ -48,19 +48,22 @@ class _PendingChargingCommand:
     charging: bool
     dispatched_at: datetime
     accepted_at: datetime
+    last_dispatched_at: datetime
+    prior_covered_from: datetime | None = None
     covered: bool = False
     allow_retry: bool = False
-    requested_amps: int | None = None
+    start_intent: ChargingStartIntent | None = None
     adjusting_current: bool = False
 
-    def covers_retry(self, command: InFlightChargingCommand) -> bool:
-        """A no-op permits a new session without erasing the old report."""
-        return (
-            self.covered
-            and self.charging == command.charging
-            and not self.allow_retry
-            and self.requested_amps == command.requested_amps
-        )
+    def retry_coverage(self, command: InFlightChargingCommand) -> bool | None:
+        """Return prior session coverage, or None for a distinct command."""
+        if (
+            self.charging != command.charging
+            or self.allow_retry
+            or self.start_intent != command.start_intent
+        ):
+            return None
+        return self.covered
 
 
 @dataclass(slots=True)
@@ -300,7 +303,23 @@ class EnphaseRuntimeData:
             pending = self._pending_charging_commands(serial, now)
             # Poll processing can finish after a newer request has started.
             # Reconcile only the commands that existed at observation time.
-            later = [cmd for cmd in pending if cmd.dispatched_at > observed]
+            disconnected = (
+                not charging
+                and charger_data is not None
+                and charger_data.get(serial, {}).get("mqtt_plugged") is False
+            )
+            # A report can confirm the first attempt. A disconnect must
+            # postdate the latest attempt to retire the whole request.
+            later = [
+                cmd
+                for cmd in pending
+                if (
+                    cmd.last_dispatched_at
+                    if disconnected or cmd.charging != charging
+                    else cmd.dispatched_at
+                )
+                > observed
+            ]
             if later:
                 del pending[-len(later) :]
             # Idle ends a known current adjustment even after a poll gap.
@@ -321,16 +340,25 @@ class EnphaseRuntimeData:
             if pending and pending[0].charging == charging:
                 match = pending.pop(0)
             # Match a final Stop before retiring the rest of this connection.
-            if (
-                not charging
-                and charger_data is not None
-                and charger_data.get(serial, {}).get("mqtt_plugged") is False
-            ):
+            if disconnected:
                 pending.clear()
                 coord.evse_runtime.retire_live_power_commands(serial, observed)
             self._store_pending_commands(serial, pending + later)
             # A later session already covered this reading. A request still
             # awaiting acceptance cannot suppress an external transition.
+            if later and not pending:
+                revised = later[0]
+                if revised.start_intent is not None:
+                    revised.adjusting_current = revised.start_intent.adjusts_current(
+                        charging
+                    )
+                if (
+                    match is None
+                    and revised.charging == charging
+                    and revised.prior_covered_from is not None
+                    and revised.prior_covered_from <= observed
+                ):
+                    continue
             if any(cmd.covered for cmd in later):
                 continue
             # A queued report belongs to the earlier command. Only the
@@ -346,9 +374,9 @@ class EnphaseRuntimeData:
                     observed,
                     session_active=self._session_covers(serial),
                     confirms_stop=not charging and match is not None,
-                    covers_retry=(
-                        previous_command.covers_retry
-                        if previous_command is not None
+                    retry_coverage=(
+                        previous_command.retry_coverage
+                        if previous_command is not None and not disconnected
                         else None
                     ),
                 )
@@ -393,20 +421,31 @@ class EnphaseRuntimeData:
         adjusting_current = command.adjusting_current and (
             not pending or pending[-1].adjusting_current
         )
+        first_dispatch = command.dispatched_at
+        prior_covered_from = None
         if pending and pending[-1].charging == command.charging:
-            if pending[-1].covers_retry(command):
+            previous = pending[-1]
+            coverage = previous.retry_coverage(command)
+            if coverage:
                 # Keep the original session window, but a snapshot before
                 # this retry cannot retire the newly dispatched request.
-                pending[-1].dispatched_at = command.dispatched_at
+                pending[-1].last_dispatched_at = command.dispatched_at
                 return
-            # Coalesce retries of the same transition into one confirmation.
             pending.pop()
+            prior_covered_from = previous.prior_covered_from
+            if coverage is False:
+                # An exact retry after backoff still shares the original report.
+                first_dispatch = previous.dispatched_at
+            elif previous.covered and prior_covered_from is None:
+                prior_covered_from = previous.dispatched_at
         pending.append(
             _PendingChargingCommand(
                 command.charging,
-                command.dispatched_at,
+                first_dispatch,
                 now,
-                requested_amps=command.requested_amps,
+                last_dispatched_at=command.dispatched_at,
+                prior_covered_from=prior_covered_from,
+                start_intent=command.start_intent,
                 adjusting_current=adjusting_current,
             )
         )

@@ -463,6 +463,7 @@ def _age_commands(runtime, elapsed):
     """Advance command age without expiring the independent status baseline."""
     for command in runtime._commanded_charging[RANDOM_SERIAL]:
         command.dispatched_at -= elapsed
+        command.last_dispatched_at -= elapsed
         command.accepted_at -= elapsed
 
 
@@ -1482,3 +1483,150 @@ async def test_report_during_standalone_session(
     coord.client.start_charging.side_effect = delayed_response
     await _command(coord, True)
     assert runtime.live_status.live_power_active == (serial != RANDOM_SERIAL)
+
+
+async def _retry_with_delayed_report(runtime, charging, report, in_flight, **kwargs):
+    """Deliver a captured poll while retrying or just after acceptance."""
+    coord = runtime.coordinator
+
+    async def retry(*args, **options):
+        if in_flight:
+            runtime.observe_evse_charging({RANDOM_SERIAL: report})
+        return {"status": "ok"}
+
+    _command_api(coord, charging).side_effect = retry
+    await _command(coord, charging, **kwargs)
+    if not in_flight:
+        runtime.observe_evse_charging({RANDOM_SERIAL: report})
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize("blocked", [True, False])
+@pytest.mark.parametrize("in_flight", [True, False])
+async def test_delayed_confirmation_before_retry(
+    enphase_ev_command_site, monkeypatch, charging, blocked, in_flight
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, not charging)
+    now = dt_util.utcnow() + timedelta(seconds=1)
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    kwargs = {"requested_amps": 16} if charging else {}
+    with monkeypatch.context() as patch:
+        if blocked:
+            _block_live_power(patch, runtime.live_status)
+        await _command(coord, charging, **kwargs)
+    await LivePowerSwitch(runtime).async_turn_off()
+    captured = now + timedelta(seconds=1)
+    now += timedelta(seconds=2)
+
+    await _retry_with_delayed_report(
+        runtime, charging, (charging, captured), in_flight, **kwargs
+    )
+    assert runtime.live_status.live_power_active == blocked
+    await LivePowerSwitch(runtime).async_turn_off()
+    assert not runtime.live_status.live_power_active
+
+    now += timedelta(seconds=1)
+    await refresh(runtime, not charging, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+    await LivePowerSwitch(runtime).async_turn_off()
+    now += timedelta(seconds=1)
+    await refresh(runtime, charging, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_report_before_revised_current(
+    enphase_ev_command_site, monkeypatch, blocked
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, not blocked)
+    await _command(coord, True, requested_amps=16)
+    await LivePowerSwitch(runtime).async_turn_off()
+    captured = dt_util.utcnow()
+    with monkeypatch.context() as patch:
+        if blocked:
+            _block_live_power(patch, runtime.live_status)
+        await _command(coord, True, requested_amps=24)
+    assert runtime.live_status.live_power_active == (not blocked)
+    await LivePowerSwitch(runtime).async_turn_off()
+    runtime.observe_evse_charging({RANDOM_SERIAL: (True, captured)})
+    assert not runtime.live_status.live_power_active
+    await _command(coord, True, requested_amps=24)
+    assert runtime.live_status.live_power_active == blocked
+
+
+async def test_switching_connector_is_not_a_retry(enphase_ev_command_site):
+    runtime = enphase_ev_command_site
+    await _command(runtime.coordinator, True, requested_amps=16)
+    await LivePowerSwitch(runtime).async_turn_off()
+    await _command(runtime.coordinator, True, requested_amps=16, connector_id=2)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize("in_flight", [True, False])
+async def test_delayed_baseline_classifies_explicit_start(
+    enphase_ev_command_site, charging, in_flight
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, not charging)
+    if charging:
+        await _command(coord, True, requested_amps=16)
+        await LivePowerSwitch(runtime).async_turn_off()
+    captured = dt_util.utcnow()
+
+    def finish_poll():
+        runtime.observe_evse_charging({RANDOM_SERIAL: (charging, captured)})
+
+    async def start(*args, on_dispatch, **kwargs):
+        on_dispatch(True)
+        if in_flight:
+            finish_poll()
+        return {"status": "ok"}
+
+    coord.client.start_charging.side_effect = start
+    await _command(coord, True, requested_amps=24)
+    if not in_flight:
+        finish_poll()
+    await LivePowerSwitch(runtime).async_turn_off()
+    runtime.observe_evse_charging(None)
+    await refresh(runtime, False, pluggedIn=True)
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active == charging
+
+
+@pytest.mark.parametrize("charging", [True, False])
+@pytest.mark.parametrize("in_flight", [True, False])
+async def test_opposite_report_predating_retry(
+    enphase_ev_command_site, charging, in_flight
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, charging)
+    kwargs = {"requested_amps": 16} if charging else {}
+    await _command(coord, charging, **kwargs)
+    await LivePowerSwitch(runtime).async_turn_off()
+    captured = dt_util.utcnow()
+
+    await _retry_with_delayed_report(
+        runtime, charging, (not charging, captured), in_flight, **kwargs
+    )
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, charging, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
+
+
+async def test_revise_blocked_start(enphase_ev_command_site, monkeypatch):
+    runtime = enphase_ev_command_site
+    with monkeypatch.context() as patch:
+        _block_live_power(patch, runtime.live_status)
+        await _command(runtime.coordinator, True, requested_amps=16)
+    await _command(runtime.coordinator, True, requested_amps=24)
+    assert runtime.live_status.live_power_active
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, True, pluggedIn=True)
+    assert not runtime.live_status.live_power_active
