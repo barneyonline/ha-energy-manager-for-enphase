@@ -18,14 +18,10 @@ from custom_components.enphase_ev.sensor import EnphaseChargingLevelSensor
 from tests.components.enphase_ev.random_ids import RANDOM_SERIAL
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("decimal_strings", [False, True])
-@pytest.mark.parametrize("summary_default", ["disabled", "16", None])
-@pytest.mark.parametrize("initial_default", [6, None])
-async def test_default_current_survives_write_readback_and_summary(
-    coordinator_factory, summary_default, initial_default, decimal_strings
+async def _current_readback_coordinator(
+    coordinator_factory, summary_default, initial_default
 ):
-    """Summary labels and older defaults cannot overwrite config readback."""
+    """Refresh a charger with distinct session and persistent current values."""
     coord = coordinator_factory(serials=[RANDOM_SERIAL])
     coord._has_successful_refresh = True  # noqa: SLF001
     coord.client.status = AsyncMock(
@@ -60,6 +56,50 @@ async def test_default_current_survives_write_readback_and_summary(
         return_value=[{"key": DEFAULT_CHARGE_LEVEL_SETTING, "value": initial_default}]
     )
     await coord.async_refresh()
+    return coord, summary
+
+
+@pytest.mark.asyncio
+async def test_applied_current_echo_refreshes_manual_slider(coordinator_factory):
+    """A matching retained request reaches both current entities via refresh."""
+    coord, _summary = await _current_readback_coordinator(coordinator_factory, "14", 14)
+    coord._parse_evse_feature_flags_payload(  # noqa: SLF001
+        {"data": {RANDOM_SERIAL: {"evse_charge_level_gen1": False}}}
+    )
+    coord.evse_runtime.set_charge_mode_cache(RANDOM_SERIAL, "MANUAL_CHARGING")
+    slider = ChargingAmpsNumber(coord, RANDOM_SERIAL)
+    number = DefaultChargeLevelNumber(coord, RANDOM_SERIAL)
+    for entity in (number, slider):
+        entity.async_write_ha_state = MagicMock()
+        coord.async_add_listener(entity._handle_coordinator_update)  # noqa: SLF001
+    coord.client.set_default_charge_level = AsyncMock(return_value={})
+    coord.async_request_refresh = coord.async_refresh
+    coord.client.charger_config.return_value = [
+        {
+            "key": DEFAULT_CHARGE_LEVEL_SETTING,
+            "value": "17.0",
+            "reqValue": "17.0",
+            "status": 1,
+        }
+    ]
+    assert slider.native_value == 14
+    await slider.async_set_native_value(17)
+    coord.client.set_default_charge_level.assert_awaited_once_with(RANDOM_SERIAL, 17)
+    assert coord.control_updates.status(RANDOM_SERIAL) == "idle"
+    assert slider.native_value == number.native_value == 17
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decimal_strings", [False, True])
+@pytest.mark.parametrize("summary_default", ["disabled", "16", None])
+@pytest.mark.parametrize("initial_default", [6, None])
+async def test_default_current_survives_write_readback_and_summary(
+    coordinator_factory, summary_default, initial_default, decimal_strings
+):
+    """Summary labels and older defaults cannot overwrite config readback."""
+    coord, summary = await _current_readback_coordinator(
+        coordinator_factory, summary_default, initial_default
+    )
     number = DefaultChargeLevelNumber(coord, RANDOM_SERIAL)
     sensor = EnphaseChargingLevelSensor(coord, RANDOM_SERIAL)
     for entity in (number, sensor):
