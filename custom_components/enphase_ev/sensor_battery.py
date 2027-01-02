@@ -496,27 +496,25 @@ class _BatteryDiagnostic(_EnphaseBatteryStorageBaseSensor):
         return None
 
     @property
-    def state_class(self) -> SensorStateClass | None:
-        # Don't feed historical readings back into current statistics.
-        return None if self._freshness_deadline() else SensorStateClass.MEASUREMENT
-
-    @property
     def extra_state_attributes(self) -> Any:
         if self._recorded and self._cloud_value() is None:
             return {
                 "source": "recorder",
+                "recorded_value": self._recorded[1],
                 "recorded_at_utc": self._recorded[0].isoformat(),
             }
         return super().extra_state_attributes
 
     @property
     def available(self) -> bool:
-        return super().available and self.native_value is not None
+        return super().available and (
+            self._recorded is not None or self.native_value is not None
+        )
 
     @property
     def native_value(self) -> Any:
-        value = self._cloud_value()
-        return self._recorded[1] if value is None and self._recorded else value
+        # Only current measurements belong in Home Assistant statistics.
+        return self._cloud_value()
 
     def _cloud_value(self) -> float | int | None:
         return self._as_int((self._snapshot() or {}).get("cycle_count"))

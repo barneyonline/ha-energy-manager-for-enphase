@@ -454,7 +454,7 @@ async def test_enphase_local_power_match_fallback(coordinator_factory, freezer):
 
 
 async def test_battery_diagnostic_history(
-    hass, coordinator_factory, monkeypatch, freezer
+    hass, coordinator_factory, monkeypatch, freezer, config_entry
 ):
     from homeassistant.core import State
     from custom_components.enphase_ev import sensor_battery as sb
@@ -470,9 +470,13 @@ async def test_battery_diagnostic_history(
     )
     health = sensor.EnphaseBatteryStorageHealthSensor(coord, "a")
     cycles = sensor.EnphaseBatteryStorageCycleCountSensor(coord, "a")
+    component = EntityComponent(logging.getLogger(__name__), "sensor", hass)
+    component._platforms["sensor"].config_entry = config_entry
+    health.entity_id = "sensor.test_health"
+    cycles.entity_id = "sensor.test_cycles"
+    await component.async_add_entities([health, cycles])
     for entity, value in ((health, "98.5"), (cycles, "291")):
-        entity.hass = hass
-        entity.entity_id = "sensor.test_battery"
+        assert hass.states.get(entity.entity_id).state == "unavailable"
 
         def row(state, age=1, **attrs):
             when = now - timedelta(days=age)
@@ -492,19 +496,34 @@ async def test_battery_diagnostic_history(
         ]
         entity._restore_diagnostic(rows, now - timedelta(days=3))
         assert entity.available
-        assert entity.native_value == float(value)
+        entity.async_write_ha_state()
+        restored = hass.states.get(entity.entity_id)
+        assert restored.state == "unknown"
+        assert restored.attributes["state_class"] == "measurement"
+        assert restored.attributes["recorded_value"] == float(value)
         assert entity.extra_state_attributes["source"] == "recorder"
         assert (
             entity.extra_state_attributes["recorded_at_utc"]
             == (now - timedelta(days=1)).isoformat()
         )
-        assert entity.state_class is None
     coord._battery_storage_data = {"a": {"soh": 97, "cycle_count": 292}}
-    assert health.native_value == 97 and cycles.native_value == 292
+    for entity, expected in ((health, 97), (cycles, 292)):
+        entity.async_write_ha_state()
+        live = hass.states.get(entity.entity_id)
+        assert float(live.state) == expected
+        assert live.attributes["state_class"] == "measurement"
+        assert "recorded_value" not in live.attributes
+        assert "recorded_at_utc" not in live.attributes
     assert "source" not in cycles.extra_state_attributes
     coord._battery_storage_data = {"a": {"serial_number": "a"}}
     freezer.move_to(now + timedelta(days=7))
     assert not cycles.available and not health.available
+    for entity in (health, cycles):
+        entity.async_write_ha_state()
+        expired = hass.states.get(entity.entity_id)
+        assert expired.state == "unavailable"
+        assert expired.attributes["state_class"] == "measurement"
+        await component.async_remove_entity(entity.entity_id)
 
 
 async def test_diagnostic_recorder_startup(hass, coordinator_factory, monkeypatch):
