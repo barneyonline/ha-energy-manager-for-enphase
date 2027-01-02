@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Funkce zařízení",
             "data": {
-              "evse_auto_live_power": "Spustit Live Power při zahájení nebo ukončení nabíjení elektromobilu",
+              "evse_auto_live_power": "Live Power při změně nabíjení elektromobilu",
               "schedule_sync_enabled": "Povolit podporu plánovače",
               "battery_schedules_enabled": "Povolit Plánovač baterie",
               "directional_battery_energy_enabled": "Povolit energii baterie podle směru",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Správa sazeb elektřiny IQ Gateway. Výchozí: Zapnuto.",
               "weather_enabled": "Načte aktuální počasí lokality ze služby Enphase a vytvoří entitu počasí pouze tehdy, když je koncový bod dostupný. Výchozí: Vypnuto.",
               "nominal_voltage": "Typické střídavé napájecí napětí pro odhad výkonu, když není dostupné aktuální napětí. Výchozí: Z telemetrie nabíječky, pokud je dostupná; jinak podle oblasti Home Assistant, s náhradní hodnotou 230 V.",
+              "evse_auto_live_power": "Automaticky spustit Live Power při zahájení nebo ukončení nabíjení elektromobilu. Výchozí stav: vypnuto.",
               "schedule_sync_enabled": "Spravujte plány nabíječky IQ EV Charger. Výchozí: Zapnuto.",
               "battery_schedules_enabled": "Spravujte plány baterie IQ Battery. Výchozí: Zapnuto.",
               "directional_battery_energy_enabled": "Zobrazí celkové množství energie ze sítě a solárních panelů do baterie a z baterie do domu a sítě pro panel Energie. Výchozí nastavení: povoleno.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Povolit ovládání limitu přetoků",
               "grid_profile_controls_enabled": "Povolit instalační ovládání síťového profilu",
               "local_battery_control": "Místní řízení baterie (experimentální)",
-              "local_gateway_enabled": "Místní přístup k bráně",
+              "local_gateway_enabled": "Povolit místní přístup k bráně",
               "microinverter_power_enabled": "Povolit výkon mikrostřídačů"
             },
             "data_description": {
               "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto.",
               "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
               "local_battery_control": "Používá nezdokumentované API. Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán.",
-              "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány. Pokud je to možné, odečítá se z brány také výkon.",
+              "local_gateway_enabled": "Automaticky spárovat s IQ Gateway pro přístup k místním údajům o výkonu, diagnostice zařízení a podporovaným ovládacím prvkům. Výchozí stav: vypnuto.",
               "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Povolit ovládání limitu přetoků",
           "grid_profile_controls_enabled": "Povolit instalační ovládání síťového profilu",
           "local_battery_control": "Místní řízení baterie (experimentální)",
-          "local_gateway_enabled": "Místní přístup k bráně",
+          "local_gateway_enabled": "Povolit místní přístup k bráně",
           "microinverter_lifetime_energy_enabled": "Povolit celoživotní energii mikrostřídačů",
           "microinverter_power_enabled": "Povolit výkon mikrostřídačů",
           "nominal_voltage": "Jmenovité napětí nabíječky EV (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Nastavit limity přetoků systému. Výchozí: Vypnuto.",
           "grid_profile_controls_enabled": "Procházejte a používejte síťové profily. Výchozí: Vypnuto.",
           "local_battery_control": "Používá nezdokumentované API. Vyžaduje místní přístup k bráně. Režim zůstane po vypnutí. Před deaktivací obnovte plán.",
-          "local_gateway_enabled": "Automaticky důvěřovat první odpovídající bráně IQ Gateway v síti a číst limit přetoků. Vypnutím se certifikát zapomene. Při zapnutém řízení přetoků se změny posílají přímo do brány. Pokud je to možné, odečítá se z brány také výkon.",
+          "local_gateway_enabled": "Automaticky spárovat s IQ Gateway pro přístup k místním údajům o výkonu, diagnostice zařízení a podporovaným ovládacím prvkům. Výchozí stav: vypnuto.",
           "microinverter_lifetime_energy_enabled": "Povolí všechny senzory celoživotní energie jednotlivých mikrostřídačů. Výchozí: Vypnuto.",
           "microinverter_power_enabled": "Povolí všechny senzory výkonu jednotlivých mikrostřídačů, když je dostupná telemetrie instalačního technika. Vyžaduje přístup instalátora. Výchozí: Vypnuto.",
           "nominal_voltage": "Typické střídavé napájecí napětí pro odhad výkonu, když není dostupné aktuální napětí. Výchozí: Z telemetrie nabíječky, pokud je dostupná; jinak podle oblasti Home Assistant, s náhradní hodnotou 230 V.",

@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Ierīču funkcijas",
             "data": {
-              "evse_auto_live_power": "Palaist Live Power, sākot un beidzot elektroauto uzlādi",
+              "evse_auto_live_power": "Live Power, mainoties elektroauto uzlādei",
               "schedule_sync_enabled": "Iespējot plānotāja atbalstu",
               "battery_schedules_enabled": "Iespējot akumulatora plānotāju",
               "directional_battery_energy_enabled": "Iespējot akumulatora enerģijas uzskaiti pa virzieniem",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Pārvaldīt IQ Gateway elektroenerģijas tarifus. Noklusējums: Ieslēgts.",
               "weather_enabled": "Iegūst pašreizējos vietas laikapstākļus no Enphase un izveido laikapstākļu entītiju tikai tad, ja galapunkts ir pieejams. Noklusējums: Izslēgts.",
               "nominal_voltage": "Tipisks maiņstrāvas padeves spriegums jaudas novērtēšanai, ja aktuālais spriegums nav pieejams. Noklusējums: No lādētāja telemetrijas, ja tā ir pieejama; citādi atbilstoši Home Assistant reģionam, ar rezerves vērtību 230 V.",
+              "evse_auto_live_power": "Automātiski palaist Live Power, sākot vai beidzot elektroauto uzlādi. Pēc noklusējuma izslēgts.",
               "schedule_sync_enabled": "Pārvaldiet IQ EV Charger grafikus. Noklusējums: Ieslēgts.",
               "battery_schedules_enabled": "Pārvaldiet IQ Battery grafikus. Noklusējums: Ieslēgts.",
               "directional_battery_energy_enabled": "Enerģijas panelī rāda uzkrātos enerģijas kopapjomus no elektrotīkla un saules paneļiem uz akumulatoru un no akumulatora uz mājokli un elektrotīklu. Pēc noklusējuma iespējots.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību",
               "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
               "local_battery_control": "Lokālā akumulatora vadība (eksperimentāla)",
-              "local_gateway_enabled": "Lokāla piekļuve vārtejai",
+              "local_gateway_enabled": "Iespējot lokālu piekļuvi vārtejai",
               "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu"
             },
             "data_description": {
               "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
               "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
               "local_battery_control": "Izmanto nedokumentētu API. Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku.",
-              "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju. Ja iespējams, arī jaudas rādījumi tiek iegūti no vārtejas.",
+              "local_gateway_enabled": "Automātiski savienot pārī ar IQ Gateway, lai piekļūtu lokālajiem jaudas rādījumiem, ierīču diagnostikai un atbalstītajām vadības funkcijām. Pēc noklusējuma izslēgts.",
               "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Iespējot eksporta ierobežojuma vadību",
           "grid_profile_controls_enabled": "Iespējot uzstādītāja tīkla profila vadīklas",
           "local_battery_control": "Lokālā akumulatora vadība (eksperimentāla)",
-          "local_gateway_enabled": "Lokāla piekļuve vārtejai",
+          "local_gateway_enabled": "Iespējot lokālu piekļuvi vārtejai",
           "microinverter_lifetime_energy_enabled": "Iespējot mikroinvertoru kopējo enerģiju",
           "microinverter_power_enabled": "Iespējot mikroinvertoru jaudu",
           "nominal_voltage": "EV lādētāja nominālais spriegums (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Konfigurējiet sistēmas eksporta ierobežojumus. Noklusējums: Izslēgts.",
           "grid_profile_controls_enabled": "Pārlūkojiet un piemērojiet tīkla profilus. Noklusējums: Izslēgts.",
           "local_battery_control": "Izmanto nedokumentētu API. Nepieciešama lokāla piekļuve vārtejai. Režīms saglabājas pēc izslēgšanas. Pirms atspējošanas atjaunojiet grafiku.",
-          "local_gateway_enabled": "Automātiski uzticēties pirmajai atbilstošajai IQ Gateway ierīcei tīklā un nolasīt eksporta ierobežojumu. Izslēdzot sertifikāts tiek aizmirsts. Kad ir iespējota eksporta ierobežojuma vadība, izmaiņas tiek sūtītas tieši uz vārteju. Ja iespējams, arī jaudas rādījumi tiek iegūti no vārtejas.",
+          "local_gateway_enabled": "Automātiski savienot pārī ar IQ Gateway, lai piekļūtu lokālajiem jaudas rādījumiem, ierīču diagnostikai un atbalstītajām vadības funkcijām. Pēc noklusējuma izslēgts.",
           "microinverter_lifetime_energy_enabled": "Iespējo visus katra mikroinvertora kopējās enerģijas sensorus. Noklusējums: Izslēgts.",
           "microinverter_power_enabled": "Iespējo visus katra mikroinvertora jaudas sensorus, kad ir pieejama uzstādītāja telemetrija. Nepieciešama uzstādītāja piekļuve. Noklusējums: Izslēgts.",
           "nominal_voltage": "Tipisks maiņstrāvas padeves spriegums jaudas novērtēšanai, ja aktuālais spriegums nav pieejams. Noklusējums: No lādētāja telemetrijas, ja tā ir pieejama; citādi atbilstoši Home Assistant reģionam, ar rezerves vērtību 230 V.",

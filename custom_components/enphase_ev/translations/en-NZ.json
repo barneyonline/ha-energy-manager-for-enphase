@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Device Features",
             "data": {
-              "evse_auto_live_power": "Start Live Power when EV charging starts or stops",
+              "evse_auto_live_power": "Enable Live Power on EV Charging Changes",
               "schedule_sync_enabled": "Enable EV Charger Scheduler",
               "battery_schedules_enabled": "Enable Battery Scheduler",
               "directional_battery_energy_enabled": "Enable Directional Battery Energy",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Enable controls to edit electricity rates used by the IQ Gateway. Default: Enabled.",
               "weather_enabled": "Fetch site weather from Enphase and create a weather entity when the service is available. Default: Disabled.",
               "nominal_voltage": "AC supply voltage used to estimate charger power when live voltage is unavailable. Default: Learned from charger telemetry when available; otherwise based on the Home Assistant region, with a 230 V fallback.",
+              "evse_auto_live_power": "Automatically start Live Power when EV charging starts or stops. Default: Disabled.",
               "schedule_sync_enabled": "Enable controls to view and manage IQ EV Charger charging schedules. Default: Enabled.",
               "battery_schedules_enabled": "Enable controls to view and manage IQ Battery schedules. Default: Enabled.",
               "directional_battery_energy_enabled": "Add lifetime Energy Dashboard sensors for grid-to-battery, solar-to-battery, battery-to-home, and battery-to-grid. Default: Enabled.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Enable Export Limit Controls",
               "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
               "local_battery_control": "Local battery control (experimental)",
-              "local_gateway_enabled": "Local gateway access",
+              "local_gateway_enabled": "Enable Local Gateway Access",
               "microinverter_power_enabled": "Enable Microinverter Power"
             },
             "data_description": {
               "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled.",
               "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
               "local_battery_control": "Uses an undocumented API. Requires Local gateway access. Overrides persist after shutdown. Release before disabling.",
-              "local_gateway_enabled": "Automatically trust the first matching IQ Gateway on your network and read its export limit. Turning this off forgets the certificate. With Export Limit Controls enabled, changes go directly to the gateway. Power readings also use the gateway when available.",
+              "local_gateway_enabled": "Automatically pair with your IQ Gateway to access local power readings, device diagnostics and supported controls. Default: Disabled.",
               "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Enable Export Limit Controls",
           "grid_profile_controls_enabled": "Enable Installer Grid Profile Controls",
           "local_battery_control": "Local battery control (experimental)",
-          "local_gateway_enabled": "Local gateway access",
+          "local_gateway_enabled": "Enable Local Gateway Access",
           "microinverter_lifetime_energy_enabled": "Enable Microinverter Lifetime Energy",
           "microinverter_power_enabled": "Enable Microinverter Power",
           "nominal_voltage": "EV Charger Nominal Voltage (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Enable controls to set or disable system export limits. Default: Disabled.",
           "grid_profile_controls_enabled": "Browse and apply grid profiles. Default: Disabled.",
           "local_battery_control": "Uses an undocumented API. Requires Local gateway access. Overrides persist after shutdown. Release before disabling.",
-          "local_gateway_enabled": "Automatically trust the first matching IQ Gateway on your network and read its export limit. Turning this off forgets the certificate. With Export Limit Controls enabled, changes go directly to the gateway. Power readings also use the gateway when available.",
+          "local_gateway_enabled": "Automatically pair with your IQ Gateway to access local power readings, device diagnostics and supported controls. Default: Disabled.",
           "microinverter_lifetime_energy_enabled": "Enable individual lifetime energy sensors for each microinverter. Default: Disabled.",
           "microinverter_power_enabled": "Enable individual current power sensors for each microinverter when installer telemetry is available. Requires installer access. Default: Disabled.",
           "nominal_voltage": "AC supply voltage used to estimate charger power when live voltage is unavailable. Default: Learned from charger telemetry when available; otherwise based on the Home Assistant region, with a 230 V fallback.",

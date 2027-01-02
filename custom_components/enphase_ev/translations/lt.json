@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Įrenginio funkcijos",
             "data": {
-              "evse_auto_live_power": "Paleisti Live Power pradėjus ir baigus įkrauti elektromobilį",
+              "evse_auto_live_power": "Live Power pasikeitus elektromobilio įkrovimui",
               "schedule_sync_enabled": "Įgalinti planuoklio palaikymą",
               "battery_schedules_enabled": "Įjungti baterijos planuoklį",
               "directional_battery_energy_enabled": "Įjungti baterijos energijos srautus pagal kryptį",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Tvarkyti „IQ Gateway“ elektros tarifus. Numatytoji reikšmė: Įjungta.",
               "weather_enabled": "Gauna dabartinius vietovės orus iš „Enphase“ ir sukuria orų objektą tik tada, kai galinis taškas pasiekiamas. Numatytoji reikšmė: Išjungta.",
               "nominal_voltage": "Tipinė kintamosios srovės maitinimo įtampa galiai įvertinti, kai tiesioginės įtampos nėra. Numatytoji reikšmė: Pagal įkroviklio telemetriją, kai ji pasiekiama; kitu atveju pagal Home Assistant regioną, su atsargine 230 V reikšme.",
+              "evse_auto_live_power": "Automatiškai paleisti Live Power pradėjus arba baigus įkrauti elektromobilį. Pagal numatytuosius nustatymus išjungta.",
               "schedule_sync_enabled": "Tvarkykite „IQ EV Charger“ tvarkaraščius. Numatytoji reikšmė: Įjungta.",
               "battery_schedules_enabled": "Tvarkykite „IQ Battery“ tvarkaraščius. Numatytoji reikšmė: Įjungta.",
               "directional_battery_energy_enabled": "Energijos skydelyje rodomas sukauptas energijos kiekis iš tinklo ir saulės modulių į bateriją bei iš baterijos į namus ir tinklą. Pagal numatytuosius nustatymus įjungta.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą",
               "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
               "local_battery_control": "Vietinis akumuliatoriaus valdymas (eksperimentinis)",
-              "local_gateway_enabled": "Vietinė prieiga prie šliuzo",
+              "local_gateway_enabled": "Įjungti vietinę prieigą prie šliuzo",
               "microinverter_power_enabled": "Įjungti mikroinverterių galią"
             },
             "data_description": {
               "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
               "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
               "local_battery_control": "Naudoja nedokumentuotą API. Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį.",
-              "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą. Kai įmanoma, galios rodmenys taip pat gaunami iš šliuzo.",
+              "local_gateway_enabled": "Automatiškai susieti su IQ Gateway, kad būtų pasiekiami vietiniai galios rodmenys, įrenginių diagnostika ir palaikomos valdymo funkcijos. Pagal numatytuosius nustatymus išjungta.",
               "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Įjungti eksporto ribos valdymą",
           "grid_profile_controls_enabled": "Įjungti montuotojo tinklo profilio valdiklius",
           "local_battery_control": "Vietinis akumuliatoriaus valdymas (eksperimentinis)",
-          "local_gateway_enabled": "Vietinė prieiga prie šliuzo",
+          "local_gateway_enabled": "Įjungti vietinę prieigą prie šliuzo",
           "microinverter_lifetime_energy_enabled": "Įjungti mikroinverterių viso veikimo energiją",
           "microinverter_power_enabled": "Įjungti mikroinverterių galią",
           "nominal_voltage": "EV įkroviklio vardinė įtampa (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Konfigūruokite sistemos eksporto ribas. Numatytoji reikšmė: Išjungta.",
           "grid_profile_controls_enabled": "Naršykite ir taikykite tinklo profilius. Numatytoji reikšmė: Išjungta.",
           "local_battery_control": "Naudoja nedokumentuotą API. Reikia vietinės prieigos prie tinklų sietuvo. Režimas išlieka išjungus. Prieš išjungdami atkurkite tvarkaraštį.",
-          "local_gateway_enabled": "Automatiškai pasitikėti pirmuoju tinkamu IQ Gateway tinkle ir nuskaityti atidavimo ribą. Išjungus sertifikatas pamirštamas. Įjungus atidavimo ribos valdymą, pakeitimai siunčiami tiesiai į šliuzą. Kai įmanoma, galios rodmenys taip pat gaunami iš šliuzo.",
+          "local_gateway_enabled": "Automatiškai susieti su IQ Gateway, kad būtų pasiekiami vietiniai galios rodmenys, įrenginių diagnostika ir palaikomos valdymo funkcijos. Pagal numatytuosius nustatymus išjungta.",
           "microinverter_lifetime_energy_enabled": "Įjungia visus kiekvieno mikroinverterio viso veikimo energijos jutiklius. Numatytoji reikšmė: Išjungta.",
           "microinverter_power_enabled": "Įjungia visus kiekvieno mikroinverterio galios jutiklius, kai pasiekiama montuotojo telemetrija. Reikalinga montuotojo prieiga. Numatytoji reikšmė: Išjungta.",
           "nominal_voltage": "Tipinė kintamosios srovės maitinimo įtampa galiai įvertinti, kai tiesioginės įtampos nėra. Numatytoji reikšmė: Pagal įkroviklio telemetriją, kai ji pasiekiama; kitu atveju pagal Home Assistant regioną, su atsargine 230 V reikšme.",

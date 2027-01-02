@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Gerätefunktionen",
             "data": {
-              "evse_auto_live_power": "Live Power bei Ladebeginn und Ladeende des Elektroautos starten",
+              "evse_auto_live_power": "Live Power bei Ladestart und -ende",
               "schedule_sync_enabled": "Aktivieren Sie die Scheduler-Unterstützung",
               "battery_schedules_enabled": "Aktivieren Sie den Batterieplaner",
               "directional_battery_energy_enabled": "Batterieenergie nach Flussrichtung aktivieren",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Stromtarife des IQ Gateway verwalten. Standard: Aktiviert.",
               "weather_enabled": "Ruft das aktuelle Standortwetter von Enphase ab und erstellt die Wetterentität nur, wenn der Endpunkt verfügbar ist. Standard: Deaktiviert.",
               "nominal_voltage": "Typische AC-Versorgungsspannung zur Leistungsschätzung, wenn keine aktuelle Spannung verfügbar ist. Standard: Aus der Telemetrie des Ladegeräts, sofern verfügbar; andernfalls anhand der Home Assistant-Region, mit 230 V als Ersatzwert.",
+              "evse_auto_live_power": "Live Power automatisch starten, wenn der Ladevorgang des Elektroautos beginnt oder endet. Standard: Deaktiviert.",
               "schedule_sync_enabled": "Zeitpläne für IQ EV Charger verwalten. Standard: Aktiviert.",
               "battery_schedules_enabled": "Zeitpläne für IQ Battery verwalten. Standard: Aktiviert.",
               "directional_battery_energy_enabled": "Zeigt für das Energie-Dashboard die kumulierte Energie vom Netz und von der Solaranlage zur Batterie sowie von der Batterie zum Haus und zum Netz an. Standard: aktiviert.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren",
               "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
               "local_battery_control": "Lokale Batteriesteuerung (experimentell)",
-              "local_gateway_enabled": "Lokaler Gateway-Zugriff",
+              "local_gateway_enabled": "Lokalen Gateway-Zugriff aktivieren",
               "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren"
             },
             "data_description": {
               "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
               "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
               "local_battery_control": "Verwendet eine undokumentierte API. Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen.",
-              "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway. Wenn verfügbar, werden auch Leistungswerte vom Gateway abgerufen.",
+              "local_gateway_enabled": "Automatisch mit dem IQ Gateway koppeln, um auf lokale Leistungswerte, Gerätediagnosen und unterstützte Steuerfunktionen zuzugreifen. Standard: Deaktiviert.",
               "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Steuerung der Einspeisebegrenzung aktivieren",
           "grid_profile_controls_enabled": "Installateursteuerung für Netzprofile aktivieren",
           "local_battery_control": "Lokale Batteriesteuerung (experimentell)",
-          "local_gateway_enabled": "Lokaler Gateway-Zugriff",
+          "local_gateway_enabled": "Lokalen Gateway-Zugriff aktivieren",
           "microinverter_lifetime_energy_enabled": "Lebensdauerenergie der Mikro-Wechselrichter aktivieren",
           "microinverter_power_enabled": "Leistung der Mikro-Wechselrichter aktivieren",
           "nominal_voltage": "Nennspannung des EV-Ladegeräts (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Einspeisegrenzen des Systems konfigurieren. Standard: Deaktiviert.",
           "grid_profile_controls_enabled": "Netzprofile durchsuchen und anwenden. Standard: Deaktiviert.",
           "local_battery_control": "Verwendet eine undokumentierte API. Lokaler Gateway-Zugriff erforderlich. Der Modus bleibt nach dem Herunterfahren aktiv. Vor dem Deaktivieren den Zeitplan wiederherstellen.",
-          "local_gateway_enabled": "Dem ersten passenden IQ Gateway im Netzwerk automatisch vertrauen und die Einspeisegrenze auslesen. Beim Deaktivieren wird das Zertifikat entfernt. Bei aktivierter Steuerung der Einspeisegrenze gehen Änderungen direkt an das Gateway. Wenn verfügbar, werden auch Leistungswerte vom Gateway abgerufen.",
+          "local_gateway_enabled": "Automatisch mit dem IQ Gateway koppeln, um auf lokale Leistungswerte, Gerätediagnosen und unterstützte Steuerfunktionen zuzugreifen. Standard: Deaktiviert.",
           "microinverter_lifetime_energy_enabled": "Aktiviert alle Lebensdauerenergiesensoren der einzelnen Mikro-Wechselrichter. Standard: Deaktiviert.",
           "microinverter_power_enabled": "Aktiviert alle Leistungssensoren der einzelnen Mikro-Wechselrichter, wenn Installateur-Telemetrie verfügbar ist. Erfordert Installateurzugriff. Standard: Deaktiviert.",
           "nominal_voltage": "Typische AC-Versorgungsspannung zur Leistungsschätzung, wenn keine aktuelle Spannung verfügbar ist. Standard: Aus der Telemetrie des Ladegeräts, sofern verfügbar; andernfalls anhand der Home Assistant-Region, mit 230 V als Ersatzwert.",

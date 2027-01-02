@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Recursos do dispositivo",
             "data": {
-              "evse_auto_live_power": "Iniciar o Live Power no início e no fim da recarga do veículo elétrico",
+              "evse_auto_live_power": "Live Power ao mudar o estado da recarga",
               "schedule_sync_enabled": "Habilitar suporte ao agendador",
               "battery_schedules_enabled": "Ativar agendador da bateria",
               "directional_battery_energy_enabled": "Ativar energia da bateria por direção",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Gerenciar tarifas de eletricidade do IQ Gateway. Padrão: Ativado.",
               "weather_enabled": "Obtém o clima atual do local pela Enphase e cria uma entidade de clima somente quando o endpoint está disponível. Padrão: Desativado.",
               "nominal_voltage": "Tensão de alimentação CA típica usada para estimar a potência quando a tensão em tempo real não está disponível. Padrão: Obtido da telemetria do carregador quando disponível; caso contrário, conforme a região do Home Assistant, com valor alternativo de 230 V.",
+              "evse_auto_live_power": "Iniciar o Live Power automaticamente no início ou no fim da recarga do veículo elétrico. Padrão: desativado.",
               "schedule_sync_enabled": "Gerencie os agendamentos do IQ EV Charger. Padrão: Ativado.",
               "battery_schedules_enabled": "Gerencie os agendamentos da IQ Battery. Padrão: Ativado.",
               "directional_battery_energy_enabled": "Mostra no painel de energia os totais acumulados da rede e dos painéis solares para a bateria e da bateria para a casa e a rede. Ativado por padrão.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Ativar controles do limite de injeção",
               "grid_profile_controls_enabled": "Ativar controles do perfil de rede do instalador",
               "local_battery_control": "Controle local da bateria (experimental)",
-              "local_gateway_enabled": "Acesso local ao gateway",
+              "local_gateway_enabled": "Ativar acesso local ao gateway",
               "microinverter_power_enabled": "Ativar potência dos microinversores"
             },
             "data_description": {
               "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado.",
               "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
               "local_battery_control": "Usa uma API não documentada. Requer acesso local ao gateway. O modo persiste após o desligamento. Restaure a programação antes de desativar.",
-              "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway. Quando disponíveis, as leituras de potência também vêm do gateway.",
+              "local_gateway_enabled": "Emparelhar automaticamente com o IQ Gateway para acessar leituras locais de potência, diagnósticos dos dispositivos e controles compatíveis. Padrão: desativado.",
               "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Ativar controles do limite de injeção",
           "grid_profile_controls_enabled": "Ativar controles do perfil de rede do instalador",
           "local_battery_control": "Controle local da bateria (experimental)",
-          "local_gateway_enabled": "Acesso local ao gateway",
+          "local_gateway_enabled": "Ativar acesso local ao gateway",
           "microinverter_lifetime_energy_enabled": "Ativar energia vitalícia dos microinversores",
           "microinverter_power_enabled": "Ativar potência dos microinversores",
           "nominal_voltage": "Tensão nominal do carregador EV (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Configurar os limites de injeção do sistema. Padrão: Desativado.",
           "grid_profile_controls_enabled": "Consulte e aplique perfis de rede. Padrão: Desativado.",
           "local_battery_control": "Usa uma API não documentada. Requer acesso local ao gateway. O modo persiste após o desligamento. Restaure a programação antes de desativar.",
-          "local_gateway_enabled": "Confie automaticamente no primeiro IQ Gateway correspondente na rede e leia o limite de exportação. Desativar a opção remove o certificado. Com o controle do limite de exportação ativado, as alterações são enviadas diretamente ao gateway. Quando disponíveis, as leituras de potência também vêm do gateway.",
+          "local_gateway_enabled": "Emparelhar automaticamente com o IQ Gateway para acessar leituras locais de potência, diagnósticos dos dispositivos e controles compatíveis. Padrão: desativado.",
           "microinverter_lifetime_energy_enabled": "Ativa todos os sensores de energia vitalícia de cada microinversor. Padrão: Desativado.",
           "microinverter_power_enabled": "Ativa todos os sensores de potência de cada microinversor quando a telemetria do instalador está disponível. Requer acesso de instalador. Padrão: Desativado.",
           "nominal_voltage": "Tensão de alimentação CA típica usada para estimar a potência quando a tensão em tempo real não está disponível. Padrão: Obtido da telemetria do carregador quando disponível; caso contrário, conforme a região do Home Assistant, com valor alternativo de 230 V.",

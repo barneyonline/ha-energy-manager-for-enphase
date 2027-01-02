@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Apparaatfuncties",
             "data": {
-              "evse_auto_live_power": "Live Power starten wanneer het laden van de elektrische auto begint of stopt",
+              "evse_auto_live_power": "Live Power bij wijzigingen in EV-laden",
               "schedule_sync_enabled": "Schakel Scheduler-ondersteuning in",
               "battery_schedules_enabled": "Schakel Batterijplanner in",
               "directional_battery_energy_enabled": "Batterij-energie per richting inschakelen",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Elektriciteitstarieven van IQ Gateway beheren. Standaard: Ingeschakeld.",
               "weather_enabled": "Haalt het actuele weer voor de locatie op bij Enphase en maakt alleen een weerentiteit wanneer het eindpunt beschikbaar is. Standaard: Uitgeschakeld.",
               "nominal_voltage": "Gebruikelijke AC-voedingsspanning om het vermogen te schatten wanneer live spanning niet beschikbaar is. Standaard: Afgeleid van de telemetrie van de lader indien beschikbaar; anders gebaseerd op de Home Assistant-regio, met een terugvalwaarde van 230 V.",
+              "evse_auto_live_power": "Start Live Power automatisch wanneer het laden van de elektrische auto begint of stopt. Standaard: uitgeschakeld.",
               "schedule_sync_enabled": "Beheer schema's voor de IQ EV Charger. Standaard: Ingeschakeld.",
               "battery_schedules_enabled": "Beheer schema's voor de IQ Battery. Standaard: Ingeschakeld.",
               "directional_battery_energy_enabled": "Toont voor het energiedashboard de cumulatieve energie van het net en de zonnepanelen naar de batterij en van de batterij naar het huis en het net. Standaard ingeschakeld.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen",
               "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
               "local_battery_control": "Lokale batterijregeling (experimenteel)",
-              "local_gateway_enabled": "Lokale toegang tot de gateway",
+              "local_gateway_enabled": "Lokale toegang tot de gateway inschakelen",
               "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen"
             },
             "data_description": {
               "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
               "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
               "local_battery_control": "Gebruikt een ongedocumenteerde API. Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling.",
-              "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway. Ook vermogensmetingen worden indien beschikbaar via de gateway opgehaald.",
+              "local_gateway_enabled": "Koppel automatisch met je IQ Gateway voor toegang tot lokale vermogensmetingen, apparaatdiagnostiek en ondersteunde bedieningsfuncties. Standaard: uitgeschakeld.",
               "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Bediening voor terugleverlimieten inschakelen",
           "grid_profile_controls_enabled": "Installateursbediening voor netprofielen inschakelen",
           "local_battery_control": "Lokale batterijregeling (experimenteel)",
-          "local_gateway_enabled": "Lokale toegang tot de gateway",
+          "local_gateway_enabled": "Lokale toegang tot de gateway inschakelen",
           "microinverter_lifetime_energy_enabled": "Levensduurenergie van micro-omvormers inschakelen",
           "microinverter_power_enabled": "Vermogen van micro-omvormers inschakelen",
           "nominal_voltage": "Nominale spanning van EV-lader (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Terugleverlimieten van het systeem configureren. Standaard: Uitgeschakeld.",
           "grid_profile_controls_enabled": "Bekijk netprofielen en pas ze toe. Standaard: Uitgeschakeld.",
           "local_battery_control": "Gebruikt een ongedocumenteerde API. Lokale gatewaytoegang vereist. De modus blijft actief na afsluiten. Hervat het schema vóór uitschakeling.",
-          "local_gateway_enabled": "Vertrouw automatisch de eerste overeenkomende IQ Gateway op het netwerk en lees de terugleverlimiet. Bij uitschakelen wordt het certificaat vergeten. Als de regeling van de terugleverlimiet aanstaat, gaan wijzigingen rechtstreeks naar de gateway. Ook vermogensmetingen worden indien beschikbaar via de gateway opgehaald.",
+          "local_gateway_enabled": "Koppel automatisch met je IQ Gateway voor toegang tot lokale vermogensmetingen, apparaatdiagnostiek en ondersteunde bedieningsfuncties. Standaard: uitgeschakeld.",
           "microinverter_lifetime_energy_enabled": "Schakelt alle levensduurenergiesensoren per micro-omvormer in. Standaard: Uitgeschakeld.",
           "microinverter_power_enabled": "Schakelt alle vermogenssensoren per micro-omvormer in wanneer installateurtelemetrie beschikbaar is. Vereist installateurstoegang. Standaard: Uitgeschakeld.",
           "nominal_voltage": "Gebruikelijke AC-voedingsspanning om het vermogen te schatten wanneer live spanning niet beschikbaar is. Standaard: Afgeleid van de telemetrie van de lader indien beschikbaar; anders gebaseerd op de Home Assistant-regio, met een terugvalwaarde van 230 V.",

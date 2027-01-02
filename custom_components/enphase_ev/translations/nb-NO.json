@@ -871,7 +871,7 @@
           "device_features": {
             "name": "Enhetsfunksjoner",
             "data": {
-              "evse_auto_live_power": "Start Live Power når ladingen av elbilen starter eller stopper",
+              "evse_auto_live_power": "Live Power ved endret elbillading",
               "schedule_sync_enabled": "Aktiver planleggerstøtte",
               "battery_schedules_enabled": "Aktiver batteriplanlegger",
               "directional_battery_energy_enabled": "Aktiver batterienergi etter retning",
@@ -888,6 +888,7 @@
               "pricing_edits_enabled": "Administrer strømpriser for IQ Gateway. Standard: Aktivert.",
               "weather_enabled": "Henter gjeldende vær for anlegget fra Enphase og oppretter bare en værenhet når endepunktet er tilgjengelig. Standard: Deaktivert.",
               "nominal_voltage": "Typisk vekselspenning for å beregne effekten når sanntidsspenning ikke er tilgjengelig. Standard: Fra laderens telemetri når den er tilgjengelig; ellers basert på Home Assistant-regionen, med en reserveverdi på 230 V.",
+              "evse_auto_live_power": "Start Live Power automatisk når ladingen av elbilen starter eller stopper. Standard: Deaktivert.",
               "schedule_sync_enabled": "Administrer tidsplaner for IQ EV Charger. Standard: Aktivert.",
               "battery_schedules_enabled": "Administrer tidsplaner for IQ Battery. Standard: Aktivert.",
               "directional_battery_energy_enabled": "Viser akkumulert energi fra strømnettet og solcellene til batteriet og fra batteriet til hjemmet og strømnettet i energidashbordet. Standard: aktivert.",
@@ -902,14 +903,14 @@
               "export_limit_controls_enabled": "Aktiver styring av eksportgrenser",
               "grid_profile_controls_enabled": "Aktiver installatørstyring av nettprofil",
               "local_battery_control": "Lokal batteristyring (eksperimentell)",
-              "local_gateway_enabled": "Lokal tilgang til gateway",
+              "local_gateway_enabled": "Aktiver lokal tilgang til gatewayen",
               "microinverter_power_enabled": "Aktiver mikroinvertereffekt"
             },
             "data_description": {
               "export_limit_controls_enabled": "Konfigurer systemets eksportgrenser. Standard: Deaktivert.",
               "grid_profile_controls_enabled": "Bla gjennom og bruk nettprofiler. Standard: Deaktivert.",
               "local_battery_control": "Bruker et udokumentert API. Krever lokal gatewaytilgang. Modusen fortsetter etter avslutning. Gjenoppta tidsplanen før deaktivering.",
-              "local_gateway_enabled": "Stol automatisk på den første samsvarende IQ Gateway i nettverket og les eksportgrensen. Deaktivering fjerner sertifikatet. Når styring av eksportgrensen er aktivert, sendes endringer direkte til gatewayen. Effektmålinger hentes også fra gatewayen når de er tilgjengelige.",
+              "local_gateway_enabled": "Koble automatisk til din IQ Gateway for å få tilgang til lokale effektmålinger, enhetsdiagnostikk og støttede styringsfunksjoner. Standard: Deaktivert.",
               "microinverter_power_enabled": "Aktiverer alle effektsensorer per mikroinverter når installatørtelemetri er tilgjengelig. Krever installatørtilgang. Standard: Deaktivert."
             }
           }
@@ -923,7 +924,7 @@
           "export_limit_controls_enabled": "Aktiver styring av eksportgrenser",
           "grid_profile_controls_enabled": "Aktiver installatørstyring av nettprofil",
           "local_battery_control": "Lokal batteristyring (eksperimentell)",
-          "local_gateway_enabled": "Lokal tilgang til gateway",
+          "local_gateway_enabled": "Aktiver lokal tilgang til gatewayen",
           "microinverter_lifetime_energy_enabled": "Aktiver mikroinverternes levetidsenergi",
           "microinverter_power_enabled": "Aktiver mikroinvertereffekt",
           "nominal_voltage": "EV-laderens nominelle spenning (V)",
@@ -940,7 +941,7 @@
           "export_limit_controls_enabled": "Konfigurer systemets eksportgrenser. Standard: Deaktivert.",
           "grid_profile_controls_enabled": "Bla gjennom og bruk nettprofiler. Standard: Deaktivert.",
           "local_battery_control": "Bruker et udokumentert API. Krever lokal gatewaytilgang. Modusen fortsetter etter avslutning. Gjenoppta tidsplanen før deaktivering.",
-          "local_gateway_enabled": "Stol automatisk på den første samsvarende IQ Gateway i nettverket og les eksportgrensen. Deaktivering fjerner sertifikatet. Når styring av eksportgrensen er aktivert, sendes endringer direkte til gatewayen. Effektmålinger hentes også fra gatewayen når de er tilgjengelige.",
+          "local_gateway_enabled": "Koble automatisk til din IQ Gateway for å få tilgang til lokale effektmålinger, enhetsdiagnostikk og støttede styringsfunksjoner. Standard: Deaktivert.",
           "microinverter_lifetime_energy_enabled": "Aktiverer alle sensorer for levetidsenergi per mikroinverter. Standard: Deaktivert.",
           "microinverter_power_enabled": "Aktiverer alle effektsensorer per mikroinverter når installatørtelemetri er tilgjengelig. Krever installatørtilgang. Standard: Deaktivert.",
           "nominal_voltage": "Typisk vekselspenning for å beregne effekten når sanntidsspenning ikke er tilgjengelig. Standard: Fra laderens telemetri når den er tilgjengelig; ellers basert på Home Assistant-regionen, med en reserveverdi på 230 V.",
