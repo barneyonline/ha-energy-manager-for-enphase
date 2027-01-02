@@ -17,7 +17,7 @@ from custom_components.enphase_ev.options_flow import OptionsFlowHandler
 from custom_components.enphase_ev.runtime_data import EnphaseRuntimeData
 from custom_components.enphase_ev.switch import LivePowerSwitch
 
-from .random_ids import RANDOM_SERIAL
+from .random_ids import RANDOM_SERIAL, RANDOM_SERIAL_ALT
 
 OPTION = "evse_auto_live_power"
 
@@ -667,18 +667,6 @@ async def test_opposite_commands_share_live_power(
     assert runtime.live_status.live_power_active
 
 
-async def test_inactive_stop_allows_new_start(enphase_ev_command_site):
-    runtime = enphase_ev_command_site
-    coord = runtime.coordinator
-    await _command(coord, True)
-    await runtime.live_status.async_stop()
-    coord.client.stop_charging.return_value = {"status": "not_active"}
-    await _command(coord, False)
-    assert not runtime.live_status.live_power_active
-    await _command(coord, True)
-    assert runtime.live_status.live_power_active
-
-
 @pytest.mark.parametrize("charging", [True, False])
 async def test_live_power_precedes_control_stream(enphase_ev_command_site, charging):
     runtime = enphase_ev_command_site
@@ -742,17 +730,44 @@ async def test_later_confirmation_after_missing_start(enphase_ev_command_site, g
     assert runtime.live_status.live_power_active
 
 
-async def test_not_ready_retry_allows_new_start(enphase_ev_command_site):
+@pytest.mark.parametrize(
+    ("charging", "status"), [(False, "not_active"), (True, "not_ready")]
+)
+async def test_noop_allows_new_start(enphase_ev_command_site, charging, status):
     runtime = enphase_ev_command_site
     coord = runtime.coordinator
     await _command(coord, True)
     await runtime.live_status.async_stop()
-    coord.client.start_charging.return_value = {"status": "not_ready"}
-    await _command(coord, True)
+    api = _command_api(coord, charging)
+    api.return_value = {"status": status}
+    await _command(coord, charging)
     assert not runtime.live_status.live_power_active
-    coord.client.start_charging.return_value = {"status": "ok"}
+    api.return_value = {"status": "ok"}
     await _command(coord, True)
     assert runtime.live_status.live_power_active
+
+
+async def _overlap_commands(coord, first, status, older_command, newer_command):
+    """Submit a second request while the first is awaiting its response."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_response(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return {"status": status}
+
+    first.side_effect = delayed_response
+    older = asyncio.create_task(older_command)
+    await asyncio.wait_for(entered.wait(), 5)
+    first.side_effect = None
+    token = coord.charging_command_token(RANDOM_SERIAL)
+    newer = asyncio.create_task(newer_command)
+    await asyncio.sleep(0)
+    release.set()
+    assert coord.charging_command_token(RANDOM_SERIAL) is not token
+    assert await older == {"status": "superseded"}
+    assert await newer == {"status": "ok"}
 
 
 @pytest.mark.parametrize("charging", [True, False])
@@ -763,25 +778,13 @@ async def test_superseded_command_confirmation(
     runtime = enphase_ev_command_site
     coord = runtime.coordinator
     await _prepare_command_baseline(runtime, not charging)
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    async def delayed_response(*args, **kwargs):
-        entered.set()
-        await release.wait()
-        return {"status": status}
-
-    first = _command_api(coord, charging)
-    first.side_effect = delayed_response
-    older = asyncio.create_task(_command(coord, charging))
-    await asyncio.wait_for(entered.wait(), 5)
-    token = coord.charging_command_token(RANDOM_SERIAL)
-    newer = asyncio.create_task(_command(coord, not charging))
-    await asyncio.sleep(0)
-    release.set()
-    assert coord.charging_command_token(RANDOM_SERIAL) is not token
-    assert await older == {"status": "superseded"}
-    assert await newer == {"status": "ok"}
+    await _overlap_commands(
+        coord,
+        _command_api(coord, charging),
+        status,
+        _command(coord, charging),
+        _command(coord, not charging),
+    )
     assert runtime.live_status.live_power_active
     await runtime.live_status.async_stop()
     await refresh(runtime, charging, pluggedIn=True)
@@ -979,7 +982,43 @@ async def test_stop_after_unreported_current_change(enphase_ev_command_site, plu
     assert runtime.live_status.live_power_active
 
 
-@pytest.mark.parametrize("gap", [True, False])
+@pytest.mark.parametrize("amps", [16, 24])
+async def test_current_adjustment_retry(enphase_ev_command_site, amps):
+    runtime = enphase_ev_command_site
+    await _prepare_command_baseline(runtime, True)
+    await _command(runtime.coordinator, True, requested_amps=16)
+    await LivePowerSwitch(runtime).async_turn_off()
+    await _command(runtime.coordinator, True, requested_amps=amps)
+    assert runtime.live_status.live_power_active == (amps != 16)
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+async def test_external_stop_retires_unreported_current_change(
+    enphase_ev_command_site, overlap
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    await _prepare_command_baseline(runtime, True)
+    if overlap:
+        await _overlap_commands(
+            coord,
+            coord.client.start_charging,
+            "rejected",
+            _command(coord, True, requested_amps=24),
+            _command(coord, True, requested_amps=16),
+        )
+    else:
+        await _command(coord, True, requested_amps=16)
+    assert runtime.live_status.live_power_active
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, False, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+    await LivePowerSwitch(runtime).async_turn_off()
+    await refresh(runtime, True, pluggedIn=True)
+    assert runtime.live_status.live_power_active
+
+
+@pytest.mark.parametrize("gap", ["missing", "expired", "none"])
 async def test_repeated_idle_report_cannot_confirm_queued_stop(
     enphase_ev_command_site, gap
 ):
@@ -988,8 +1027,13 @@ async def test_repeated_idle_report_cannot_confirm_queued_stop(
     await _command(runtime.coordinator, False)
     await LivePowerSwitch(runtime).async_turn_off()
 
-    if gap:
+    if gap == "missing":
         runtime.observe_evse_charging(None)
+    elif gap == "expired":
+        runtime._charging_reports[RANDOM_SERIAL] = (
+            True,
+            dt_util.utcnow() - timedelta(hours=1),
+        )
     # Idle could still be the pre-command reading.
     for charging in (False, True, False):
         await refresh(runtime, charging, pluggedIn=True)
@@ -1186,3 +1230,83 @@ async def test_earlier_external_change_survives_rejected_stop(
     with pytest.raises(HomeAssistantError):
         await _command(coord, False)
     assert runtime.live_status.live_power_active
+
+
+async def _refresh_shared_gateway(runtime, first, second):
+    coord = runtime.coordinator
+    coord.client.status.return_value = {
+        "evChargerData": [
+            {"sn": RANDOM_SERIAL, "charging": first, "pluggedIn": True},
+            {"sn": RANDOM_SERIAL_ALT, "charging": second, "pluggedIn": True},
+        ]
+    }
+    await coord.async_refresh()
+    assert coord.last_update_success
+    await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("source", ["command", "report", "manual"])
+@pytest.mark.parametrize("charging", [True, False])
+async def test_shared_session_covers_delayed_confirmation(
+    enphase_ev_command_site, monkeypatch, source, charging
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await _refresh_shared_gateway(runtime, not charging, False)
+    await live.async_stop()
+    coord.client.stream_live_power.reset_mock()
+
+    with monkeypatch.context() as patch:
+        _block_live_power(patch, live)
+        assert await _command(coord, charging) == {"status": "ok"}
+        assert not live.live_power_active
+
+    if source == "command":
+        assert await coord.async_start_charging(RANDOM_SERIAL_ALT) == {"status": "ok"}
+    elif source == "report":
+        await _refresh_shared_gateway(runtime, not charging, True)
+    else:
+        assert runtime.start_live_power(coord.hass)
+    await asyncio.sleep(0)
+    assert live.live_power_active
+    await LivePowerSwitch(runtime).async_turn_off()
+    await _refresh_shared_gateway(runtime, charging, source != "manual")
+    assert not live.live_power_active
+    coord.client.stream_live_power.assert_awaited_once()
+
+    # The next external transition is independent of the shared session.
+    await _refresh_shared_gateway(runtime, not charging, source != "manual")
+    assert live.live_power_active
+
+
+async def test_standalone_session_only_covers_selected_charger(
+    enphase_ev_command_site, monkeypatch
+):
+    runtime = enphase_ev_command_site
+    coord = runtime.coordinator
+    live = runtime.live_status
+    await _refresh_shared_gateway(runtime, False, False)
+    with monkeypatch.context() as patch:
+        _block_live_power(patch, live)
+        await _command(coord, True)
+        await coord.async_start_charging(RANDOM_SERIAL_ALT)
+    assert not live.live_power_active
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            type(runtime),
+            "live_power_route",
+            lambda self: ("standalone_evse", RANDOM_SERIAL),
+        )
+        patch.setattr(
+            "custom_components.enphase_ev.runtime_data.stream_standalone_evse",
+            AsyncMock(),
+        )
+        assert runtime.start_live_power(coord.hass)
+        await LivePowerSwitch(runtime).async_turn_off()
+
+    await _refresh_shared_gateway(runtime, True, False)
+    assert not live.live_power_active
+    await _refresh_shared_gateway(runtime, True, True)
+    assert live.live_power_active

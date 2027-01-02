@@ -50,6 +50,7 @@ class _PendingChargingCommand:
     accepted_at: datetime
     covered: bool = False
     allow_retry: bool = False
+    requested_amps: int | None = None
 
 
 @dataclass(slots=True)
@@ -294,8 +295,15 @@ class EnphaseRuntimeData:
             newer_request = coord.evse_runtime.charging_command_after(serial, observed)
             # A current change may keep the previous state until the next
             # command. Only a transition proves we can skip that old state.
-            transitioned = prior is not None and prior[0] != charging
-            if transitioned and len(pending) > 1 and pending[0].charging != charging:
+            transitioned = (
+                prior is not None and prior[1] > cutoff and prior[0] != charging
+            )
+            if (
+                transitioned
+                and pending
+                and pending[0].charging != charging
+                and (len(pending) > 1 or pending[0].requested_amps is not None)
+            ):
                 pending.pop(0)
             match = None
             if pending and pending[0].charging == charging:
@@ -322,7 +330,7 @@ class EnphaseRuntimeData:
                     coord.evse_runtime.record_live_power_report(
                         serial, charging, covered=True
                     )
-            elif prior is not None and prior[1] > cutoff and prior[0] != charging:
+            elif transitioned:
                 changed.append((serial, charging, can_confirm))
             elif can_confirm and not pending and self.live_status.live_power_active:
                 # A fresh baseline still reached the session during a poll gap.
@@ -332,17 +340,17 @@ class EnphaseRuntimeData:
         if changed:
             covered = self._start_automatic_live_power(charger_data=charger_data)
             for serial, charging, can_confirm in changed:
-                if covered:
-                    self._cover_pending_commands(serial)
                 if can_confirm:
                     coord.evse_runtime.record_live_power_report(
                         serial, charging, covered=covered
                     )
 
-    def _cover_pending_commands(self, serial: str) -> None:
-        """One session covers all outstanding commands for this charger."""
-        for command in self._commanded_charging.get(serial, ()):
-            command.covered = True
+    def _cover_pending_commands(self, standalone_serial: str | None = None) -> None:
+        """A gateway session serves every charger on the site."""
+        for serial, pending in self._commanded_charging.items():
+            if standalone_serial is None or serial == standalone_serial:
+                for command in pending:
+                    command.covered = True
 
     def observe_charging_command(
         self, serial: str, command: InFlightChargingCommand
@@ -363,7 +371,11 @@ class EnphaseRuntimeData:
                 self._start_automatic_live_power()
             return
         if pending and pending[-1].charging == command.charging:
-            if pending[-1].covered and not pending[-1].allow_retry:
+            if (
+                pending[-1].covered
+                and not pending[-1].allow_retry
+                and pending[-1].requested_amps == command.requested_amps
+            ):
                 # Keep the original session window, but a snapshot before
                 # this retry cannot retire the newly dispatched request.
                 pending[-1].dispatched_at = command.dispatched_at
@@ -371,11 +383,15 @@ class EnphaseRuntimeData:
             # Coalesce retries of the same transition into one confirmation.
             pending.pop()
         pending.append(
-            _PendingChargingCommand(command.charging, command.dispatched_at, now)
+            _PendingChargingCommand(
+                command.charging,
+                command.dispatched_at,
+                now,
+                requested_amps=command.requested_amps,
+            )
         )
         self._commanded_charging[serial] = pending
-        if self._start_automatic_live_power():
-            self._cover_pending_commands(serial)
+        self._start_automatic_live_power()
 
     def _start_automatic_live_power(
         self,
@@ -385,6 +401,7 @@ class EnphaseRuntimeData:
         """Start once, without extending a session or ignoring provider delays."""
         coord = self.coordinator
         if self.live_status.live_power_active:
+            self._cover_pending_commands(self.standalone_live_serial())
             return True
         if (
             self.live_status.auto_live_power_backoff
@@ -420,6 +437,7 @@ class EnphaseRuntimeData:
                 freshness_s=EVSE_LIVE_FRESHNESS_S,
             )
             if started:
+                self._cover_pending_commands(serial)
                 self._displayed_session_serial()
             return started
         stream = coordinator.client.stream_live_power
@@ -432,7 +450,10 @@ class EnphaseRuntimeData:
                 ),
                 receive_charger=self.live_status.receive_live_charger,
             )
-        return self.live_status.start_live_power(hass, stream, serial)
+        started = self.live_status.start_live_power(hass, stream, serial)
+        if started:
+            self._cover_pending_commands()
+        return started
 
     def _live_charger_meter_requests(
         self,

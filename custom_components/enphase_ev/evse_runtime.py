@@ -250,6 +250,7 @@ class InFlightChargingCommand:
     covered: bool = False
     retired: bool = False
     noop_charging: bool | None = None
+    requested_amps: int | None = None
 
 
 class _ChargingCommandSuperseded(Exception):
@@ -2130,6 +2131,7 @@ class EvseRuntime:
             sn_str,
             result,
             level=amps if level_dispatched else None,
+            requested_amps=amps if requested_amps is not None else None,
             connector=connector,
             superseded=superseded,
             observe=expected_token is not None and expected_status_revision is None,
@@ -2300,6 +2302,7 @@ class EvseRuntime:
         *,
         superseded: bool,
         observe: bool,
+        requested_amps: int | None = None,
         level: int | None = None,
         connector: int | None = None,
     ) -> object:
@@ -2313,6 +2316,7 @@ class EvseRuntime:
         status = result.get("status") if isinstance(result, dict) else None
         if observe and status != "superseded":
             command = self._in_flight_charging[sn]
+            command.requested_amps = requested_amps
             if status == "already_charging":
                 command.noop_charging = True
             elif status in ("not_ready", "not_active"):
